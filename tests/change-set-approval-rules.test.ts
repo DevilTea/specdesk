@@ -1,3 +1,4 @@
+import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -24,6 +25,7 @@ import { HEAVY_TEST_TIMEOUT_MS } from './support/timeouts'
 // - 22 §2.1、D124：每個分類可以列出多個條件（「N 位有這個分類核准權限的人」或「有某個職責的 N 位」），全部滿足才算；預設每個
 //   被改到的分類需要 1 位，N 設成 0 就不需要；D143：主題和草圖預設是 0。
 // - D173：解析不到的職責條件改成「N 位有這個分類核准權限的人」，Workbench 提示規則需要修改。
+// - D546 (3)：改看核准權限的職責條件，和本來的權限條件一起取最大的人數，不相加；本來的權限條件照舊相加。
 // - D177：以職責身分核准；一次核准算進勾選的職責涵蓋、變更集有改到的分類；一個人可以用不同的職責滿足同一分類的不同條件；
 //   「N 位有核准權限的人」同一個人只算一次；「不同的人」開關預設關閉；merge 時用當下的職責和權限重新計算。
 // - D23、D178：設定成「核准人必須不是作者」時，那個分類的作者對那個分類的核准不算；D85：token 寫的算擁有者寫的；
@@ -296,6 +298,88 @@ describe('counting approvals (D177)', () => {
 	it('treats a change set that changes nothing as passing the rules (the "not empty" check is P0-13\'s, D127)', () => {
 		expect(evaluate({ categories: [] })).toMatchObject({ satisfied: true, categories: [] })
 	})
+})
+
+describe('role conditions that fall back to the approve permission take the largest count (D546 (3))', () => {
+	const people = (count: number) => Array.from({ length: count }, (_, index) => [approval(`p${index + 1}`, ['r-backend']), holding(BACKEND)] as const)
+	const met = (conditions: NonNullable<ApprovalSettings['categories']>['api'], count: number) => evaluate({ categories: ['api'], settings: { categories: { api: conditions! } }, approvals: people(count) })
+
+	it('needs one approver when both roles of "A: 1, B: 1" are deleted (the example of D546)', () => {
+		const conditions = [{ count: 1, roleId: 'r-gone-a' }, { count: 1, roleId: 'r-gone-b' }]
+		expect(met(conditions, 0)).toMatchObject({ satisfied: false, categories: [{ satisfied: false, conditions: [{ filled: 0, satisfied: false }, { filled: 0, satisfied: false }] }] })
+		const one = met(conditions, 1)
+		expect(one).toMatchObject({ satisfied: true, categories: [{ satisfied: true, conditions: [{ filled: 1, satisfied: true }, { filled: 1, satisfied: true }] }] })
+		// 兩個條件都還要修。
+		expect(one.diagnostics.map(item => item.code)).toEqual(['approval.rule_needs_fix', 'approval.rule_needs_fix'])
+		// 職責還在、但是沒有那個分類的核准權限時一樣處理（22 §2.1〔推得：D173〕）。
+		expect(met([{ count: 1, roleId: 'r-pm' }, { count: 1, roleId: 'r-gone-b' }], 1).satisfied).toBe(true)
+	})
+
+	it('adds the ordinary permission conditions first, then takes the largest of that sum and each fallen-back count', () => {
+		// 1 + 1 = 2，解析不到的要 1：需要 2 位。
+		const small = [{ count: 1 }, { count: 1 }, { count: 1, roleId: 'r-gone' }]
+		expect(met(small, 1).satisfied).toBe(false)
+		expect(met(small, 2).satisfied).toBe(true)
+		// 解析不到的要 3：需要 3 位，不是 5 位。
+		const large = [{ count: 1 }, { count: 3, roleId: 'r-gone' }, { count: 1 }]
+		const two = met(large, 2)
+		expect(two.satisfied).toBe(false)
+		expect(two.categories[0]!.conditions[1]).toMatchObject({ count: 3, filled: 2, satisfied: false })
+		expect(met(large, 3).satisfied).toBe(true)
+		// 填的人數最多寫到這個條件要的，不會出現「3／1」。
+		expect(met([{ count: 3 }, { count: 1, roleId: 'r-gone' }], 3).categories[0]!.conditions.map(item => item.filled)).toEqual([3, 1])
+		// 好幾個解析不到的只看最大的那一個，和順序無關。
+		for (const counts of [[1, 3, 2], [3, 2, 1], [2, 1, 3]]) {
+			const conditions = counts.map((count, index) => ({ count, roleId: `r-gone-${index}` }))
+			expect(met(conditions, 2).satisfied).toBe(false)
+			expect(met(conditions, 3).satisfied).toBe(true)
+		}
+	})
+
+	it('still needs the conditions of roles that exist on top (D211)', () => {
+		// 後端 1 位的條件照舊：只勾後端的一個人填不了兩個條件。
+		const conditions = [{ count: 1, roleId: 'r-backend' }, { count: 1, roleId: 'r-gone-a' }, { count: 1, roleId: 'r-gone-b' }]
+		expect(met(conditions, 1).satisfied).toBe(false)
+		expect(met(conditions, 2).satisfied).toBe(true)
+	})
+
+	/**
+	 * 照 22 §2.1 的文字窮舉的對照：權限條件合起來要 max(本來的權限條件相加, 每個解析不到的) 位不同的人；每個職責條件要 N 位勾了
+	 * 那個職責的人；一個（人，職責）只填一個條件，開關打開時一個人只填一個條件。
+	 */
+	function reference(conditions: readonly Readonly<{ count: number; roleId?: string }>[], ticked: readonly (readonly string[])[], distinct: boolean): boolean {
+		const known = new Set(['r-backend', 'r-frontend'])
+		const permission = Math.max(conditions.filter(item => item.roleId === undefined).reduce((sum, item) => sum + item.count, 0), ...conditions.filter(item => item.roleId !== undefined && !known.has(item.roleId)).map(item => item.count), 0)
+		/** 要填的位子；`permission` 是權限條件的位子，其他是職責條件的編號。 */
+		const seats: (number | 'permission')[] = [...Array.from({ length: permission }, () => 'permission' as const), ...conditions.flatMap((item, index) => item.roleId !== undefined && known.has(item.roleId) ? Array.from({ length: item.count }, () => index) : [])]
+		const used = new Set<string>()
+		const fill = (at: number): boolean => {
+			if (at === seats.length) return true
+			const seat = seats[at]!
+			return ticked.some((roles, person) => roles.some((role) => {
+				if (seat !== 'permission' && conditions[seat]!.roleId !== role) return false
+				const keys = [`seat ${seat} ${person}`, distinct ? `person ${person}` : `unit ${person} ${role}`]
+				if (keys.some(key => used.has(key))) return false
+				for (const key of keys) used.add(key)
+				const done = fill(at + 1)
+				for (const key of keys) used.delete(key)
+				return done
+			}))
+		}
+		return fill(0)
+	}
+
+	it('agrees with a brute-force reading of 22 §2.1 on random rules and approvals, with and without fallen-back roles', () => {
+		const condition = fc.record({ count: fc.integer({ min: 0, max: 3 }), roleId: fc.constantFrom(undefined, 'r-backend', 'r-frontend', 'r-pm', 'r-gone-a', 'r-gone-b') }).map(({ count, roleId }) => roleId === undefined ? { count } : { count, roleId })
+		const seen = { satisfied: 0, unsatisfied: 0 }
+		fc.assert(fc.property(fc.array(condition, { maxLength: 4 }), fc.array(fc.subarray(['r-backend', 'r-frontend'], { minLength: 1 }), { maxLength: 4 }), fc.boolean(), (conditions, ticked, distinct) => {
+			const result = evaluate({ categories: ['api'], settings: { distinctApprovers: distinct, categories: { api: conditions } }, approvals: ticked.map((roles, index) => [approval(`p${index}`, roles), holding(BACKEND, FRONTEND)] as const) })
+			seen[result.satisfied ? 'satisfied' : 'unsatisfied']++
+			expect(result.satisfied).toBe(reference(conditions, ticked, distinct))
+		}), { numRuns: 3000 })
+		// 兩種結果都要真的出現過，不然等於沒有對照。
+		expect(Math.min(seen.satisfied, seen.unsatisfied)).toBeGreaterThan(300)
+	}, HEAVY_TEST_TIMEOUT_MS)
 })
 
 describe('approval rules from the Workspace settings on the target branch (P0-15, D166)', () => {

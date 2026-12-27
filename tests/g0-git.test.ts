@@ -2,17 +2,19 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, realpathSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
-import { afterAll, describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it, vi } from 'vitest'
 
 import { porcelainRejections } from '../src/platform/git/branch-merge'
-import { absoluteSearchPath, classifyGitFailure, gitTemporaryDirectory, inspectPrivateKey, isDubiousOwnership, isLocalConfigurationFailure, redactGitOutput, withGitSession } from '../src/platform/git/isolated-git'
+import { ChangeSetGitError, containsCommit, isAncestor, isSymbolicRef, objectSize, resolveCommit } from '../src/platform/git/change-sets'
+import { absoluteSearchPath, classifyGitFailure, gitTemporaryDirectory, haltGit, inspectPrivateKey, isDubiousOwnership, isLocalConfigurationFailure, redactGitOutput, resumeGit, withGitSession, type GitSession } from '../src/platform/git/isolated-git'
 import { removeStartupLeftovers, transitionalLeftovers } from '../src/server/projects/leftovers'
-import { inspectWorkspaceInTree, listRemoteRefs, parseLsRemote } from '../src/platform/git/operations'
+import { inspectClone, inspectWorkspaceInTree, listRemoteRefs, parseLsRemote } from '../src/platform/git/operations'
 import { parseRemoteUrl, RemoteUrlError, resolveLocalGitDir } from '../src/platform/git/remote-url'
 import { generateEd25519SshKey, normalizeImportedPrivateKey, sshPublicKeyFingerprint } from '../src/platform/git/ssh-key'
 import { normalizeBranchName, normalizeKnownHosts, normalizeWorkspacePath, RepositoryError } from '../src/platform/repositories/store'
+import { git } from './support/git'
 
 /**
  * P0-09 的 git 基礎：遠端 URL 的正規化（D136 的綁定檢查用）、ed25519 金鑰（23 §7）、隔離的 git 環境（D171）和
@@ -285,6 +287,50 @@ describe('git timeouts', () => {
 		expect(existsSync(marker)).toBe(false)
 	})
 
+	it.each(['a timeout', 'the shutdown'])('lets git remove its own lock file when %s stops it, kills what ignores that, and says git did not answer', async (reason) => {
+		const work = await temporary('specdesk-stop-')
+		git(work, 'init', '-q')
+		await writeFile(join(work, '.gitattributes'), '* filter=slow\n')
+		await writeFile(join(work, 'a.txt'), 'a')
+		const marker = join(work, 'filter-ran')
+		const lock = join(work, '.git', 'index.lock')
+		// `git add` 拿著 index.lock 等 clean filter；filter 不理 SIGTERM。
+		const args = ['-c', `filter.slow.clean=trap "" TERM; i=0; while [ $i -lt 30 ]; do sleep 0.1; i=$((i+1)); done; touch "${marker}"; cat`, 'add', 'a.txt']
+		try {
+			const adding = withGitSession({ kind: 'none' }, session => session.run(args, { cwd: work, ...(reason === 'a timeout' ? { timeoutMs: 1000 } : {}) }))
+			await vi.waitFor(() => expect(existsSync(lock)).toBe(true), { timeout: 10_000, interval: 10 })
+			if (reason === 'the shutdown') {
+				await haltGit()
+				expect(existsSync(lock)).toBe(false)
+				// 之後的 git 不執行。
+				expect(await withGitSession({ kind: 'none' }, session => session.run(['--version'])).catch((error: unknown) => String(error))).toMatch(/shutting down/u)
+			}
+			expect(await adding).toMatchObject({ ok: false, exitCode: null })
+			expect(existsSync(lock)).toBe(false)
+			await new Promise(resolve => setTimeout(resolve, 3500))
+			expect(existsSync(marker)).toBe(false)
+		}
+		finally { resumeGit() }
+	}, 30_000)
+
+	it('never reads "git did not answer" as "it is not there" (D183, D215, D244)', async () => {
+		const stopped = { run: async () => ({ ok: false, stdout: '', stderr: 'git timed out after 120 seconds', exitCode: null, timedOut: true }) } as unknown as GitSession
+		const commit = 'a'.repeat(40)
+		for (const asked of [resolveCommit(stopped, '/x', commit), isAncestor(stopped, '/x', commit, commit), isSymbolicRef(stopped, '/x', 'refs/heads/a'), objectSize(stopped, '/x', commit), containsCommit(stopped, '/x', commit, [commit])])
+			await expect(asked).rejects.toBeInstanceOf(ChangeSetGitError)
+		// 不當成壞掉的 clone：那會刪掉它重新 clone。
+		expect(await inspectClone(stopped, '/x')).toMatchObject({ ok: false, failure: 'network' })
+		// 目錄不存在（worktree 或 clone 不見了）就是沒有，和 git 沒有執行不同。
+		const missing = join(await temporary('specdesk-missing-'), 'gone')
+		await withGitSession({ kind: 'none' }, async (session) => {
+			expect(await session.run(['--version'], { cwd: missing })).toMatchObject({ ok: false, exitCode: null, missingDirectory: true })
+			expect([await resolveCommit(session, missing, commit), await isAncestor(session, missing, commit, commit), await inspectClone(session, missing)]).toEqual([undefined, false, 'unusable'])
+		})
+		// 回答「沒有」的照舊。
+		const no = { run: async () => ({ ok: false, stdout: '', stderr: '', exitCode: 1, timedOut: false }) } as unknown as GitSession
+		expect([await resolveCommit(no, '/x', commit), await isAncestor(no, '/x', commit, commit), await inspectClone(no, '/x')]).toEqual([undefined, false, 'unusable'])
+	})
+
 	it('settles from git\'s own exit when a helper outside its process group keeps the pipes open, and never reports that as a timeout (P0-13)', async () => {
 		const work = await temporary('specdesk-exit-')
 		const started = Date.now()
@@ -474,14 +520,26 @@ describe('the temporary files of the isolated git (L5)', () => {
 		await mkdir(join(directory, 'unrelated'))
 		await mkdir(join(home, 'projects', 'p1', 'clone.partial-abc'), { recursive: true })
 		await mkdir(join(home, 'projects', 'p1', 'clone'), { recursive: true })
+		// 被強制結束的 git 留下的鎖檔：主要 worktree、變更集的 worktree 和 ref 的。
+		const dotGit = join(home, 'projects', 'p1', 'clone', '.git')
+		const locks = [join(dotGit, 'index.lock'), join(dotGit, 'worktrees', 'x', 'index.lock'), join(dotGit, 'refs', 'specdesk', 'change-sets', 'x.lock')]
+		for (const lock of locks) {
+			await mkdir(dirname(lock), { recursive: true })
+			await writeFile(lock, '')
+		}
+		await writeFile(join(dotGit, 'worktrees', 'x', 'index'), 'kept')
 		const startedAt = Date.now() + 1000
-		expect(await removeStartupLeftovers(home, startedAt)).toEqual({ sessions: 1, partialClones: 1 })
+		expect(await removeStartupLeftovers(home, startedAt)).toEqual({ sessions: 1, partialClones: 1, gitLocks: 3 })
+		expect(locks.filter(lock => existsSync(lock))).toEqual([])
+		expect(existsSync(join(dotGit, 'worktrees', 'x', 'index'))).toBe(true)
 		expect(existsSync(join(directory, 'specdesk-git-old'))).toBe(false)
 		expect(existsSync(join(directory, 'unrelated'))).toBe(true)
 		expect(existsSync(join(home, 'projects', 'p1', 'clone'))).toBe(true)
 		// 這個程序啟動之後才建立的不動。
 		await mkdir(join(directory, 'specdesk-git-new'))
-		expect(await removeStartupLeftovers(home, Date.now() - 60_000)).toEqual({ sessions: 0, partialClones: 0 })
+		await writeFile(locks[0]!, '')
+		expect(await removeStartupLeftovers(home, Date.now() - 60_000)).toEqual({ sessions: 0, partialClones: 0, gitLocks: 0 })
+		expect(existsSync(locks[0]!)).toBe(true)
 		expect(existsSync(join(directory, 'specdesk-git-new'))).toBe(true)
 	})
 

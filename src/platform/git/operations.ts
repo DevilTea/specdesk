@@ -89,14 +89,15 @@ export function localPathState(path: string): 'present' | 'missing' | 'inaccessi
  * - `unusable`：`.git` 不見、`config` 壞掉這類本機的問題，由呼叫端重新 clone（23 §6），不當成遠端的失敗；
  * - 擁有者不符（git 回應 `detected dubious ownership`）或本機檔案權限的錯誤（讀不到 `config`、`Permission denied`）：clone
  *   本身沒有壞，是本機的設定錯誤（25 §2〔推得：D215〕）。回傳 `local` 的 {@link GitFailure}，呼叫端只記錄並標出，**絕不**
- *   刪掉重新 clone。
+ *   刪掉重新 clone；
+ * - git 沒有回答（逾時、關閉時被停掉）：不知道有沒有壞，也回傳 {@link GitFailure}，不重新 clone。
  */
 export async function inspectClone(session: GitSession, clone: string): Promise<'usable' | 'unusable' | GitFailure> {
 	const gitDir = await session.run(['rev-parse', '--git-dir'], { cwd: clone })
-	if (!gitDir.ok && isLocalConfigurationFailure(gitDir.stderr)) return failureOf(gitDir)
+	if (!gitDir.ok && (gitDir.exitCode === null && !gitDir.missingDirectory || isLocalConfigurationFailure(gitDir.stderr))) return failureOf(gitDir)
 	if (!gitDir.ok || gitDir.stdout.trim() !== '.git') return 'unusable'
 	const origin = await session.run(['config', '--get', 'remote.origin.url'], { cwd: clone })
-	if (!origin.ok && isLocalConfigurationFailure(origin.stderr)) return failureOf(origin)
+	if (!origin.ok && (origin.exitCode === null && !origin.missingDirectory || isLocalConfigurationFailure(origin.stderr))) return failureOf(origin)
 	return origin.ok && origin.stdout.trim() !== '' ? 'usable' : 'unusable'
 }
 

@@ -12,6 +12,7 @@ import { formatBackupMessage } from '../src/platform/change-sets/trailers'
 import type { PlatformDatabase } from '../src/platform/database/connection'
 import { ProjectService } from '../src/platform/projects/service'
 import { deleteProjectRepositoryRows } from '../src/platform/repositories/store'
+import { projectDataLayout } from '../src/server/projects/layout'
 import { TEST_DATABASE_KINDS } from './support/database'
 import type { BareRepository } from './support/g0'
 import { git } from './support/git'
@@ -23,7 +24,7 @@ import { CLI, GIT_HEAVY_MS, RELEASE, GIT_FLOW, setModules, pushTo, editJson, rem
 vi.mock('../src/platform/change-sets/categories', async importOriginal => (await import('./support/test-resource')).withTestNoteCategory(await importOriginal()))
 
 describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
-	const { state, account, refusal, quietly, harness, changeOn, noteRenamed } = useBranchMergesSuite(kind)
+	const { state, account, refusal, quietly, harness, changeOn, noteRenamed, auditOf } = useBranchMergesSuite(kind)
 	let database: PlatformDatabase
 	let accounts: AccountService
 	let projects: ProjectService
@@ -41,6 +42,23 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 		expect(await h.settings.longLivedBranches(h.projectId)).toEqual(GIT_FLOW.longLived)
 		expect((await h.service.open(h.projectId, { title: 'on develop', targetBranch: 'develop' }, h.admin)).targetBranch).toBe('develop')
 		expect((await h.settings.view(h.projectId, h.admin)).warnings.map(item => item.code)).toEqual(['workspace.default_target_not_allowed', 'workspace.archive_not_long_lived'])
+	}, GIT_HEAVY_MS)
+
+	it('marks a merge change set as lost when nobody wrote to it: it holds the source\'s changes from the start (D548, D208, 23 §5.1)', async () => {
+		const h = await harness()
+		await database.db.updateTable('project_repositories').set({ change_set_backups: 0 }).where('project_id', '=', h.projectId).execute()
+		pushTo(h.remote, RELEASE, noteRenamed('Pushed'))
+		const opened = await h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin) as Opened
+		const id = opened.changeSet.id
+		expect(await store.authors(id)).toEqual([])
+		expect((await store.get(h.projectId, id))!.writeSequence).toBe(0)
+		await h.registry.unload(h.projectId)
+		rmSync(projectDataLayout(h.home, h.projectId).root, { recursive: true, force: true })
+		await quietly(async () => { await h.fetcher.fetchNow(h.projectId) })
+		const view = await h.service.get(h.projectId, id, h.admin)
+		expect(view).toMatchObject({ available: true, changedPaths: [] })
+		expect(view.contentLostAt).not.toBeNull()
+		expect(view.contentResetAt).not.toBeNull()
 	}, GIT_HEAVY_MS)
 
 	it('blocks merging a merge change set whose content went back to the target version, and merges one rebuilt from an older backup after approval (D208, 23 §5.1)', async () => {
@@ -228,5 +246,31 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 			await deleteProjectRepositoryRows(trx, h.projectId)
 		})
 		expect(await database.db.selectFrom('branch_merges').select('id').where('project_id', '=', h.projectId).execute()).toEqual([])
+	}, GIT_HEAVY_MS)
+
+	it('takes the writers of a merge change set from its commits when the database is older, after a write and after a sync (D543, D178)', async () => {
+		const h = await harness()
+		await changeOn(h, RELEASE, engine => setModules(engine, ['ui']))
+		pushTo(h.remote, 'main', workTree => editJson(workTree, 'workspace.json', value => ({ ...value, modules: ['i18n'] })))
+		const opened = await h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin)
+		const { id } = (opened as Extract<typeof opened, { kind: 'change_set' }>).changeSet
+		const row = await database.db.selectFrom('change_sets').selectAll().where('id', '=', id).executeTakeFirstOrThrow()
+		expect(await database.db.selectFrom('change_set_authors').selectAll().where('change_set_id', '=', id).execute()).toEqual([])
+		await h.service.write(h.projectId, id, h.admin, { categories: ['config'], run: engine => setModules(engine, ['ui', 'i18n']) })
+		for (const step of ['write', 'sync']) {
+			if (step === 'sync') {
+				pushTo(h.remote, 'main', workTree => writeFileSync(join(workTree, 'code.txt'), 'x'))
+				await quietly(() => h.service.sync(h.projectId, id, h.admin))
+			}
+			// 資料庫還原到寫入之前。
+			await database.db.updateTable('change_sets').set(row).where('id', '=', id).execute()
+			await database.db.deleteFrom('change_set_authors').where('change_set_id', '=', id).execute()
+			await h.registry.unload(h.projectId)
+			await quietly(() => h.fetcher.fetchNow(h.projectId))
+			expect((await h.service.get(h.projectId, id, h.admin)).authors, step).toMatchObject([{ accountId: h.admin.accountId, categories: ['config'] }])
+		}
+		const recovered = (await auditOf(h.projectId)).filter(event => event.action === 'change_set.recovered')
+		expect(recovered).toHaveLength(2)
+		for (const event of recovered) expect(event.details).toHaveProperty('unknownWriters', false)
 	}, GIT_HEAVY_MS)
 })

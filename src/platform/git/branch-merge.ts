@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { ASSET_CONTENT_FILENAME, ASSET_DIRECTORY, ASSET_METADATA_FILENAME, classifyAssetPath, resourceUnitOfPath } from '../../persistence/assets'
 import { isSignedSpecdeskCommit, type ProjectSigner } from '../change-sets/signature'
 import { MERGE_CHANGE_SET_KIND, specdeskKindOf } from '../change-sets/trailers'
-import { changedPaths, ChangeSetGitError, isCommitId, listRemoteRefsUnder, replayOnto, WRITE_CONFIG } from './change-sets'
+import { assertAnswered, changedPaths, ChangeSetGitError, isCommitId, listRemoteRefsUnder, replayOnto, resolveCommit, WRITE_CONFIG } from './change-sets'
 import type { GitResult, GitSession } from './isolated-git'
 import { readCommits, type CommitIdentity } from './merge'
 import { failureOf, type GitFailure, type RemoteTarget } from './operations'
@@ -119,6 +119,25 @@ export function expandConflictsToResources(input: Readonly<{ workspacePath: stri
 	const moved = input.apply.filter(path => units.has(unitOf(path)))
 	if (moved.length === 0) return { conflicted: [...input.conflicted], apply: [...input.apply] }
 	return { conflicted: [...input.conflicted, ...moved], apply: input.apply.filter(path => !units.has(unitOf(path))) }
+}
+
+/**
+ * 還沒解決的衝突裡，兩邊的內容已經一樣的（D547 (6)）：我方版本和 `base`（目標分支的版本）的整個資源完全相同，不必再選哪一邊。以資源為
+ * 單位（D176）：Asset 的兩個檔案都相同才算，包括沒有衝突紀錄的那一個；同一個資源的紀錄指到不同的我方版本時，每一個都要相同。我方
+ * 版本讀不到時不算。`conflicts` 的路徑相對於 Workspace，回傳值也是。
+ */
+export async function settledConflictPaths(session: GitSession, cwd: string, input: Readonly<{ workspacePath: string; base: string; conflicts: readonly Readonly<{ path: string; oursCommit: string }>[] }>): Promise<ReadonlySet<string>> {
+	const prefix = input.workspacePath === '' ? '' : `${input.workspacePath}/`
+	const filesOf = (path: string) => withWholeAssets({ workspacePath: input.workspacePath, apply: [`${prefix}${path}`] })
+	const open = new Set<string>()
+	for (const commit of new Set(input.conflicts.map(conflict => conflict.oursCommit))) {
+		const rows = input.conflicts.filter(conflict => conflict.oursCommit === commit)
+		const same = await resolveCommit(session, cwd, commit) === undefined
+			? new Set<string>()
+			: await identicalPaths(session, cwd, commit, input.base, [...new Set(rows.flatMap(row => filesOf(row.path)))])
+		for (const row of rows) if (!filesOf(row.path).every(file => same.has(file))) open.add(resourceUnitOfPath(row.path))
+	}
+	return new Set(input.conflicts.map(conflict => conflict.path).filter(path => !open.has(resourceUnitOfPath(path))))
 }
 
 /**
@@ -341,6 +360,7 @@ export async function fetchRemoteTag(session: GitSession, clone: string, target:
 	const fetched = await session.run([...WRITE_CONFIG, 'fetch', '--quiet', '--no-tags', '--no-write-fetch-head', ...(target.local ? ['--upload-pack=git-upload-pack --strict'] : []), '--', target.url, `+${ref}:${scratchRef}`], { cwd: clone })
 	if (!fetched.ok) return failureOf(fetched)
 	const peeled = await session.run(['rev-parse', '--verify', '--quiet', '--end-of-options', `${scratchRef}^{commit}`], { cwd: clone })
+	assertAnswered('read the tag', peeled)
 	const commit = peeled.ok ? peeled.stdout.trim() : ''
 	return { ok: true, commit: isCommitId(commit) ? commit : null }
 }

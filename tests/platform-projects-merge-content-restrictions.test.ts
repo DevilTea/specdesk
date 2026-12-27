@@ -222,6 +222,32 @@ describe.each(TEST_DATABASE_KINDS)('the content restrictions of a merge on %s', 
 		expect((await h.merges.merge(h.projectId, id, h.admin)).changeSet.state).toBe('merged')
 	}, GIT_HEAVY_MS)
 
+	it('does not know without a base, but still marks the committed error that blocks; without the head either it marks nothing (D547)', async () => {
+		const h = await harness()
+		const id = await onRelease(h)
+		const rule = '.specdesk/semantic/rules'
+		bypass(h, id, (worktree) => {
+			mkdirSync(join(worktree, rule), { recursive: true })
+			writeFileSync(join(worktree, rule, 'committed.txt'), 'x')
+		})
+		// merge 會先把 ref 上的 commit 收進資料庫的紀錄，再因為這個檔案拒絕。
+		expect((await quietly(() => refusal(h.merges.merge(h.projectId, id, h.admin))) as MergeError).diagnostics.map(item => item.code)).toContain('merge.invalid_result')
+		expect(await validate(h, id)).toMatchObject({ mergeBlocked: true })
+		writeFileSync(join(projectDataLayout(h.home, h.projectId).worktrees, id, rule, '.DS_Store'), 'x')
+		const { database } = state()
+		await database.db.updateTable('change_sets').set({ base_commit: '0'.repeat(40) }).where('id', '=', id).execute()
+		const lost = await quietly(() => validate(h, id))
+		expect(lost).toMatchObject({ mergeBlocked: null, base: null, preExisting: null })
+		expect(lost.diagnostics.map(item => [item.file, item.blocksMerge === true, item.uncommitted === true])).toEqual([
+			['semantic/rules/committed.txt', true, false],
+			['semantic/rules/.DS_Store', false, true],
+		])
+		await database.db.updateTable('change_sets').set({ head_commit: '0'.repeat(40) }).where('id', '=', id).execute()
+		const neither = await quietly(() => validate(h, id))
+		expect(neither).toMatchObject({ mergeBlocked: null, base: null, summary: { errors: 2 } })
+		expect(blockingOf(neither)).toEqual([])
+	}, GIT_HEAVY_MS)
+
 	// 讀索引和看 merge 的其他檢查是分開讀的：中間 base 換了，不能拿舊的內容和新的 base 湊成「不會擋」。
 	it('reads again when the change set moved to another base in the middle, and does not know when it keeps moving', async () => {
 		const h = await harness()

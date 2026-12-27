@@ -752,6 +752,25 @@ describe('claims whose premise almost never holds (D526)', () => {
 			.toMatchObject({ status: 'incomplete', reason: 'few-samples', distinct: 4 })
 	})
 
+	it('says that no input satisfies the premise only when it tried every one', () => {
+		const small = { type: { type: 'integer', min: '0', max: '499' } } as const
+		const never = (premise: unknown, nouns: Readonly<Record<string, unknown>> = {}) => sampleExpression(valid({ nouns: { a: small, ...nouns }, predicates: { premise: { predicate: premise }, holds: { predicate: is('gte', noun('a'), int('0')) } } }), claim)
+		// 沒有整數的平方是 3。
+		expect(never(is('eq', squared('a'), int('3'))))
+			.toMatchObject({ status: 'incomplete', reason: 'no-samples', exhausted: true })
+		// 前提求不出值的輸入也是不符合：這裡永遠除以 0。
+		expect(never(is('eq', { op: 'div', args: [int('6'), { op: 'sub', args: [noun('a'), noun('a')] }], scale: 0, rounding: 'down' }, int('3'))))
+			.toMatchObject({ status: 'incomplete', reason: 'no-samples', exhausted: true })
+		// 只有一種符合，抽樣沒碰到也不能說沒有。
+		for (const a of [317, 318, 319]) {
+			expect(never(is('eq', squared('a'), int(String(a ** 2)))))
+				.not.toMatchObject({ status: 'incomplete', exhausted: true })
+		}
+		// 多讀一個沒有上限的就列不完。
+		expect(never(is('eq', { op: 'mul', args: [squared('a'), noun('n')] }, int('-3')), { n: { type: { type: 'integer', min: '0' } } }))
+			.not.toHaveProperty('exhausted')
+	})
+
 	it('lists every value a position accepts, including no value', () => {
 		const space: Space = [
 			['a', { kind: 'number', scale: 1, min: -1n, max: 1n, pool: [] }],

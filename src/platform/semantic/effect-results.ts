@@ -370,13 +370,13 @@ function valuesGiven(type: StoredNounType | undefined, noun: string, entry: unkn
 	return parts.includes(undefined) ? undefined : allOf(parts)
 }
 
-/** 這些 `effect` 裡有的已經報了讀到沒給的值，或並列。 */
+/** 這些 `effect` 裡有的已經報了讀到沒給的值、並列，或自己寫的除法除以 0（D540；引用的公式求不出值的照 {@link formulasReported} 證明）。 */
 async function absentReported(world: ExpressionWorld, subject: EffectResultSubject, effects: readonly EffectRef[], lifecycles: LifecycleDomainResolver): Promise<boolean> {
 	for (const { rule, effect } of effects) {
 		const asked = effectValueSubjects(world, rule).find(item => item.effect.index === effect.index && item.outcome === subject.outcome)
 		if (!asked) continue
-		const { verdict, tied } = await checkEffectValues(world, asked, lifecycles)
-		if (verdict.status === 'counterexample' || tied?.verdict.status === 'counterexample') return true
+		const { verdict, tied, failed } = await checkEffectValues(world, asked, lifecycles)
+		if (verdict.status === 'counterexample' || tied?.verdict.status === 'counterexample' || failed?.verdict.status === 'counterexample') return true
 	}
 	return false
 }

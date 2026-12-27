@@ -30,6 +30,7 @@
   - 每個 Design System 記錄自己目前使用的版本 hash，載入時驗證檔案內容和 hash 相符（D52）。
   - working tree 只保留目前被任何 Design System 引用的版本：切換版本的變更集同時刪掉不再被引用的舊檔，舊版本留在 Git 歷史裡。
   - 設定大小上限，超過就警告；第一版不用 Git LFS。
+  - 大小有兩個上限〔共識：D549〕：偏大的套件只警告；解壓縮之後超過解壓縮的上限就拒絕上傳，不會存進 Git。
 
 ## 3. 套件的涵蓋範圍〔共識：D34、D35〕
 
@@ -67,9 +68,9 @@
 
 ### 3.4 渲染情境
 
-套件宣告它支援哪些 viewport 和主題；每個 ~~Partition~~ 應用從它所指定的 Design System 裡，選出正式證據要用的 viewport 集合和主題集合（D52），並從它~~所指定的字典~~用的字典裡選出 Locale 集合，預設只有預設 Locale（D170，見 [14](14-ui-spec.md) §4 第 1 點）。
+套件宣告它支援哪些 viewport 和主題；每個 ~~Partition~~ 應用從它所指定的 Design System 裡，選出正式證據要用的 viewport 集合和主題集合（D52），並從它~~所指定的字典~~用的字典裡選出 Locale 集合，預設只有預設 Locale，可以加選其他 Locale（D170、D549，見 [14](14-ui-spec.md) §4 第 1 點）。
 
-2026-12-19 由 D475 修訂：Partition 改成應用。一個應用可以用多份字典，應用的 Locale 集合（包括預設 Locale）怎麼由多份字典組成，第 2 階段 i18n 設計時定〔時機已定：D475〕。
+2026-12-19 由 D475 修訂：Partition 改成應用。一個應用可以用多份字典時，哪一個是預設 Locale，第 2 階段 i18n 設計時定〔時機已定：D475〕；其他照上一段（2026-12-26 由 D549 縮小）。
 
 ## 4. export interface 必須規定的限制〔共識：D157〕
 
@@ -77,6 +78,7 @@
 2. **渲染要穩定**：提供關閉動畫的方式；接受 specdesk 指定的 Locale、主題和 viewport，讓正式證據每次擷取的結果都一樣。
 3. **i18n 的接口**：套件裡的 renderer 要能從 specdesk 收到 Locale 和字典內容，也就是 View 所屬 ~~Partition 那份字典~~ 應用使用的字典所有 Locale 的原始資料，加上目前的 Locale 和預設 Locale：`{ locale, defaultLocale, messages }`（D53、D102；2026-12-19 由 D475 修訂：Partition 改成應用，多份字典組成的 Locale 集合（包括預設 Locale）照 §3.4）。renderer 可以選擇回報框架的 missing 事件（D48）。套件自己元件內建的文字（例如「關閉」按鈕）由套件自己的翻譯處理。
 4. **widget-core、widget-vue、Vue 由 specdesk 提供**〔共識：D446〕：widget-core 規定一個應用程式只能有一份 Core，根 widget 又是 specdesk 的，所以套件不打包這三個套件，建置時標成 external；specdesk 在預覽 iframe 裡用 import map 從預覽資源路徑提供，這不算從網路載入（第 1 點）。manifest 宣告相容的版本範圍，不在範圍內的套件版本不載入；specdesk 升級時列出受影響的 Design System，由套件的維護者在自己的 repo 重新建置後上傳新版本。
+5. **不支援的介面主版本**〔共識：D549〕：套件宣告的 export interface 主版本 specdesk 不支援時，存進變更集，但是不載入、檢查不通過，和其他不合格的套件一樣在驗證報告裡寫原因。
 
 ## 5. 執行套件程式碼的隔離〔共識：見各條〕
 
@@ -108,13 +110,14 @@
 在 specdesk 之外建置 ──► 上傳到變更集 ──► 驗證 ──► 核准（D124）──► merge，成為目前使用的版本
 ```
 
-- **G1 條件**〔共識：D38、D52、D475〕：以 ~~Partition~~ 應用為單位（2026-12-19 由 D475 修訂）。正式 View 只能用所屬 ~~Partition~~ 應用的 Design System 的 widget；那個 Design System 的目前版本要通過 manifest 驗證，而且所有範例都能渲染。
+- **G1 條件**〔共識：D38、D52、D475〕：以 ~~Partition~~ 應用為單位（2026-12-19 由 D475 修訂）。正式 View 只能用所屬 ~~Partition~~ 應用的 Design System 的 widget；那個 Design System 的目前版本要通過 manifest 驗證，而且所有範例都能渲染。只在應用有正式 View 時檢查：還沒有任何正式 View 時，Design System 目前不能用也不擋 merge〔共識：D549〕。
 - **影響範圍**：切換某個 Design System 的版本，只影響指定它的 ~~Partition~~ 應用底下的 View（2026-12-19 由 D475 修訂：Partition 改成應用）。
 - **審查**：切換 Design System 版本是一次變更集的變更。specdesk 比對新舊兩個 hash 的 manifest，列出 tokens、widget、主題、viewport 和 DESIGN.md 的差異，讓核准人看得懂這次切換改了什麼。
 - **演進時的影響**〔共識：D161〕：套件是整包程式碼，從 manifest 看不出哪個 widget 的實作改了，所以不照 widget 逐一判斷：
   - 指定這個 Design System 的 ~~Partition~~ 應用底下，所有正式 View 都算受影響（2026-12-19 由 D475 修訂）（見 [21](../cross-cutting/21-relations.md) §5），照 D148 開一串 `ui` 分類的影響確認串，由一位有 `ui` 定案權限的成員確認一次即可；
   - manifest 差異列出的 widget 變動（新增、刪除、props 改變）標在清單上，作為檢查重點的提示；
   - 新版本刪掉一個 widget 時，用到它的 View 違反 G1 的不變式，列在驗證報告裡；要在同一個變更集修好才能 merge（D81），修好的 View 照 D149 算這個變更集改到的資源；
+  - 新版本沒有應用選的 viewport 或主題時，照樣可以換版本，但是 merge 之前要改掉選擇，不會悄悄少拍一種〔共識：D549〕；
   - 這些 View 的證據都會過期（[14](14-ui-spec.md) §4 第 5 點，D159），確認的人可以對照重新擷取的證據檢查；
   - 指定這個 Design System 的 ~~Partition~~ 應用本身也算受影響（結構性引用，D147），另外開一串 `config` 分類的影響確認串（D172）；2026-12-19 由 D475 修訂：Partition 改成應用。D475 修訂 D172 只換主詞，這一串照舊用 `config` 分類〔推得：D172、D475〕；應用本身的寫入屬於哪個權限分類，跟著 [14](14-ui-spec.md) §2 的權限分類一起定；
   - 代價是範圍比較粗，好處是只需要確認一次。

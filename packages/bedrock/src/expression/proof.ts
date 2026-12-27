@@ -22,7 +22,7 @@ import { proofProbe } from '../core/proof-probe'
 import { compare, exact, format } from './arithmetic'
 import { diagnostic, getCompiled } from './definition'
 import { deriveProperty } from './derive'
-import { evaluateExpression, evaluateExpressionFollowUp, evaluateExpressionProperty } from './evaluation'
+import { evaluateExpression, evaluateExpressionFollowUp, evaluateExpressionProperty, evaluatePropertyDefined } from './evaluation'
 import { followUpGoals } from './follow-up'
 import { encodeExpression, Unsupported } from './linear'
 import { cellType, linkedNouns } from './lists'
@@ -37,12 +37,15 @@ import { numericBound, shownNumber, timeOf } from './time'
  * 要證明的主張；`assume` 是前提（一個 Predicate 的名稱），只看前提求值成功而且成立的輸入。
  * - `always`、`never`：這個 Predicate 求得出值時一定成立、一定不成立。只給名稱（字串）時是 `always`。
  * - `range`：這個公式的運算式求得出值時，值一定在公式宣告的範圍裡。
- * - `defined`：這個公式或 Predicate 的求值不會因為除以 0、讀到沒有的值、超出宣告的範圍或 `collect` 並列而失敗。
+ * - `defined`：這個公式或 Predicate 的求值不會因為除以 0、讀到沒有的值、超出宣告的範圍或 `collect` 並列而失敗。問性質時，是前提成立、第二組輸入合法的時候，`followUp` 和 `holds` 都求得出值：
+ *   `property` 證明的是「求得出時成立」，要知道是不是每一組都求得出就另外問這個。前提求不出值的輸入不算（和 `given` 不同）。
  * - `given`：這個公式、Predicate 或性質（前提、`followUp` 和 `holds`）的求值不會讀到沒有的值（D498 (1)）。證明證的是更強的「求值不會失敗」；因為別的
  *   原因失敗時證不出來，由抽樣找。`own` 是只問它自己直接讀到的：它引用的公式和 Predicate 讀到沒有的值時當成有值（own-reads.ts）；不寫時停在求值先
  *   遇到的那一個，可能在引用的定義裡。內部用：`own` 是公式的名稱時，那幾個公式也算它自己的。
  * - `settled`：這個公式、Predicate 或性質的求值不會因為 `collect` 並列第一的幾筆結果不同（`ORDER_TIED`）而失敗。證明的做法、`own` 的意思都和 `given` 相同：`own` 時引用的定義裡的
  *   並列當成選了其中一筆。
+ * - `divided`：這個 Predicate 自己寫的除法不會除以 0（D540）。先遇到別的失敗也不影響：它引用的公式和 Predicate 求不出值時當成有值，自己讀到沒有的值時也當成有值，
+ *   並列當成選了其中一筆，所以寫的順序不影響結果（own-reads.ts）。前提求不出值的輸入不算。引用的定義裡的除法不算它的。
  * - `property`：定義裡的這個性質成立（D361）：前提成立、第二組輸入在名詞的範圍裡、`holds` 求得出值時，`holds` 一定成立。
  *   前提寫在性質裡，不另外給 `assume`。
  * - `vacuous`：這個性質沒有任何輸入走得到 `holds`（前提不成立、第二組輸入超出範圍或求值失敗）。「反例」是一組走得到的
@@ -55,9 +58,11 @@ export type ExpressionClaim
 		| { readonly kind: 'range', readonly formula: string, readonly assume?: string }
 		| { readonly kind: 'defined', readonly formula: string, readonly assume?: string }
 		| { readonly kind: 'defined', readonly predicate: string, readonly assume?: string }
+		| { readonly kind: 'defined', readonly property: string }
 		| { readonly kind: 'given' | 'settled', readonly formula: string, readonly assume?: string, readonly own?: boolean | readonly string[] }
 		| { readonly kind: 'given' | 'settled', readonly predicate: string, readonly assume?: string, readonly own?: boolean }
 		| { readonly kind: 'given' | 'settled', readonly property: string, readonly own?: boolean }
+		| { readonly kind: 'divided', readonly predicate: string, readonly assume?: string }
 		| { readonly kind: 'property' | 'vacuous', readonly property: string }
 		| ExpressionFollowUpClaim
 
@@ -127,7 +132,7 @@ export type ExpressionRangesResult
 
 /** 讀進來的主張。 */
 export interface ClaimTarget {
-	readonly kind: 'always' | 'never' | 'range' | 'defined' | 'given' | 'settled' | 'property' | 'vacuous' | 'fits' | 'linked'
+	readonly kind: 'always' | 'never' | 'range' | 'defined' | 'given' | 'settled' | 'divided' | 'property' | 'vacuous' | 'fits' | 'linked'
 	readonly formula?: string
 	readonly predicate?: string
 	readonly assume?: string
@@ -216,10 +221,10 @@ export function analyzeExpressionRanges(handle: ValidatedExpressionDefinition): 
 }
 
 /** 只問求值會不會因為某一種原因失敗的主張，和那個原因。 */
-const FAILURE_CLAIMS = { given: 'VALUE_ABSENT', settled: 'ORDER_TIED' } as const
+const FAILURE_CLAIMS = { given: 'VALUE_ABSENT', settled: 'ORDER_TIED', divided: 'DIVISION_BY_ZERO' } as const
 type FailureClaim = keyof typeof FAILURE_CLAIMS
 export function asksFailure(kind: unknown): kind is FailureClaim {
-	return kind === 'given' || kind === 'settled'
+	return kind === 'given' || kind === 'settled' || kind === 'divided'
 }
 
 /** 問第二組輸入合不合法的主張（{@link ExpressionFollowUpClaim}）。 */
@@ -252,11 +257,13 @@ export function readClaim(compiled: CompiledExpression, claim: unknown): ClaimTa
 	const { kind, formula, predicate, assume, property, noun } = claim as Record<string, unknown>
 	if (asksFollowUp(kind))
 		return known('properties', property) ?? followUpClaimIssue(compiled, property as string, noun, kind) ?? { kind, property: property as string, ...(kind === 'linked' ? { noun: noun as string } : {}) }
-	if (kind === 'property' || kind === 'vacuous' || (asksFailure(kind) && property !== undefined))
+	if (kind === 'property' || kind === 'vacuous' || ((kind === 'defined' || kind === 'given' || kind === 'settled') && property !== undefined))
 		return known('properties', property) ?? { kind, property: property as string }
-	const onFormula = kind === 'range' || ((kind === 'defined' || asksFailure(kind)) && formula !== undefined)
+	const onFormula = kind === 'range' || ((kind === 'defined' || kind === 'given' || kind === 'settled') && formula !== undefined)
 	if (kind !== 'always' && kind !== 'never' && kind !== 'range' && kind !== 'defined' && !asksFailure(kind))
 		return diagnostic('QUERY_INVALID', [], `Unknown claim kind ${JSON.stringify(kind)}`)
+	if (kind === 'divided' && predicate === undefined)
+		return diagnostic('QUERY_INVALID', [], 'The claim divided is about a predicate')
 	const issue = (onFormula ? known('formulas', formula) : known('predicates', predicate)) ?? (assume === undefined ? undefined : known('predicates', assume))
 	if (issue)
 		return issue
@@ -267,13 +274,14 @@ export function readClaim(compiled: CompiledExpression, claim: unknown): ClaimTa
 	}
 }
 
-/** 帶 `own` 的 `given`、`settled`：在改寫出來的定義上問（{@link ownReads}）。別的主張、不合法的主張是 undefined，照原本的路走。 */
+/** 帶 `own` 的 `given`、`settled`，和 `divided`：在改寫出來的定義上問（{@link ownReads}）。別的主張、不合法的主張是 undefined，照原本的路走。 */
 export function askedOwn(handle: ValidatedExpressionDefinition, claim: ExpressionClaim): OwnReads | undefined {
 	const compiled = getCompiled(handle)
-	if (!compiled || typeof claim !== 'object' || claim === null || !asksFailure(claim.kind) || !('own' in claim) || !claim.own)
+	if (!compiled || typeof claim !== 'object' || claim === null || !asksFailure(claim.kind) || compiled.copies)
 		return undefined
-	const target = readClaim(compiled, claim)
-	return 'code' in target ? undefined : ownReads(compiled, Array.isArray(claim.own) ? claim.own as readonly string[] : [], { ...target, kind: claim.kind })
+	const own = 'own' in claim ? claim.own : claim.kind === 'divided'
+	const target = own ? readClaim(compiled, claim) : undefined
+	return !target || 'code' in target ? undefined : ownReads(compiled, Array.isArray(own) ? own as readonly string[] : [], { ...target, kind: claim.kind })
 }
 
 export function readProofLimits(options: Partial<ExpressionProofLimits> | undefined): ExpressionProofLimits {
@@ -287,20 +295,28 @@ export function readProofLimits(options: Partial<ExpressionProofLimits> | undefi
 
 /**
  * 主張換成要解的問題，每一個都證得出來才是證明：性質和「走不走得到」在改寫出來的定義上問，其他的直接在原本的定義上問。性質的 `given`、`settled` 照求值的
- * 順序分成三個：前提、`followUp`、`holds`。
+ * 順序分成三個：前提、`followUp`、`holds`；`defined` 不問前提。
  */
 export function goalsOf(compiled: CompiledExpression, target: ClaimTarget): readonly [Goal, ...Goal[]] {
 	if (asksFollowUp(target.kind))
 		return followUpGoals(compiled, target).goals
-	if (!asksFailure(target.kind) || target.property === undefined)
+	if (target.property === undefined || !(target.kind === 'defined' || asksFailure(target.kind)))
 		return [goalOf(compiled, asksFailure(target.kind) ? { ...target, kind: 'defined' } : target)]
 	const derived = deriveProperty(compiled, target.property, true)
 	const shared = { compiled: derived.compiled, kind: 'defined' as const, subject: ['properties', target.property], locate: derived.locate }
 	const first = derived.assume.filter(name => name.endsWith('#assume'))
+	const holds: Goal = { ...shared, predicate: derived.holds, assume: derived.assume, require: derived.require, ...(derived.unsupported ? { unsupported: derived.unsupported } : {}) }
+	const steps: readonly Goal[] = derived.steps === undefined ? [] : [{ ...shared, predicate: derived.steps, assume: first, require: [] }]
+	if (target.kind !== 'defined')
+		return [holds, ...first.map((name): Goal => ({ ...shared, predicate: name, assume: [], require: [] })), ...steps]
+	// 前提讀清單或把變數相乘時解不出來，但求不求得出值多半和前提無關，先不看前提試一次：第二組輸入也是合法的輸入，`holds` 是第二次求值的一個 Predicate 時，它在任何合法的輸入上都求得出就夠了。
+	// 例外是只屬於來源輸入的 ref：改過之後可以指不到，沿它讀求不出值。
+	const { holds: written, sourceOnly = [] } = compiled.definition.properties![target.property]!
+	const dangling = derived.unsupported !== undefined || sourceOnly.some(noun => linkedNouns(compiled.definition, noun).length > 0)
+	const anywhere: readonly Goal[] | undefined = !dangling && 'predicate' in written ? [{ compiled, kind: 'defined', predicate: written.predicate, assume: [], require: [], subject: shared.subject, locate: path => path }] : undefined
 	return [
-		{ ...shared, predicate: derived.holds, assume: derived.assume, require: derived.require, ...(derived.unsupported ? { unsupported: derived.unsupported } : {}) },
-		...first.map((name): Goal => ({ ...shared, predicate: name, assume: [], require: [] })),
-		...(derived.steps === undefined ? [] : [{ ...shared, predicate: derived.steps, assume: first, require: [] }]),
+		{ ...holds, ...(anywhere ? { simpler: anywhere } : {}) },
+		...steps.map((goal): Goal => first.length === 0 ? goal : { ...goal, simpler: [{ ...goal, assume: [] }] }),
 	]
 }
 
@@ -449,6 +465,9 @@ export function claimNouns(compiled: CompiledExpression, target: ClaimTarget): r
 	])].sort()
 }
 
+/** 求不出值的原因；求值的上限不算。 */
+const UNDEFINED: ReadonlySet<string> = new Set(['RESULT_OUT_OF_RANGE', 'DIVISION_BY_ZERO', 'VALUE_ABSENT', 'ORDER_TIED'])
+
 /**
  * 用求值器看一組輸入對主張的結果，這是主張的定義：證明層找到的反例和抽樣的每個樣本都由它判定。`inputs` 要有
  * `claimNouns` 列的名詞。
@@ -467,18 +486,18 @@ export function checkClaim(handle: ValidatedExpressionDefinition, target: ClaimT
 		}
 	}
 	if (target.property !== undefined) {
-		const result = evaluateExpressionProperty(handle, target.property, inputs)
+		const result = target.kind === 'defined' ? evaluatePropertyDefined(handle, target.property, inputs) : evaluateExpressionProperty(handle, target.property, inputs)
 		if (!result.success)
 			return { outcome: 'limited', diagnostic: result.diagnostics[0]! }
 		const followUp = result.followUp ? { followUp: result.followUp } : {}
 		if (result.outcome === 'failed' || result.outcome === 'discarded') {
-			if (asksFailure(target.kind))
+			if (target.kind === 'defined' || asksFailure(target.kind))
 				return { outcome: result.outcome === 'discarded' ? 'discarded' : failureOutcome(target.kind, result.diagnostic), diagnostic: result.diagnostic, ...followUp }
 			const outcome = result.outcome === 'failed' ? failure(result.diagnostic).outcome : 'discarded'
 			// 「走不走得到」只問有沒有走到 `holds`：前提不成立、捨棄和求值失敗都是沒走到。
 			return { outcome: target.kind === 'vacuous' && outcome !== 'limited' ? 'holds' : outcome, diagnostic: result.diagnostic, ...followUp }
 		}
-		if (asksFailure(target.kind))
+		if (target.kind === 'defined' || asksFailure(target.kind))
 			return { outcome: result.outcome === 'unmet' ? 'unmet' : 'holds', ...followUp }
 		if (target.kind === 'vacuous')
 			return { outcome: result.outcome === 'unmet' ? 'holds' : 'counterexample', ...followUp }
@@ -503,18 +522,21 @@ export function checkClaim(handle: ValidatedExpressionDefinition, target: ClaimT
 		const refuted = (target.kind === 'always' && item.value === false) || (target.kind === 'never' && item.value === true)
 		return { outcome: refuted ? 'counterexample' : 'holds' }
 	}
+	const { code, path } = item.diagnostic
+	// `divided` 只算自己寫的除法，引用的定義裡的（改寫時換不掉的）是別的原因。
+	if (target.kind === 'divided' && code === FAILURE_CLAIMS.divided && !(path[0] === 'predicates' && path[1] === target.predicate))
+		return { outcome: 'failed', diagnostic: item.diagnostic }
 	if (asksFailure(target.kind))
 		return { outcome: failureOutcome(target.kind, item.diagnostic), diagnostic: item.diagnostic }
-	const { code, path } = item.diagnostic
 	const refuted = target.kind === 'range'
 		? code === 'RESULT_OUT_OF_RANGE' && path.length === 2 && path[1] === target.formula
-		: target.kind === 'defined' && (code === 'RESULT_OUT_OF_RANGE' || code === 'DIVISION_BY_ZERO' || code === 'VALUE_ABSENT' || code === 'ORDER_TIED')
+		: target.kind === 'defined' && UNDEFINED.has(code)
 	return refuted ? { outcome: 'counterexample', diagnostic: item.diagnostic } : failure(item.diagnostic)
 }
 
-/** 只問一種原因的主張：求值因為那個原因失敗是反例，別的原因失敗不是。 */
-function failureOutcome(kind: FailureClaim, { code }: ExpressionDiagnostic): ClaimOutcome {
-	return code === FAILURE_CLAIMS[kind] ? 'counterexample' : code === 'EVALUATION_LIMIT' ? 'limited' : 'failed'
+/** 只問一種原因的主張：求值因為那個原因失敗是反例，別的原因失敗不是。`defined`（性質）每一種都算，包括沿只屬於來源輸入的 ref 讀到已經移除的筆（`INPUT_INVALID`）；求值的上限不算。 */
+function failureOutcome(kind: FailureClaim | 'defined', { code }: ExpressionDiagnostic): ClaimOutcome {
+	return code === 'EVALUATION_LIMIT' ? 'limited' : kind === 'defined' || code === FAILURE_CLAIMS[kind] ? 'counterexample' : 'failed'
 }
 
 /**

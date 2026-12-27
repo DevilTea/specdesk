@@ -9,7 +9,7 @@ import { setCheckLimits } from '../src/platform/semantic/check-limits'
 import { claimInSlice } from '../src/platform/semantic/claim-job'
 import { relabeled } from '../src/platform/semantic/claim-labels'
 import { claimJob, type ClaimSubject } from '../src/platform/semantic/claim-slice'
-import { sampleAnchor, sampleDefinition } from '../src/platform/semantic/expression-sampling'
+import { sampleAnchor, samplePrepared } from '../src/platform/semantic/expression-sampling'
 import { ExpressionWorld, type WorldResource } from '../src/platform/semantic/expression-world'
 import { setGuardLimits } from '../src/platform/semantic/guard-limits'
 import { indexLifecycleResolver } from '../src/platform/semantic/index-contributors'
@@ -91,6 +91,12 @@ const WORKSPACE: readonly SemanticOperation[] = [
 	rule('tmp:payRule', { parent: 'tmp:g', anchors: [{ operationId: 'pay', kind: 'condition', outcome: 'tooSmall', predicate: 'dueLeft' }], expression: { predicates: { dueLeft: { predicate: { op: 'gt', args: [{ noun: 'amountDue' }, int('0')] } } } } }),
 	rule('tmp:payEffect', { parent: 'tmp:g', anchors: [{ operationId: 'pay', kind: 'effect', outcome: 'paid' }], expression: { effects: [{ outcome: 'paid', set: { amountDue: { op: 'sub', args: [{ noun: 'amountDue' }, { noun: 'coupon' }] } } }] } }),
 	rule('tmp:couponRule', { parent: 'tmp:g', expression: { predicates: { couponSmall: { predicate: { op: 'lt', args: [{ noun: 'coupon' }, int('5')] } } } } }),
+	// 性質和錨點的 `assume` 讀決策表的輸出（D542）：那張表也決定一個操作的結果，少了它的錨點就編譯不了。
+	{ op: 'create', kind: 'noun', alias: 'tmp:mark', data: noun('mark', small) },
+	{ op: 'create', kind: 'operation', alias: 'tmp:grade', data: { key: 'grade', title: '評分', outcomes: [outcome('graded', 'success'), outcome('weak', 'failure')] } },
+	rule('tmp:marks', { parent: 'tmp:g', anchors: [{ operationId: 'grade', kind: 'condition' }], decisionTable: { key: 'markTable', inputs: ['mark'], outputs: [{ key: 'result', type: { outcome: true } }, { key: 'good', type: { type: 'boolean' } }], hitPolicy: 'unique', rules: [{ key: 'high', when: { mark: { gte: '5' } }, then: { result: 'graded', good: true } }, { key: 'low', when: { mark: { lte: '4' } }, then: { result: 'weak', good: false } }] } }),
+	rule('tmp:goodMarks', { parent: 'tmp:g', expression: { predicates: { half: { predicate: { op: 'gte', args: [{ noun: 'mark' }, int('5')] } } }, properties: { goodIsHalf: { assume: eq({ output: 'markTable.good' }, bool(true)), holds: { predicate: 'half' } } } } }),
+	rule('tmp:dim', { parent: 'tmp:g', anchors: [{ lifecycleId: 'tmp:lamp', kind: 'invariant', state: 'off', predicate: 'half', assume: eq({ output: 'markTable.good' }, bool(false)) }] }),
 	rule('tmp:apart', { parent: 'tmp:g', expression: { predicates: { spareLow: { predicate: { op: 'lt', args: [{ noun: 'spare' }, int('9')] } } } } }),
 ]
 
@@ -125,6 +131,8 @@ beforeAll(async () => {
 		codeMutants: { kind: 'expressionMutants', rule: ids['tmp:codes']!, definitions: [world.definitionsOf(ids['tmp:codes']!)[0]!.id], vectors: [], limit: 3 },
 		unrelated: { kind: 'definition', id: world.propertiesOf(ids['tmp:follow']!)[0]!.id },
 		lit: { kind: 'anchor', rule: ids['tmp:lit']!, index: 0 },
+		goodIsHalf: { kind: 'definition', id: world.propertiesOf(ids['tmp:goodMarks']!)[0]!.id },
+		dim: { kind: 'anchor', rule: ids['tmp:dim']!, index: 0 },
 		conflict: { kind: 'effect', operation: ids['tmp:op']!, outcome: added, noun: ids['tmp:count']! },
 		selected: { kind: 'outcomeSelection', operation: ids['tmp:op']! },
 		keeps: { kind: 'invariant', rule: ids['tmp:keeps']!, index: 0 },
@@ -142,8 +150,8 @@ async function whole(original: readonly WorldResource[], asked: ClaimSubject): P
 	const world = new ExpressionWorld(of)
 	const lifecycles = indexLifecycleResolver(new DerivedIndex({ nodes: [], references: [], resources: of.map(item => ({ ...item, file: item.file ?? '' })), diagnostics: [], config: { contributors: [] } }))
 	switch (subject.kind) {
-		case 'definition': return sampleDefinition(world, subject.id)
-		case 'anchor': return sampleAnchor(world, subject.rule, subject.index)
+		case 'definition': return samplePrepared(world, subject.id, () => lifecycles)
+		case 'anchor': return sampleAnchor(world, subject.rule, subject.index, () => lifecycles)
 		case 'effect': {
 			const found = effectConflictSubjects(world, subject.operation).find(item => item.outcome === subject.outcome && item.noun === subject.noun)
 			return found ? checkEffectConflict(world, found, lifecycles, 'here') : 'absent'
@@ -202,6 +210,8 @@ describe('a claim computed from its slice (D499, A1)', () => {
 		expect(results.conflict).toMatchObject({ verdict: { status: 'counterexample' } })
 		expect(results.keeps).toMatchObject({ verdict: { status: 'counterexample' } })
 		expect(results.lit).toMatchObject({ verdict: { status: 'passed' } })
+		expect(results.goodIsHalf).toMatchObject({ claims: { property: { status: 'proved' } } })
+		expect(results.dim).toMatchObject({ verdict: { status: 'counterexample' } })
 		expect(results.pays).toMatchObject({ verdict: { status: 'counterexample' } })
 		expect(results.couponSmall).toMatchObject({ findings: [{ code: 'formula.value_absent' }] })
 		expect(results.unrelated).toMatchObject({ claims: { property: { status: 'proved' } } })
@@ -289,12 +299,14 @@ describe('the cache key of a claim (D499, A2 and A3)', () => {
 		['the enum a set names', () => swapped('tmp:tier', '"basic"', '"plain"'), ['conflict', 'selected', 'holdsGold', 'vipOrFew', 'heavy', 'cells', 'few']],
 		['the list a ref names', () => swapped('tmp:apps', '"max":"9"', '"max":"8"'), ['heavy', 'holdsGold']],
 		['the decision table behind a noun that a definition computes', () => swapped('tmp:level', '"hitPolicy":"unique"', '"hitPolicy":"first"'), ['conflict', 'selected', 'vipOrFew', 'cells', 'few']],
+		['the decision table whose output a property reads', () => swapped('tmp:marks', '"gte":"5"', '"gte":"6"'), ['goodIsHalf', 'dim']],
+		['the outcomes that table decides', () => edited('tmp:grade', (data) => { (data.outcomes as unknown[]).pop() }), ['goodIsHalf', 'dim']],
 		['the definition a noun points at', () => edited('tmp:isVip', (data) => { delete data.definedBy }), ['conflict', 'selected', 'vipOrFew', 'few']],
 		['whether a noun may be left out', () => edited('tmp:coupon', (data) => { delete (data.type as Record<string, unknown>).optional }), ['couponSmall', 'pays']],
 		['the condition on the outcome of an effect', () => swapped('tmp:payRule', '"value":"0"', '"value":"1"'), ['pays']],
 		['the assume of an anchor', () => swapped('tmp:lit', '"value":"9"', '"value":"8"'), ['lit']],
 		['the outcomes of the operation', () => edited('tmp:op', (data) => { delete (data.outcomes as Record<string, unknown>[])[0]!.events }), ['conflict', 'selected']],
-		['the Lifecycle an outcome triggers', () => swapped('tmp:lamp', '"開關燈"', '"開燈"'), ['conflict', 'selected', 'lit']],
+		['the Lifecycle an outcome triggers', () => swapped('tmp:lamp', '"開關燈"', '"開燈"'), ['conflict', 'selected', 'lit', 'dim']],
 		['the condition of another Rule on the operation', () => swapped('tmp:room', '"value":"6"', '"value":"4"'), ['conflict', 'selected']],
 		['another effect on the operation', () => swapped('tmp:effect2', '"value":"2"', '"value":"1"'), ['conflict', 'selected']],
 		['one Rule less on the operation', () => resources.filter(item => item.id !== ids['tmp:room']), ['conflict', 'selected']],

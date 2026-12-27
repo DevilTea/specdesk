@@ -436,6 +436,165 @@ describe('a target branch that did not check an invariant at all (D530)', () => 
 	})
 })
 
+describe('a target branch where some inputs have no value (D539)', () => {
+	/** 4 除以 `count`；`count` 是 0 時求不出值，merge 之後給它 9。 */
+	const next = (whenZero?: string) => {
+		const share = { op: 'div', args: [int('4'), COUNT], scale: 0, rounding: 'floor' }
+		return whenZero === undefined ? share : { op: 'if', condition: op('gt', COUNT, int('0')), then: share, else: int(whenZero) }
+	}
+	const small = op('lte', { formula: 'next' }, int('8'))
+	const filled: Change = { kind: 'rule', alias: 'tmp:r', data: edited('formulas', item => ({ ...item, expression: JSON.parse(JSON.stringify(next('9')).replaceAll('"count"', JSON.stringify(item.expression.args[1].noun))) as Data })) }
+
+	it.each([
+		['a property', 'property.sampling_incomplete', 'property.counterexample', [rule('tmp:p', { expression: { properties: { p: { holds: small } } } })]],
+		['an invariant after an effect', 'anchor.invariant_proof_incomplete', 'anchor.effect_breaks_invariant', [ADD, effect('tmp:e', { count: TOTAL, total: TOTAL }), rule('tmp:inv', { anchors: [{ operationId: 'add', kind: 'invariant', outcome: 'done', predicate: 'small' }], expression: { predicates: { small: { predicate: small } } } })]],
+	] as const)('blocks a value that breaks %s where it had none: the rest was checked there', async (_, unfinished, contradiction, extra) => {
+		const indexes = await sides([rule('tmp:r', formula('9', next())), ...extra], [filled])
+		const before = (await validateDerivedIndex(indexes.base)).filter(item => item.kind === 'checkIncomplete' && item.sampling)
+		expect(before.map(item => [item.code, item.sampling!.settled])).toEqual([[unfinished, true]])
+		expect(await origins(indexes)).toEqual([[contradiction, 'unknown']])
+		// 沒有 `settled` 時會變成「分不出新舊」而放行，比標成已證明的時候少擋。
+		expect((await merged(indexes)).contradictions.map(item => item.code)).toEqual([contradiction])
+	}, 60_000)
+})
+
+describe('an assume whose own division was not settled on the target branch (D540)', () => {
+	/** 次數很高、沒有整數解也證不出來：除數會不會是 0 沒有查完。 */
+	const power = (() => {
+		let value: unknown = { noun: 'amount' }
+		for (let at = 0; at < 9; at++) value = op('mul', value, value)
+		return value
+	})()
+	const assume = (key: string) => op('all', op('gte', { ...op('div', int('6'), op('sub', power, op('add', op('mul', int('3'), op('mul', { noun: key }, { noun: key })), int('2')))), scale: 0, rounding: 'floor' }, int('-6')), op('lte', { noun: key }, int('50000')))
+	const nouns = [noun('amount', { type: 'integer' }), noun('limit', range('100000')), noun('limit2', range('100000'))]
+	const lamp: SemanticOperation = { op: 'create', kind: 'lifecycle', alias: 'tmp:lamp', data: keyViewOf({ subject: { title: '燈', summary: '開關燈' }, model: { kind: 'fsm', id: 'lamp', initial: 'off', states: { off: { on: { turnOn: 'on' } }, on: { on: { turnOff: 'off' } } } } }) as JsonObject }
+	const property = (key: string, most: string): Data => ({ expression: { properties: { small: { assume: assume(key), holds: op('lte', { noun: key }, int(most)) } } } })
+	const anchor = (key: string, most: string): Data => ({ anchors: [{ lifecycleId: 'tmp:lamp', state: 'on', kind: 'invariant', predicate: 'small', assume: assume(key) }], expression: { predicates: { small: { predicate: op('lte', { noun: key }, int(most)) } } } })
+
+	it.each<readonly [string, string, (key: string, most: string) => Data, readonly SemanticOperation[]]>([
+		['a property', 'property.counterexample', property, []],
+		['an anchor with an assume', 'anchor.assume_counterexample', anchor, [lamp]],
+	])('does not hide a new counterexample: %s', async (_, code, claim, more) => {
+		const indexes = await sides([...nouns, ...more, rule('tmp:r', claim('limit', '60000'))], [{ kind: 'rule', alias: 'tmp:r', data: (data, ids) => {
+			const { expression, anchors } = claim('limit2', '40000')
+			return { ...data, expression, ...(anchors ? { anchors: (anchors as Data[]).map(item => ({ ...item, lifecycleId: ids['tmp:lamp'] })) } : {}) }
+		} }])
+		// 前提：目標分支沒有查完的只有除法，主張寫的是有沒有值。
+		const before = (await validateDerivedIndex(indexes.base)).filter(item => item.kind === 'checkIncomplete' && item.sampling)
+		expect(before.length).toBeGreaterThan(0)
+		expect(before.map(item => item.sampling!.claim)).toEqual(before.map(() => 'defined'))
+		expect((await merged(indexes)).contradictions.map(item => item.code)).toEqual([code])
+	}, 120_000)
+})
+
+describe('a property or an assume that reads the output of a decision table (D542)', () => {
+	/** `count` 到 4 是 name、不能改；5 以上是 plain、可以改。`both` 時 5 以上改成 name，兩個就會一起出現。 */
+	const table = (kind: 'apart' | 'both' | 'gap') => ({ key: 'pick', inputs: ['count'], outputs: [{ key: 'by', type: { type: 'enum', values: ['name', 'plain'] } }, { key: 'edit', type: { type: 'boolean' } }], hitPolicy: 'unique', rules: [
+		{ key: 'low', when: { count: { lte: '4' } }, then: { by: 'name', edit: false } },
+		...(kind === 'gap' ? [] : [{ key: 'high', when: { count: { gte: '5' } }, then: { by: kind === 'both' ? 'name' : 'plain', edit: true } }]),
+	] })
+	const isName = op('eq', { output: 'pick.by' }, { literal: { type: 'enum', value: 'name' } })
+	const canEdit = op('eq', { output: 'pick.edit' }, { literal: { type: 'boolean', value: true } })
+	const pick = (kind: 'apart' | 'both' | 'gap') => rule('tmp:pick', { decisionTable: table(kind) })
+	const property = (holds: unknown) => rule('tmp:p', { expression: { properties: { never: { holds } } } })
+	const NEVER = op('not', op('all', isName, canEdit))
+	/** 改 5 以上的那一條；從缺口補上時整張表重寫。 */
+	const to = (kind: 'both' | 'apart'): Change => ({ kind: 'rule', alias: 'tmp:pick', data: data => ({ ...data, decisionTable: table(kind) }) })
+	const lamp: SemanticOperation = { op: 'create', kind: 'lifecycle', alias: 'tmp:lamp', data: keyViewOf({ subject: { title: '燈', summary: '開關燈' }, model: { kind: 'fsm', id: 'lamp', initial: 'off', states: { off: { on: { turnOn: 'on' } }, on: { on: { turnOff: 'off' } } } } } as never) }
+	const lit = rule('tmp:lit', { anchors: [{ lifecycleId: 'tmp:lamp', state: 'on', kind: 'invariant', predicate: 'locked', assume: isName }], expression: { predicates: { locked: { predicate: op('not', canEdit) } } } })
+	const CLAIMS = [
+		['a property', 'property.counterexample', [property(NEVER)]],
+		['an anchor with an assume', 'anchor.assume_counterexample', [lamp, lit]],
+	] as const
+
+	it.each(CLAIMS)('does not block outputs the table never gives together: %s', async (_, __, claim) => {
+		const indexes = await sides([pick('apart'), ...claim], [{ kind: 'rule', alias: 'tmp:pick', data: data => ({ ...data, statement: '換過。' }) }])
+		expect(await contradictions(indexes.result)).toEqual([])
+		expect((await merged(indexes)).contradictions).toEqual([])
+	}, 60_000)
+
+	it.each(CLAIMS)('blocks when the table starts to give them, and not when it did on the target branch: %s', async (_, code, claim) => {
+		const broken = await sides([pick('apart'), ...claim], [to('both')])
+		expect(await origins(broken)).toEqual([[code, 'new']])
+		expect((await merged(broken)).contradictions.map(item => item.code)).toEqual([code])
+		// 目標分支的表同一組輸入也給這兩個值；改的是別的規則。
+		const before = await sides([pick('both'), ...claim], [{ kind: 'rule', alias: 'tmp:pick', data: data => ({ ...data, statement: '換過。' }) }])
+		expect(await origins(before)).toEqual([[code, 'before']])
+		expect((await merged(before)).contradictions).toEqual([])
+	}, 60_000)
+
+	it.each<readonly [string, string, (most: string) => Data, readonly SemanticOperation[]]>([
+		['a property', 'property.counterexample', most => ({ expression: { properties: { never: { holds: op('lt', { output: 'both.n' }, int(most)) } } } }), []],
+		['an anchor with an assume', 'anchor.assume_counterexample', most => ({ anchors: [{ lifecycleId: 'tmp:lamp', state: 'on', kind: 'invariant', predicate: 'low', assume: op('gte', { output: 'both.n' }, int('0')) }], expression: { predicates: { low: { predicate: op('lt', { output: 'both.n' }, int(most)) } } } }), [lamp]],
+	])('blocks a real one behind states that are never reached together (D355): %s', async (_, code, claim, more) => {
+		// 兩個開關只能一起切換；5 走不到，一起開的時候是 2。
+		const pair = { op: 'create', kind: 'lifecycle', alias: 'tmp:pair', data: keyViewOf({ subject: { title: '一對開關', summary: '一起切換。' }, model: { kind: 'composition', id: 'pair', defs: { toggle: { kind: 'fsm', id: 'toggle', initial: 'off', states: { off: { on: { flip: 'on' } }, on: { on: { flip: 'off' } } } } }, members: { left: 'toggle', right: 'toggle' }, events: { flipBoth: [{ member: 'left', event: 'flip' }, { member: 'right', event: 'flip' }] } } } as never) } as unknown as SemanticOperation
+		const both = rule('tmp:both', { decisionTable: { key: 'both', inputs: ['left', 'right'].map(member => ({ lifecycleId: 'tmp:pair', member: [member] })), outputs: [{ key: 'n', type: range('9') }], hitPolicy: 'first', rules: [{ key: 'odd', when: { left: 'on', right: 'off' }, then: { n: '5' } }, { key: 'on', when: { left: 'on' }, then: { n: '2' } }, { key: 'rest', when: {}, then: { n: '0' } }] } })
+		const change = (most: string): Change => ({ kind: 'rule', alias: 'tmp:p', data: (data, ids) => {
+			const { anchors, ...rest } = claim(most)
+			return { ...data, ...rest, ...(anchors ? { anchors: (anchors as Data[]).map(item => ({ ...item, lifecycleId: ids['tmp:lamp'] })) } : {}) }
+		} })
+		const broken = await sides([pair, both, ...more, rule('tmp:p', claim('9'))], [change('2')])
+		expect((await merged(broken)).contradictions.map(item => item.code)).toEqual([code])
+		const fine = await sides([pair, both, ...more, rule('tmp:p', claim('9'))], [change('5')])
+		expect(await contradictions(fine.result)).toEqual([])
+		expect((await merged(fine)).contradictions).toEqual([])
+	}, 60_000)
+
+	// 600 條時表本身寫得下，加上性質（排除宣告不會發生的那一筆）才超過。
+	it.each<readonly [number, Data]>([[600, { infeasible: [{ when: { wide: '599' }, why: '不會發生。' }] }], [700, {}]])('replays on a table too large to write out: %i rules', async (rows, more) => {
+		const large = (first: string) => rule('tmp:large', { decisionTable: { key: 'large', inputs: ['wide'], outputs: [{ key: 'n', type: range('999') }], hitPolicy: 'unique', rules: Array.from({ length: rows }, (_, at) => ({ key: `r${at}`, when: { wide: String(at) }, then: { n: at === 0 ? first : String(at) } })), ...more } })
+		const claim = rule('tmp:p', { expression: { properties: { never: { holds: op('gte', { output: 'large.n' }, int('1')) } } } })
+		const wide = noun('wide', range(String(rows - 1)))
+		const said = { kind: 'rule', alias: 'tmp:large', data: (data: Data) => ({ ...data, statement: '換過。' }) } as const
+		expect(await origins(await sides([wide, large('0'), claim], [said]))).toEqual([['property.counterexample', 'before']])
+		expect(await origins(await sides([wide, large('1'), claim], [{ kind: 'rule', alias: 'tmp:large', data: data => ({ ...data, decisionTable: (large('0') as unknown as { data: Data }).data.decisionTable }) }]))).toEqual([['property.counterexample', 'new']])
+	}, 60_000)
+
+	it.each(CLAIMS)('blocks when a gap of the table is filled with them: the rest was checked there: %s', async (_, code, claim) => {
+		const indexes = await sides([pick('gap'), ...claim], [to('both')])
+		const before = (await validateDerivedIndex(indexes.base)).filter(item => item.kind === 'checkIncomplete' && item.sampling)
+		expect(before.map(item => item.sampling!.settled)).toEqual([true])
+		expect(await origins(indexes)).toEqual([[code, 'unknown']])
+		expect((await merged(indexes)).contradictions.map(item => item.code)).toEqual([code])
+	}, 60_000)
+
+	it('replays the second inputs with the table of the target branch', async () => {
+		const next = { count: op('min', op('add', COUNT, int('1')), int('9')) }
+		const claim = rule('tmp:p', { expression: { properties: { stays: { followUp: next, holds: op('any', op('not', isName), op('eq', { output: 'pick.by', run: 'followUp' }, { literal: { type: 'enum', value: 'name' } })) } } } })
+		// 目標分支每一個 `count` 都是 name；分開之後 4 的下一個是 plain。
+		expect(await origins(await sides([pick('both'), claim], [to('apart')]))).toEqual([['property.counterexample', 'new']])
+		expect(await origins(await sides([pick('apart'), claim], [{ kind: 'rule', alias: 'tmp:p', data: data => ({ ...edited('properties', item => item)(data), statement: '換過。' }) }]))).toEqual([['property.counterexample', 'before']])
+	}, 60_000)
+})
+
+describe('a contradiction that needs a value which only the other effect reads (#355)', () => {
+	const RANGE = range('40000')
+	const [NEXT, LIM] = [{ noun: 'next' }, { noun: 'lim' }]
+	const square = (value: unknown) => op('mul', value, value)
+	it.each([
+		['the same value', op('eq', LIM, NEXT)],
+		['at least the value', op('gte', LIM, NEXT)],
+		['the same value, in a way that cannot be proved', op('eq', square(LIM), square(NEXT))],
+	])('still blocks: %s', async (_, holds) => {
+		// 3 × big + 7 × other 不會是 999,999，會是 99,999。第二個 `effect` 和第一個相同，`holds` 不成立時除以 0。
+		const nouns = [noun('big', RANGE), noun('next', RANGE), noun('lim', RANGE), noun('other', range('20000'))]
+		const go: SemanticOperation = { op: 'create', kind: 'operation', alias: 'tmp:go', data: { key: 'go', title: '換', outcomes: [{ key: 'done', code: 'DONE', title: '好了', kind: 'success', changes: ['big'] }] } }
+		const sets = (alias: string, value: unknown) => rule(alias, { anchors: [{ operationId: 'go', kind: 'effect', outcome: 'done' }], expression: { effects: [{ outcome: 'done', set: { big: value } }] } })
+		const divided = { op: 'div', args: [int('6'), { op: 'if', condition: holds, then: int('1'), else: int('0') }], scale: 0, rounding: 'floor' }
+		const not = (value: string) => op('neq', op('add', op('mul', int('3'), { noun: 'big' }), op('mul', int('7'), { noun: 'other' })), int(value))
+		const invariant = rule('tmp:inv', { anchors: [{ operationId: 'go', kind: 'invariant', outcome: 'done', predicate: 'holds' }], expression: { predicates: { holds: { predicate: not('999999') } } } })
+		const blocked: (readonly string[])[] = []
+		// 用哪一個 `effect` 去證看內容，取到有除法的那一個證不了：第一個寫成幾種一樣的，看取到它的。
+		for (const same of ['50001', '50002', '50003', '50004', '50005']) {
+		const indexes = await sides([...nouns, go, sets('tmp:one', op('min', NEXT, int(same))), sets('tmp:two', op('max', NEXT, op('mul', int('0'), divided))), invariant], [{ kind: 'rule', alias: 'tmp:inv', data: edited('predicates', item => JSON.parse(JSON.stringify(item).replace('"999999"', '"99999"')) as Data) }])
+		expect(await contradictions(indexes.base)).toEqual([])
+		blocked.push((await merged(indexes)).contradictions.map(item => item.code))
+		}
+		expect(blocked).toContainEqual(['anchor.effect_breaks_invariant'])
+	}, 60_000)
+})
+
 describe('a target branch that checked too few inputs (D529)', () => {
 	const WIDE = range('100000')
 	const [AMOUNT, LIMIT] = [{ noun: 'amount' }, { noun: 'limit' }]
@@ -470,6 +629,18 @@ describe('a target branch that checked too few inputs (D529)', () => {
 	it('blocks an invariant made wrong while it and the condition read another noun', async () => {
 		const indexes = await sides([...NOUNS, calls(), condition(few), invariant(fine)], [reread('tmp:cond', edited('predicates', item => item)), reread('tmp:inv', conclude('predicates', 'predicate'))])
 		expect(await outcomeOf(indexes)).toEqual({ base: [['anchor.invariant_proof_incomplete', true]], origins: [['anchor.effect_breaks_invariant', 'unknown']], blocked: ['anchor.effect_breaks_invariant'] })
+	}, 60_000)
+
+	it('blocks an invariant made wrong where it was proved, but only too few inputs show that it has a value (D539)', async () => {
+		// 證明只靠公式宣告的範圍；求不求得出值要看條件，只檢查得到三種。
+		const of = rule('tmp:of', { expression: { formulas: { product: { type: range('9'), expression: op('mul', AMOUNT, LIMIT) } } } })
+		const indexes = await sides([...NOUNS, of, calls(), condition(few), invariant(op('lte', { formula: 'product' }, int('9')))], [reread('tmp:cond', edited('predicates', item => item)), reread('tmp:inv', conclude('predicates', 'predicate'))])
+		const unfinished = (await validateDerivedIndex(indexes.base)).find(item => item.code === 'anchor.invariant_proof_incomplete')!
+		expect(unfinished.message).toContain('whether it always has one after the outcome was not settled')
+		const { base, origins: found, blocked } = await outcomeOf(indexes)
+		expect(base).toEqual([['anchor.invariant_proof_incomplete', true]])
+		expect(found).toContainEqual(['anchor.effect_breaks_invariant', 'unknown'])
+		expect(blocked).toEqual(['anchor.effect_breaks_invariant'])
 	}, 60_000)
 
 	it('blocks an invariant on a returned noun whose formula is made to read a param (D527)', async () => {

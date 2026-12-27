@@ -244,7 +244,9 @@ describe('using a value that is not given (acceptance 3; D498 (1))', () => {
 			// 只引用、或自己先問過的不重複報。
 			expect(of('tmp:three')).toEqual([])
 			expect(of('tmp:p').filter(item => item.code !== 'property.counterexample').map(item => [item.code, expiry(item)])).toEqual([['property.value_absent', 'couponAmount'], ['property.value_absent', 'couponAmount']])
-			expect(of('tmp:q')).toEqual([])
+			// 性質在那裡沒有答案，所以不能說證明了（D539）；沒有的值由那個定義報，這裡只說沒有查完。
+			expect(of('tmp:q').map(item => [item.code, item.kind])).toEqual([['property.sampling_incomplete', 'checkIncomplete']])
+			expect(of('tmp:q')[0]!.message).toContain('the Predicate earlier uses a value that is not given (couponExpiresAt), which is reported on its own')
 		}
 	}, 30_000)
 
@@ -565,12 +567,13 @@ describe('operations: effects, their conflicts and the rows after them (acceptan
 	}, 30_000)
 
 	it('says the check did not finish when an effect fails for another reason first', async () => {
+		// 除以 0 自己報（D540）；有沒有讀到沒給的值還是問不出來，兩筆都列，和公式相同。
 		const quotient = { op: 'div', args: [int(10), { noun: 'orderTotal' }], scale: 0, rounding: 'down' }
 		const square = { op: 'mul', args: [{ noun: 'serial' }, { noun: 'serial' }] }
 		const hidden = { op: 'add', args: [quotient, { op: 'if', condition: { op: 'eq', args: [square, int(405_769)] }, then: amount, else: int(0) }] }
 		const space = await workspace([OPERATION, SERIAL, effect('tmp:e', { orderTotal: hidden } as JsonObject), effect('tmp:only', { couponAmount: { op: 'if', condition: { op: 'gt', args: [quotient, int(3)] }, then: int(1), else: int(2) } } as unknown as JsonObject)])
-		expect((await found(space, 'tmp:e')).filter(item => item.level === 'advisory').map(item => [item.kind, item.code])).toEqual([['checkIncomplete', 'effect.value_check_incomplete']])
-		expect((await found(space, 'tmp:only')).filter(item => item.level === 'advisory').map(item => [item.kind, item.code])).toEqual([])
+		expect((await found(space, 'tmp:e')).filter(item => item.level === 'advisory').map(item => [item.kind, item.code])).toEqual([['unfinished', 'effect.evaluation_failure'], ['checkIncomplete', 'effect.value_check_incomplete']])
+		expect((await found(space, 'tmp:only')).filter(item => item.level === 'advisory').map(item => [item.kind, item.code])).toEqual([['unfinished', 'effect.evaluation_failure']])
 	}, 30_000)
 
 	it('two effects agree when both set no value, and conflict when only one does', async () => {

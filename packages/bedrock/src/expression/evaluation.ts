@@ -1092,7 +1092,15 @@ export function evaluateExpressionFollowUp(handle: ValidatedExpressionDefinition
 	return evaluatedProperty(handle, property, inputs, asked) as ExpressionFollowUpEvaluation
 }
 
-function evaluatedProperty(handle: ValidatedExpressionDefinition, property: string, inputs: unknown, asked?: { readonly kind: 'fits' | 'linked', readonly noun?: string }, record: Pick<Evaluator, 'comparisons' | 'reads'> = {}): ExpressionPropertyEvaluation {
+/**
+ * 只問性質求不求得出值（主張 `defined`）：前提成立時，`followUp` 的每個運算式和 `holds` 都求得出來。前提求不出值的輸入和前提不成立一樣是 `unmet`；第二組輸入不合法時照舊是 `discarded`，但
+ * 運算式有一個求不出值就是 `failed`，不管前面有沒有放不進去的值。
+ */
+export function evaluatePropertyDefined(handle: ValidatedExpressionDefinition, property: string, inputs: unknown): ExpressionPropertyEvaluation {
+	return evaluatedProperty(handle, property, inputs, { kind: 'defined' })
+}
+
+function evaluatedProperty(handle: ValidatedExpressionDefinition, property: string, inputs: unknown, asked?: { readonly kind: 'fits' | 'linked' | 'defined', readonly noun?: string }, record: Pick<Evaluator, 'comparisons' | 'reads'> = {}): ExpressionPropertyEvaluation {
 	const compiled = getCompiled(handle)
 	if (!compiled)
 		return { success: false, diagnostics: [diagnostic('DEFINITION_NOT_VALIDATED', [], 'Evaluation requires a validated definition')] }
@@ -1106,10 +1114,12 @@ function evaluatedProperty(handle: ValidatedExpressionDefinition, property: stri
 	const path: SourcePath = ['properties', property]
 	const source: Evaluator = { compiled, inputs: read, formulas: new Map(), lists: new Map(), predicates: new Map(), work: 0, ...record }
 	let second: Map<string, Value | readonly Item[]> | undefined
+	let assumed = false
 	const shownFollowUp = (): { followUp?: ExpressionInputs } => second ? { followUp: Object.fromEntries([...second].map(([name, value]) => [name, shownInput(value, compiled.definition.nouns[name]!.type as ExpressionValueType, compiled.definition)])) } : {}
 	try {
 		if (assume && !evaluatePredicate(assume as ExpressionPredicate, [...path, 'assume'], source))
 			return { success: true, outcome: 'unmet' }
+		assumed = true
 		const asking: ReadOwner = { kind: 'property', name: property }
 		if (!followUp) {
 			source.owner = asking
@@ -1199,7 +1209,7 @@ function evaluatedProperty(handle: ValidatedExpressionDefinition, property: stri
 		const removed = removedFrom(compiled.definition, next)
 		const broken = (kind?: IntegrityIssue['kind'], noun?: string): ExpressionDiagnostic | undefined => integrityProblems(compiled, next, [...path, 'followUp'], sourceOnly, issue =>
 			removed(issue.list, issue.index) || (kind !== undefined && issue.kind !== kind) || (noun !== undefined && headOf(issue.list) !== noun))[0]
-		if (asked) {
+		if (asked && asked.kind !== 'defined') {
 			const repeated = broken('duplicate')
 			if (repeated)
 				return unfit({ success: true, outcome: 'discarded', diagnostic: repeated, ...shownFollowUp() })
@@ -1213,6 +1223,8 @@ function evaluatedProperty(handle: ValidatedExpressionDefinition, property: stri
 		return { success: true, outcome: evaluatePredicate(holds as ExpressionPredicate, [...path, 'holds'], state) ? 'holds' : 'violated', ...shownFollowUp() }
 	}
 	catch (error) {
+		if (error instanceof Failure && asked?.kind === 'defined' && !assumed && error.diagnostic.code !== 'EVALUATION_LIMIT')
+			return { success: true, outcome: 'unmet' }
 		if (error instanceof Failure)
 			return { success: true, outcome: 'failed', diagnostic: error.diagnostic, ...shownFollowUp() }
 		throw error

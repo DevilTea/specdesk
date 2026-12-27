@@ -66,7 +66,7 @@ export type ClaimLimits = Readonly<{ checks: CheckLimits; guard: GuardAbstractio
 export type ClaimJob = Readonly<{ key: string; content: string; subject: ClaimSubject; limits: ClaimLimits; resources: readonly WorldResource[] }>
 
 /** 檢查的版本（鍵另外含 `foldCase` 用的 Unicode 資料的版本，D500）：同樣的內容算出來會不同時加一（結果只放在記憶體，換版本一定是新的程序；結果之後要是存下來，靠它失效）。 */
-export const CLAIM_CHECK_VERSION = 32
+export const CLAIM_CHECK_VERSION = 36
 
 /** 檢查不讀的欄位（文字和追溯用的關係）。Feature 只看刪除標記。 */
 const UNREAD_FIELDS: Readonly<Record<string, readonly string[]>> = Object.freeze({
@@ -195,11 +195,13 @@ function sliceOf(world: ExpressionWorld, asked: ClaimSubject): Slice {
 	const seeds = seedsOf(world, subject)
 	// 決策表的操作欄、guard 看所在的 Rule 的錨點。
 	const anchored = subject.kind === 'anchor' || subject.kind === 'tableMutants' ? subject.rule : undefined
+	// 性質和錨點的 `assume` 讀的輸出照表算（D542）：表要看錨點才知道決定哪些操作的結果，少了錨點就編譯不了。
+	const tables = subject.kind === 'anchor' || (subject.kind === 'definition' && world.property(subject.id) !== undefined)
 	const checks = activeCheckLimits()
 	const guard = activeGuardLimits()
 	let known = slices.get(world)
 	if (!known) slices.set(world, known = { from: new Map(), kept: new Map() })
-	const from = JSON.stringify([scope, anchored ?? null, seeds.map(item => [item.kind, item.id])])
+	const from = JSON.stringify([scope, anchored ?? null, tables, seeds.map(item => [item.kind, item.id])])
 	const usable = (slice: Slice | undefined): slice is Slice => slice !== undefined && slice.limits.checks === checks && slice.limits.guard === guard
 	const cached = known.from.get(from)
 	if (usable(cached)) return cached
@@ -208,12 +210,12 @@ function sliceOf(world: ExpressionWorld, asked: ClaimSubject): Slice {
 	while (queue.length > 0) {
 		const resource = queue.pop()!
 		if (kept.has(resource)) continue
-		const projected = project(resource, scope, resource.kind === 'rule' && resource.id === anchored)
+		const projected = project(resource, scope, resource.kind === 'rule' && (resource.id === anchored || (tables && resource.data.decisionTable !== undefined)))
 		kept.set(resource, projected)
 		for (const id of projected.ids) queue.push(...holdersOf(world, id))
 		if (scope === 'conclusions' && resource.kind === 'operation') queue.push(...rulesAnchoredOn(world, resource.id))
 	}
-	const reached = JSON.stringify([scope, anchored ?? null, [...kept.keys()].map(item => `${item.kind} ${item.id}`).sort()])
+	const reached = JSON.stringify([scope, anchored ?? null, tables, [...kept.keys()].map(item => `${item.kind} ${item.id}`).sort()])
 	const same = known.kept.get(reached)
 	if (usable(same)) {
 		known.from.set(from, same)

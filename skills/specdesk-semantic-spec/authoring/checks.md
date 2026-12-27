@@ -4,7 +4,7 @@
 
 | Level | What it means | What you may say |
 | --- | --- | --- |
-| **proved** | True for every input the types allow | "Proved" |
+| **proved** | True for every input the types allow, and it has a value for each | "Proved" |
 | **bounded** | True for every input with at most N items in each list before the operation | "Holds for lists up to N items; longer ones are not checked" |
 | **sampled** | No counterexample among a limited number of random inputs | "Not proved; no counterexample found" |
 | **examples** | The written rows agree | "Holds for these rows" |
@@ -28,7 +28,7 @@
 | --- | --- | --- | --- |
 | error | wrong type, missing target | Yes | Fix |
 | `knownContradiction` | `example.mismatch`, `formula.result_out_of_range`, `property.counterexample`, `effect.conflict`, `decision_table.contradiction` | When this change set causes it | Fix the cause |
-| `unfinished` | `*.value_absent`, `*.order_tied`, `decision_table.gap`, `operation.outcome_not_given`, `operation.outcome_never_selected`, `operation.change_not_computed`, `anchor.invariant_not_checked` | No | Decide from the requirement and write it. The last two: operation-details.md, section 4 |
+| `unfinished` | `*.value_absent`, `*.order_tied`, `*.evaluation_failure`, `decision_table.gap`, `operation.outcome_not_given`, `operation.outcome_never_selected`, `operation.change_not_computed`, `anchor.invariant_not_checked` | No | Decide from the requirement and write it. The last two: operation-details.md, section 4 |
 | `checkIncomplete` | `*_check_incomplete`, `*.sampling_incomplete`, `example.evaluation_incomplete` | No | Make it checkable (section 3) |
 | `information` | `semantic.text_number_unmarked`, `operation.failures_overlap`, `example.list_order` | No | Read each one |
 
@@ -40,9 +40,9 @@
 
 | `mergeBlocked` | Meaning |
 | --- | --- |
-| `true` | At least one finding has `blocksMerge` |
+| `true` | At least one finding has `blocksMerge`, and the base can be read |
 | `false` | The content does not block. Only this value says so |
-| `null` | Not known yet: a claim the merge waits for has no result (`checks.mergeOpen`), the base cannot be read (then it is always `null`), or `validation.merge_unknown` gives another reason. Not a pass: call again with `wait: true` |
+| `null` | Not known yet: a claim the merge waits for has no result (`checks.mergeOpen`), the base cannot be read (then it is always `null`, even when a finding has `blocksMerge`; fix that finding anyway), or `validation.merge_unknown` gives another reason. Not a pass: call again with `wait: true` |
 
 Read `mergeBlocked`, not `summary`: `summary` also counts findings with `uncommitted: true`, which are about files that no write committed and which never block this merge. A new change set in which nothing is written yet has the error `merge.empty`.
 

@@ -133,7 +133,7 @@ describe('which refusals are counted (D283, D462)', () => {
 		// 寫 Workspace 內容（`content.write`、`config.write`）的工具剛好是這份清單；其他不是唯讀的工具是變更集和留言串的操作。
 		const writers = MCP_TOOLS.filter(tool => !tool.readOnly && (tool.operation === 'content.write' || tool.operation === 'config.write')).map(tool => tool.name)
 		expect(new Set(writers)).toEqual(COUNTED_WRITE_TOOLS)
-		expect(new Set(MCP_TOOLS.filter(tool => !tool.readOnly && !COUNTED_WRITE_TOOLS.has(tool.name)).map(tool => tool.operation))).toEqual(new Set(['changeset.manage', 'content.comment']))
+		expect(new Set(MCP_TOOLS.filter(tool => !tool.readOnly && !COUNTED_WRITE_TOOLS.has(tool.name)).map(tool => tool.operation))).toEqual(new Set(['changeset.manage', 'changeset.cancel_merge', 'content.comment']))
 	})
 
 	it.runIf(RUNS_SQLITE)('checks a backfill before adding it', () => {

@@ -49,6 +49,8 @@ export const POSTGRES_TEST_FILES = Object.freeze([
 	'tests/platform-projects-change-sets-backup-recovery.test.ts',
 	'tests/platform-projects-change-sets-basics.test.ts',
 	'tests/platform-projects-change-sets-divergence.test.ts',
+	'tests/platform-projects-change-sets-rebuild.test.ts',
+	'tests/platform-projects-change-sets-settled-conflicts.test.ts',
 	'tests/platform-projects-change-sets-signed-backups.test.ts',
 	'tests/platform-projects-change-sets-write-recovery.test.ts',
 	'tests/platform-projects-checks-pending.test.ts',

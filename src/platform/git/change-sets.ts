@@ -106,6 +106,15 @@ function check(step: string, result: GitResult): string {
 	return result.stdout
 }
 
+/**
+ * git 沒有回答（逾時、關閉時被停掉、沒有執行，`exitCode` 是 null）：丟出 {@link ChangeSetGitError}。查「在不在」「是不是」的不能把它當成
+ * 「不在」「不是」：結果不明的 merge 會被當成沒有落地（D183、D244），好的 worktree 會被當成壞掉搬開。
+ * 執行的目錄不存在（`missingDirectory`）則是真的「不在」：worktree 或 clone 不見了，由呼叫端重建。
+ */
+export function assertAnswered(step: string, result: GitResult): void {
+	if (!result.ok && result.exitCode === null && !result.missingDirectory) throw new ChangeSetGitError(step, failureOf(result))
+}
+
 const COMMIT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u
 
 export function isCommitId(value: unknown): value is string {
@@ -114,11 +123,13 @@ export function isCommitId(value: unknown): value is string {
 
 /**
  * 一個 rev 指到的 commit；不存在時回傳 undefined。git 因為本機的擁有者或權限失敗時丟出 {@link ChangeSetGitError}
- * （`localConfiguration`），不回傳 undefined：呼叫端會把「不存在」當成 worktree 或 ref 遺失而搬開、重建（D215）。
+ * （`localConfiguration`），不回傳 undefined：呼叫端會把「不存在」當成 worktree 或 ref 遺失而搬開、重建（D215）。git 沒有回答時也丟出
+ * （{@link assertAnswered}）。
  */
 export async function resolveCommit(session: GitSession, cwd: string, rev: string): Promise<string | undefined> {
 	const result = await session.run(['rev-parse', '--verify', '--quiet', '--end-of-options', `${rev}^{commit}`], { cwd })
 	if (!result.ok && isLocalConfigurationFailure(result.stderr)) throw new ChangeSetGitError(`read ${rev}`, failureOf(result))
+	assertAnswered(`read ${rev}`, result)
 	const value = result.ok ? result.stdout.trim() : ''
 	return isCommitId(value) ? value : undefined
 }
@@ -288,10 +299,17 @@ export async function commitDirectoryOnto(session: GitSession, cwd: string, inpu
 	return check('commit the kept Workspace', await session.run([...WRITE_CONFIG, 'commit-tree', tree, '-p', input.base, '-m', input.message], { cwd })).trim()
 }
 
-/** 一個 Git 物件的大小（位元組）；讀不到時是 undefined。 */
+/** 一個 Git 物件的大小（位元組）；讀不到時是 undefined，git 沒有回答時丟出錯誤（{@link assertAnswered}）。 */
 export async function objectSize(session: GitSession, cwd: string, object: string): Promise<number | undefined> {
 	const result = await session.run(['cat-file', '-s', object], { cwd })
+	assertAnswered('read an object size', result)
 	return result.ok ? Number(result.stdout.trim()) : undefined
+}
+
+/** 從 `head` 沿第一個 parent 往回、不包括 `known` 和它們的祖先的 commit，新的在前，最多 `limit` 個。 */
+export async function firstParentCommits(session: GitSession, cwd: string, head: string, known: readonly string[], limit: number): Promise<readonly string[]> {
+	const listed = check('list the change set commits', await session.run(['rev-list', '--first-parent', `--max-count=${limit}`, head, ...known.map(commit => `^${commit}`)], { cwd }))
+	return listed.split('\n').map(line => line.trim()).filter(isCommitId)
 }
 
 /** 一個 commit 的訊息。 */
@@ -365,9 +383,11 @@ export async function commitParents(session: GitSession, cwd: string, commit: st
 	return check('read the parents', await session.run(['show', '-s', '--format=%P', commit], { cwd })).trim().split(/\s+/u).filter(isCommitId)
 }
 
-/** 這個 ref 是不是 symbolic ref（例如 `refs/remotes/origin/HEAD`），不是分支。 */
+/** 這個 ref 是不是 symbolic ref（例如 `refs/remotes/origin/HEAD`），不是分支。git 沒有回答時丟出錯誤。 */
 export async function isSymbolicRef(session: GitSession, cwd: string, ref: string): Promise<boolean> {
-	return (await session.run(['symbolic-ref', '--quiet', ref], { cwd })).ok
+	const result = await session.run(['symbolic-ref', '--quiet', ref], { cwd })
+	assertAnswered(`read ${ref}`, result)
+	return result.ok
 }
 
 /**
@@ -424,14 +444,16 @@ export async function fetchRemoteHeads(session: GitSession, clone: string, targe
 	return { ok: true, heads }
 }
 
-/** `commit` 是不是 `descendant` 的祖先（或同一個）。 */
+/** `commit` 是不是 `descendant` 的祖先（或同一個）；其中一個不在 clone 裡時是 false，git 沒有回答時丟出錯誤（{@link assertAnswered}）。 */
 export async function isAncestor(session: GitSession, cwd: string, commit: string, descendant: string): Promise<boolean> {
-	return (await session.run(['merge-base', '--is-ancestor', commit, descendant], { cwd })).ok
+	const result = await session.run(['merge-base', '--is-ancestor', commit, descendant], { cwd })
+	assertAnswered('compare two commits', result)
+	return result.ok
 }
 
 /**
- * `commit` 是不是 `tips` 其中一個的歷史（D394 的「來源包含那次 merge」，merge 時的豁免用，D482 (4)）。`commit` 不是 commit ID、不在這個 clone 裡，或
- * git 答不出來時都當成沒有包含：豁免不算數，merge 照樣被擋（fail closed）。
+ * `commit` 是不是 `tips` 其中一個的歷史（D394 的「來源包含那次 merge」，merge 時的豁免用，D482 (4)）。`commit` 不是 commit ID、不在這個 clone 裡時
+ * 當成沒有包含：豁免不算數，merge 照樣被擋（fail closed）。git 沒有回答時丟出錯誤，merge 也不會繼續。
  */
 export async function containsCommit(session: GitSession, cwd: string, commit: string, tips: readonly string[]): Promise<boolean> {
 	// 不在 clone 裡的 commit：`merge-base --is-ancestor` 失敗，也就是沒有包含。

@@ -7,7 +7,7 @@ import { definedByOf } from './defined-by'
 import { definitionGraph } from './definition-graph'
 import { droppedTypeNote, ExpressionWorld, formulaValueType, worldOutputs, worldTypes, type WorldDefinition, type WorldProperty, type WorldResource } from './expression-world'
 import { DERIVED_PREDICATE_PREFIX, lifecycleCompiledName, lifecycleElementIdOfName, STATE_VARIABLE_PREFIX } from './lifecycle-elements'
-import { borrowedIdentityIssues, compiledNamesToIds, enterItem, fieldValueType, isFormulaListForm, itemRead, itemStart, mapTypedValue, setElementType, type StoredSetType, MAX_RECORD_DEPTH, MAX_RESOLVED_FIELDS, NOUN_IDENTITY_TYPE, NOUN_ONLY_IF, nounFieldReferences, onlyIfIssues, refIssue, readableType, refReferences, requiredType, setOfIssue, setReferences, storedTypePath, toBedrockScalar, toBedrockType, typeFieldsDeep, valuePath, type ReachedItem, type StoredFieldType, type StoredListSource, type StoredNounType, type StoredScalarType, type ValuePathStep } from './noun-type'
+import { borrowedIdentityIssues, compiledNamesToIds, enterItem, fieldValueType, identityField, isFormulaListForm, itemRead, itemStart, mapTypedValue, setElementType, type StoredSetType, MAX_RECORD_DEPTH, MAX_RESOLVED_FIELDS, NOUN_IDENTITY_TYPE, NOUN_ONLY_IF, nounFieldReferences, onlyIfIssues, refIssue, readableType, refReferences, requiredType, setOfIssue, setReferences, storedTypePath, toBedrockScalar, toBedrockType, typeFieldsDeep, valuePath, type ReachedItem, type StoredFieldType, type StoredListSource, type StoredNounType, type StoredScalarType, type ValuePathStep } from './noun-type'
 import { nameMatch } from './names'
 
 /**
@@ -26,7 +26,7 @@ import { nameMatch } from './names'
  *   幣別、單位、scale、循環）是 error、擋 merge；閉包有不存在或種類不對的引用時不編譯（那些引用本身已經是 error）。每條 Rule 各自編譯
  *   自己的閉包，結果只看閉包，不看 Workspace 裡其他不相干的定義（所以只看幾個資源的驗證和整個 Workspace 的驗證結果相同）。
  * - **定義的組合**（D468，`definition-graph.ts`）：`{ output }` 編譯成以輸出 ID 衍生名稱的名詞，型別是輸出的型別（每張表各自檢查，下游把上游輸出的值域當成
- *   輸入的值域）；`definedBy` 指到公式或 Predicate、型別相同、不在循環上的名詞換成那個定義（公式寫 `{ formula }`，Predicate 寫成取值成 boolean 的 `if`），
+ *   輸入的值域）；性質和錨點的 `assume` 讀到的輸出照表算，由呼叫端給式子（{@link ComputedOutputs}，D542）；`definedBy` 指到公式或 Predicate、型別相同、不在循環上的名詞換成那個定義（公式寫 `{ formula }`，Predicate 寫成取值成 boolean 的 `if`），
  *   不再是閉包的名詞。性質的 `followUp` 改的名詞照舊是名詞。
  */
 
@@ -347,14 +347,17 @@ function derivedPredicateNoun(name: string): string | undefined {
 }
 
 /** 編譯閉包時的 walk：由定義算出的名詞換成它的定義；用到的隱藏公式記在 `hidden`（名稱 → Predicate 的 ID）。 */
-function compileContext(closure: Closure, definition: string, hidden: Map<string, string>): WalkContext {
+function compileContext(closure: Closure, definition: string, hidden: Map<string, string>, computed: ComputedOutputs): WalkContext {
 	return {
 		definition,
 		references: [],
 		substitute: (noun, run, inItem) => {
+			const output = computed.nouns.get(noun)
+			if (output !== undefined) return { [computed.outputs.has(output) ? 'formula' : 'noun']: lifecycleCompiledName(output), ...(run === undefined ? {} : { run }) }
 			const substitution = closure.substituted.get(noun)
 			return substitution ? substitutedNode(substitution, run, noun, inItem, hidden) : undefined
 		},
+		computedOutput: output => computed.outputs.has(output),
 		// `{ state, in }`（D463 (2)）：那個狀態變數的 `in`，狀態是 enum 字面值（狀態 ID 衍生的名稱）。解析不到時閉包有問題，不會編譯到這裡。
 		state: (reference) => {
 			const variable = closure.states.get(stateInputKey(reference.target, reference.member))
@@ -362,6 +365,16 @@ function compileContext(closure: Closure, definition: string, hidden: Map<string
 		},
 	}
 }
+
+/**
+ * 由表的輸入算出的決策表輸出（D542）：`outputs` 是輸出 → 它的運算式（存放的格式，`output-facts.ts` 的 `expression`），編譯成以輸出 ID 衍生名稱的公式，不再是輸入；性質的 `run: "followUp"` 也就
+ * 照第二組輸入重算。`nouns` 是由輸出算出的名詞 → 輸出，讀它就是讀那個輸出（公式，或不在 `outputs` 裡、當成任何值的名詞）。`again` 是當成任何值的輸出裡，第二組輸入可能不同的：性質的
+ * `followUp` 把它改成另一個任何值（{@link secondOutput}）。
+ */
+export type ComputedOutputs = Readonly<{ outputs: ReadonlyMap<string, unknown>; nouns: ReadonlyMap<string, string>; again?: readonly string[] }>
+/** 第二組輸入的輸出在編譯後的定義裡的名稱；不是 ID 衍生的名稱，所以不會撞名。 */
+export const secondOutput = (output: string): string => `${lifecycleCompiledName(output)}Second`
+const NONE_COMPUTED: ComputedOutputs = { outputs: new Map(), nouns: new Map() }
 
 /** 編譯的結果：bedrock 的定義、`defineExpression` 的結果，以及把 bedrock 的位置對回存放格式的函式。 */
 export type CompiledExpressions = Readonly<{
@@ -382,27 +395,34 @@ export type CompiledReplacement = Readonly<{ formulas?: Readonly<Record<string, 
 /**
  * 編譯一組定義（閉包裡的全部定義和名詞都要解析得到；解析不到的引用照原樣交給 bedrock，由它報）。`extra.predicates` 是不存在 Rule 的 `expression` 裡的
  * Predicate 運算式（存放的形式），以呼叫端給的名稱加進編譯後的定義（invariant 錨點的 `assume`，W-03g2）；名稱不能是 ID 衍生的名稱，`locate` 對它回 undefined。
- * `extra.replace` 把閉包裡的公式、Predicate 換成給的 bedrock 寫法（{@link CompiledReplacement}）。
+ * `extra.replace` 把閉包裡的公式、Predicate 換成給的 bedrock 寫法（{@link CompiledReplacement}）。`extra.computed` 是由表的輸入算出的輸出（{@link ComputedOutputs}），它們的運算式讀的也要在閉包裡。
  */
-export function compileDefinitions(world: ExpressionWorld, closure: Closure, limits?: CompileLimits, extra: Readonly<{ predicates?: Readonly<Record<string, unknown>>; properties?: Readonly<Record<string, unknown>>; replace?: CompiledReplacement }> = {}): CompiledExpressions {
+export function compileDefinitions(world: ExpressionWorld, closure: Closure, limits?: CompileLimits, extra: Readonly<{ predicates?: Readonly<Record<string, unknown>>; properties?: Readonly<Record<string, unknown>>; replace?: CompiledReplacement; computed?: ComputedOutputs }> = {}): CompiledExpressions {
+	const computed = extra.computed ?? NONE_COMPUTED
 	const nouns: Record<string, ExpressionNoun> = {}
 	for (const id of [...closure.nouns].sort()) {
 		const noun = world.noun(id)
-		if (noun?.type) nouns[lifecycleCompiledName(id)] = { type: toBedrockType(noun.type, 'id', world.universe, { names: lifecycleCompiledName }) }
+		if (computed.nouns.has(id)) continue
+		if (!noun?.type) continue
+		// 識別欄位的型別不對時（`noun.identity_type`）當成沒有識別欄位，{@link toBedrockType} 也是。
+		const origin = noun.type.type === 'list' && identityField(noun.type) !== undefined ? world.identitiesOf(id) : id
+		nouns[lifecycleCompiledName(id)] = { type: toBedrockType(noun.type, 'id', world.universe, { names: lifecycleCompiledName }), ...(origin === id ? {} : { identitiesOf: lifecycleCompiledName(origin) }) }
 	}
 	// 決策表的輸出（D468）：以輸出 ID 衍生的名稱當名詞，型別是輸出的型別。
 	for (const id of [...closure.outputs].sort()) {
 		const type = worldOutputs(world).get(id)?.type
-		if (type) nouns[lifecycleCompiledName(id)] = { type: toBedrockScalar(type, 'id', world.universe) }
+		if (type && !computed.outputs.has(id)) nouns[lifecycleCompiledName(id)] = { type: toBedrockScalar(type, 'id', world.universe) }
+		if (type && computed.again?.includes(id)) nouns[secondOutput(id)] = { type: toBedrockScalar(type, 'id', world.universe) }
 	}
 	// Lifecycle 的狀態（D463 (2)）：enum 名詞，值域是那台 FSM 的全部狀態。
 	for (const variable of [...closure.states.values()].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) nouns[variable.name] = { type: { type: 'enum', values: variable.states.map(lifecycleCompiledName) } }
 	const formulas: Record<string, ExpressionFormula> = {}
 	const predicates: Record<string, ExpressionPredicateDefinition> = {}
 	const hidden = new Map<string, string>()
+	for (const [id, expression] of [...computed.outputs].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) formulas[lifecycleCompiledName(id)] = { type: toBedrockScalar(worldOutputs(world).get(id)!.type!, 'id', world.universe), expression: walkNode(expression, '', compileContext(closure, id, hidden, computed)) as ExpressionFormula['expression'] }
 	for (const id of [...closure.definitions].sort()) {
 		const definition = world.definition(id)!
-		const context = compileContext(closure, id, hidden)
+		const context = compileContext(closure, id, hidden, computed)
 		if (definition.element.formula) {
 			const type = formulaValueType(world, definition.element.formula)
 			formulas[lifecycleCompiledName(id)] = {
@@ -412,15 +432,17 @@ export function compileDefinitions(world: ExpressionWorld, closure: Closure, lim
 		}
 		else predicates[lifecycleCompiledName(id)] = { predicate: walkPredicate(definition.element.predicate?.predicate, '', context) as ExpressionPredicateDefinition['predicate'] }
 	}
-	for (const [name, predicate] of Object.entries(extra.predicates ?? {})) predicates[name] = { predicate: walkPredicate(predicate, '', compileContext(closure, name, hidden)) as ExpressionPredicateDefinition['predicate'] }
+	for (const [name, predicate] of Object.entries(extra.predicates ?? {})) predicates[name] = { predicate: walkPredicate(predicate, '', compileContext(closure, name, hidden, computed)) as ExpressionPredicateDefinition['predicate'] }
 	for (const [name, formula] of Object.entries(extra.replace?.formulas ?? {})) if (Object.hasOwn(formulas, name)) formulas[name] = formula
 	for (const [name, predicate] of Object.entries(extra.replace?.predicates ?? {})) if (Object.hasOwn(predicates, name)) predicates[name] = predicate
 	// 性質（W-03g2，D361）：名稱也用 ID 衍生的名稱，所以改 `key` 不改變編譯結果（D337）。
 	const properties: Record<string, ExpressionProperty> = {}
-	for (const id of [...closure.properties].sort()) properties[lifecycleCompiledName(id)] = walkProperty(world.property(id)!.element.property, '', compileContext(closure, id, hidden)) as ExpressionProperty
+	for (const id of [...closure.properties].sort()) properties[lifecycleCompiledName(id)] = walkProperty(world.property(id)!.element.property, '', compileContext(closure, id, hidden, computed)) as ExpressionProperty
 	// 不在 Rule 的 `properties` 裡的性質（效果的 `set` 包成的性質，D463），以呼叫端給的名稱加進去。
 	for (const [name, property] of Object.entries(extra.properties ?? {})) {
-		const walked = walkProperty(property, '', compileContext(closure, name, hidden)) as ExpressionProperty
+		const written = walkProperty(property, '', compileContext(closure, name, hidden, computed)) as ExpressionProperty
+		const again = Object.fromEntries((computed.again ?? []).map(id => [lifecycleCompiledName(id), { noun: secondOutput(id) }]))
+		const walked: ExpressionProperty = written.followUp === undefined ? written : { ...written, followUp: { ...written.followUp, ...again } }
 		const sourceOnly = isRecord(property) ? sourceOnlyNames(property.sourceOnly, walked.followUp, nouns) : []
 		properties[name] = { ...walked, ...(sourceOnly.length === 0 ? {} : { sourceOnly }) }
 	}
@@ -703,7 +725,7 @@ function problemFinding(world: ExpressionWorld, problem: ClosureProblem, level: 
 		if (problem.reason === 'missing' || problem.reason === 'kind' || problem.reason === 'typeInvalid') return undefined
 		const message = problem.reason === 'untyped'
 			? `${reference.target} is a noun without a type; a formula or predicate uses only typed nouns (11 §2).${droppedTypeNote(world, reference.target)}`
-			: problem.reason === 'tooLarge' ? `The record type is too large once the nouns its fields take their types from are written out: at most ${MAX_RESOLVED_FIELDS} fields, nested at most ${MAX_RECORD_DEPTH} deep (11 §2, D498).` : problem.reason === 'computedList' ? `${world.keyOf(reference.target) ?? reference.target} is computed by its definedBy, and a sum, count, forall, exists, unionOver, intersectOver or collect reads only a list that is an input: read the list from the noun its definition takes it from (11 §2, D468, D508).` : reference.kind === 'typeNoun' ? `${reference.target} is a list noun, so this formula gives a list, which always has a value (it can be empty): leave out optional (11 §2).` : problem.reason === 'notList' ? `The list of a sum, or of a followUp map or edit, names ${reference.target}, a noun that is not a list (11 §2).` : `${reference.target} is a list noun; an expression reads its items with sum, count, forall, exists, unionOver, intersectOver or collect, a record field can take it whole, and an effect or a followUp changes it with map or edit, or replaces it with a list formula (11 §2, 21 §2).`
+			: problem.reason === 'tooLarge' ? `The record type is too large once the nouns its fields take their types from are written out: at most ${MAX_RESOLVED_FIELDS} fields, nested at most ${MAX_RECORD_DEPTH} deep, counting the outermost one (11 §2, D498).` : problem.reason === 'computedList' ? `${world.keyOf(reference.target) ?? reference.target} is computed by its definedBy, and a sum, count, forall, exists, unionOver, intersectOver or collect reads only a list that is an input: read the list from the noun its definition takes it from (11 §2, D468, D508).` : reference.kind === 'typeNoun' ? `${reference.target} is a list noun, so this formula gives a list, which always has a value (it can be empty): leave out optional (11 §2).` : problem.reason === 'notList' ? `The list of a sum, or of a followUp map or edit, names ${reference.target}, a noun that is not a list (11 §2).` : `${reference.target} is a list noun; an expression reads its items with sum, count, forall, exists, unionOver, intersectOver or collect, a record field can take it whole, and an effect or a followUp changes it with map or edit, or replaces it with a list formula (11 §2, 21 §2).`
 		return { level, code: 'expression.reference_kind', path: reference.path, target: reference.target, message }
 	}
 	if (reference.kind === 'field' && problem.reason === 'notRef') return { level, code: 'expression.reference_kind', path: reference.path, target: reference.target, message: `follow reads along refs and into records, but ${reference.via && reference.via.length > 0 ? `the field before ${reference.target}` : `the ${reference.base?.kind ?? 'noun'} before ${reference.target}`} is neither (11 §2, D467, D498).` }
@@ -1167,7 +1189,9 @@ export function shownMessage(world: ExpressionWorld, message: string): string {
 	if (item !== undefined && world.recordFieldKey(item) === undefined && world.fieldOf(item)) return `${shownMessage(world, message.replace(whole![1]!, world.fieldOf(item)!.key))}. Here ${world.fieldOf(item)!.key} is a field of the items of a list, which are not this record: write each field in of: { record: { … } }`
 	const ids = new Map<string, string>()
 	let twins = false
-	const shown = compiledNamesToIds(message).replaceAll(/"noun":"([^"]+)"/gu, (text, id: string) => world.keyOf(id) === undefined ? text : `"noun":${JSON.stringify(world.keyOf(id))}`).replaceAll(/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/gu, (id) => {
+	// 不同清單的識別值（D551 (12)）：寫清單的 `key`，只看 ID 看不出是哪兩份。
+	const named = /Cannot (?:combine identities|look for an identity) of /u.test(message) ? message.replaceAll(/x[0-9a-f]{32}/gu, name => world.keyOf(lifecycleElementIdOfName(name) ?? name) ?? name) : message
+	const shown = compiledNamesToIds(named).replaceAll(/"noun":"([^"]+)"/gu, (text, id: string) => world.keyOf(id) === undefined ? text : `"noun":${JSON.stringify(world.keyOf(id))}`).replaceAll(/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/gu, (id) => {
 		const key = world.recordFieldKey(id)
 		if (key === undefined) return id
 		if ((ids.get(key) ?? id) !== id) twins = true

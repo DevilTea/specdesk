@@ -56,6 +56,7 @@
 | 變更集疊加：主題 B 建立在尚未 merge 的主題 A 之上 | [23](cross-cutting/23-git-team-server.md) §3 |
 | 「開 PR 由平台 merge」的退回模式 | D24，[23](cross-cutting/23-git-team-server.md) §1 |
 | signed commits：用 SSH 金鑰簽 merge commit | [23](cross-cutting/23-git-team-server.md) §9 |
+| 在 Workbench 和 API 顯示最近一次 fetch 的時間，和專案正在等什麼（哪個鎖、哪一次 fetch）；在那之前看伺服器的日誌 | D544，[23](cross-cutting/23-git-team-server.md) §2 |
 | 匯入有 passphrase 的 SSH 私鑰 | D27，[23](cross-cutting/23-git-team-server.md) §7 |
 | GitHub App：用 installation token 存取 repo（原本決定不做，2026-11-20 改列 backlog） | D119，[23](cross-cutting/23-git-team-server.md) §7 |
 | 專案 clone 之後更換遠端 URL | D203，[23](cross-cutting/23-git-team-server.md) §2 |

@@ -2,7 +2,7 @@ import type { DeepReadonly, SourcePath } from '../core/types'
 import type { Unit } from '../core/unit'
 import type { Reach } from './lists'
 import type { LoweredDefinition } from './lowering'
-import type { FieldType, ItemSource } from './records'
+import type { FieldType, FieldWalk, ItemSource } from './records'
 import type { TimeKind } from './time'
 import type { ExpressionCollect, ExpressionComparisonSite, ExpressionDefinition, ExpressionDependencies, ExpressionDependencyEntry, ExpressionDiagnostic, ExpressionFieldType, ExpressionFormula, ExpressionLimits, ExpressionListEdit, ExpressionListSource, ExpressionListType, ExpressionLiteral, ExpressionNode, ExpressionOptional, ExpressionPredicate, ExpressionRecordType, ExpressionRefType, ExpressionScalarType, ExpressionValueType } from './types'
 import { divideUnits, formatUnit, multiplyUnits, sameUnit } from '../core/unit'
@@ -21,10 +21,10 @@ import { numericLiteral } from './time'
  */
 export type StaticType
 	= | { kind: 'boolean' }
-		| { kind: 'number', integer: boolean, scale: number, currency?: string, unit?: Unit, time?: TimeKind }
+		| { kind: 'number', integer: boolean, scale: number, currency?: string, unit?: Unit, time?: TimeKind, origins?: Origins }
 		/** `branches`：`if` 合起來的 enum 時，每一支（巢狀的 `if` 展開）的值；比較時每一支分別和另一邊檢查。 */
-		| { kind: 'enum', values: readonly string[], branches?: readonly (readonly string[])[] }
-		| { kind: 'text' }
+		| { kind: 'enum', values: readonly string[], branches?: readonly (readonly string[])[], origins?: Origins }
+		| { kind: 'text', origins?: Origins }
 		| SetStatic
 		/** 一筆 `record`（D498 (3)）：每個欄位的型別和可不可以沒有值；`written` 是直接寫的 `{ record }`，沒有寫的欄位就是沒有值。 */
 		| { kind: 'record', fields: Readonly<Record<string, StaticField>>, written?: true }
@@ -36,8 +36,13 @@ export type StaticType
 		| { kind: 'absent' }
 /** 集合。`literal` 是寫出來的 enum 值，`empty` 是寫出來的空集合；兩個只影響能不能和別的集合一起算。 */
 interface SetStatic { kind: 'set', values: readonly string[], of?: SetElement, literal?: true, empty?: true }
-/** 文字、整數或識別值的集合裡的值的型別；`list` 是每一個值都一定是這份清單裡某一筆的識別值。 */
-interface SetElement { readonly type: StaticType, readonly list?: string }
+/** 文字、整數或識別值的集合裡的值的型別；`lists` 是每一個值都一定是這些清單每一份裡某一筆的識別值。 */
+interface SetElement { readonly type: StaticType, readonly lists?: readonly string[], readonly origins?: Origins }
+/**
+ * 值（集合的是每一個值）是哪一份清單的識別值（D551 (12)，{@link originOf}）：`if` 合起來的每一支各一個，undefined 是不知道、當成一般的值。沒有寫等於只有 undefined。
+ * 只用來分辨是不是同一份；一定指得到某一筆的看 {@link SetElement} 的 `lists`。
+ */
+type Origins = readonly (string | undefined)[]
 export interface StaticField { readonly type: StaticType, readonly optional: boolean }
 type NumberType = Extract<StaticType, { kind: 'number' }>
 type RecordStatic = Extract<StaticType, { kind: 'record' }>
@@ -78,10 +83,14 @@ export interface CompiledExpression {
 	readonly universes: ReadonlyMap<string, readonly string[]>
 	/** 有 `collect` 照文字排序（證明要知道文字的先後，和 `gt` 這些比較相同）。 */
 	readonly sortsText: boolean
+	/** 每個乘除的結果的型別：看運算式推不出來的（幣別、單位、小數位數），改寫定義時要知道（own-reads.ts）。 */
+	readonly products: ReadonlyMap<object, DeepReadonly<ExpressionScalarType>>
 	/** 用到 `record`：型別，或運算式裡直接寫的。 */
 	readonly records: boolean
 	/** 用到展開 `record` 用的內部運算（`checked`）：是展開出來的定義，或從它改寫出來的。 */
 	readonly expanded: boolean
+	/** 已經是 own-reads.ts 改寫出來的定義，不再改寫一次。 */
+	readonly copies?: true
 	/** 只有展開出來的定義才有：{@link LoweredDefinition} 的 `tied`。 */
 	readonly tied?: ReadonlyMap<string, string>
 	/** 每個性質求值時要的名詞（來源輸入），排序過。 */
@@ -115,6 +124,7 @@ interface Context {
 	readonly sides: Map<string, readonly [number, number]>
 	readonly dimensions: Map<string, ComparisonDimension>
 	readonly universes: Map<string, readonly string[]>
+	readonly products: Map<object, DeepReadonly<ExpressionScalarType>>
 	/** 運算式裡直接寫了 `{ record }`。 */
 	written: boolean
 	/** 運算式裡有 `checked`。 */
@@ -160,11 +170,19 @@ export function staticOf(type: ExpressionScalarType): StaticType {
 	}
 }
 
+/** 數值的靜態型別換回沒有範圍的型別宣告（{@link staticOf} 反過來）。 */
+function scalarOf({ integer, scale, currency, unit, time }: NumberType): ExpressionScalarType {
+	const measured = unit ? { unit } : {}
+	if (time)
+		return time === 'instant' ? { type: 'instant' } : { type: 'duration', scale }
+	return currency ? { type: 'money', currency, scale, ...measured } : integer ? { type: 'integer', ...measured } : { type: 'decimal', scale, ...measured }
+}
+
 const recordStatics = new WeakMap<ExpressionDefinition, WeakMap<object, StaticType>>()
 /** 欄位和公式宣告的型別：`record` 逐欄算，ref 是對方識別欄位的型別。同一個 `record` 的只算一次，被引用很多次時才不會每次都走過全部的欄位。 */
 function staticField(definition: ExpressionDefinition, type: FieldType): StaticType {
 	if (isOpenSet(type))
-		return { kind: 'set', values: [], of: { type: staticOf(elementType(definition, type)), ...(type.of.type === 'ref' ? { list: type.of.list } : {}) } }
+		return { kind: 'set', values: [], of: { type: staticOf(elementType(definition, type)), ...(type.of.type === 'ref' ? { lists: [type.of.list], origins: [originOf(definition, type.of.list)] } : {}) } }
 	if (isRecordType(type)) {
 		const known = recordStatics.get(definition) ?? new WeakMap<object, StaticType>()
 		recordStatics.set(definition, known)
@@ -178,6 +196,32 @@ function staticField(definition: ExpressionDefinition, type: FieldType): StaticT
 	return staticOf(fieldScalar(definition, type as ExpressionScalarType | ExpressionRefType))
 }
 
+const PLAIN: Origins = Object.freeze([undefined])
+/** 這個 list 名詞的識別值算哪一份清單的：有寫 `identitiesOf` 的是那一份，其他是它自己。 */
+function originOf(definition: ExpressionDefinition, list: string): string {
+	return definition.nouns[list]?.identitiesOf ?? list
+}
+/** 記下（或拿掉）值是哪一份清單的識別值；boolean、record 這些不會是識別值。 */
+function withOrigins(type: StaticType, origins: Origins | undefined): StaticType {
+	if (type.kind !== 'text' && type.kind !== 'number' && type.kind !== 'enum')
+		return type
+	const { origins: before, ...plain } = type
+	return origins?.some(list => list !== undefined) ? { ...plain, origins } : before ? plain : type
+}
+function originsOf(type: StaticType): Origins {
+	return (type.kind === 'set' ? type.of?.origins : type.kind === 'text' || type.kind === 'number' || type.kind === 'enum' ? type.origins : undefined) ?? PLAIN
+}
+/** 兩支（`if`、`coalesce`）各自的來源。 */
+function eitherOrigin(a: Origins, b: Origins): Origins {
+	return [...new Set([...a, ...b])]
+}
+/** 走到的欄位是哪一份清單的識別值：ref 是它指到的，識別欄位是它自己那個 list 名詞的。清單公式和裡面的清單沒有 ref 指得到，不算。 */
+function identityOrigin(definition: ExpressionDefinition, { type, segments }: Extract<FieldWalk, { type: FieldType }>): string | undefined {
+	if (type.type === 'ref')
+		return type.list
+	const { list, keys } = segments.at(-1)!
+	return Object.hasOwn(definition.nouns, list) && keys.length === 1 && keys[0] === identityOf(listType(definition, list)!) ? list : undefined
+}
 /** 名詞或一筆裡面的清單記下是哪一份；`name` 是名詞和走到的欄位，這一筆的欄位前面是空的（`.lines`），才不會和同名的名詞混在一起。 */
 function located(type: StaticType, name: string): StaticType {
 	if (type.kind === 'list')
@@ -393,15 +437,15 @@ function merge(a: StaticType, b: StaticType, path: SourcePath, context: Context)
 	if (a.kind === 'number' && b.kind === 'number') {
 		if (!sameDimension(a, b, path, context))
 			return undefined
-		return withUnit({ kind: 'number', integer: a.integer && b.integer, scale: Math.max(a.scale, b.scale), ...(a.currency ? { currency: a.currency } : {}), ...(a.time ? { time: a.time } : {}) }, a.unit)
+		return withOrigins(withUnit({ kind: 'number', integer: a.integer && b.integer, scale: Math.max(a.scale, b.scale), ...(a.currency ? { currency: a.currency } : {}), ...(a.time ? { time: a.time } : {}) }, a.unit), eitherOrigin(originsOf(a), originsOf(b)))
 	}
 	if (a.kind === 'set' && b.kind === 'set')
-		return setsMatch(a, b, false, path, context) ? joinedSets('union', a, b) : undefined
+		return setsMatch(a, b, false, path, context) ? joinedSets('either', a, b) : undefined
 	if (a.kind === 'text' && b.kind === 'text')
-		return a
+		return withOrigins(a, eitherOrigin(originsOf(a), originsOf(b)))
 	if (a.kind === 'enum' && b.kind === 'enum') {
 		// if 的兩支一律取聯集，不在 if 報錯（由公式宣告的型別檢查）；記下每一支，比較時每一支分別和另一邊檢查。
-		return { kind: 'enum', values: [...new Set([...a.values, ...b.values])], branches: [...branchesOf(a), ...branchesOf(b)] }
+		return withOrigins({ kind: 'enum', values: [...new Set([...a.values, ...b.values])], branches: [...branchesOf(a), ...branchesOf(b)] }, eitherOrigin(originsOf(a), originsOf(b)))
 	}
 	if (a.kind === 'boolean' && b.kind === 'boolean')
 		return a
@@ -461,7 +505,7 @@ function sameKeys(a: RecordStatic, b: RecordStatic, path: SourcePath, context: C
 function withoutDefaults(type: EnumType, operands: readonly (StaticType | undefined)[]): EnumType {
 	const enums = operands.filter((item): item is EnumType => item?.kind === 'enum')
 	const kept = enums.filter((item, index) => !item.values.every(value => enums.some((other, at) => at !== index && other.values.includes(value))))
-	return { kind: 'enum', values: type.values, ...(kept.length > 0 ? { branches: kept.flatMap(branchesOf) } : {}) }
+	return withOrigins({ kind: 'enum', values: type.values, ...(kept.length > 0 ? { branches: kept.flatMap(branchesOf) } : {}) }, originsOf(type)) as EnumType
 }
 
 /**
@@ -622,7 +666,9 @@ function inferred(node: ExpressionNode, path: SourcePath, scope: Scope, context:
 			return void context.issues.push(diagnostic('TYPE_MISMATCH', path, `${[node.field, ...node.follow ?? []].join('.')} goes through a ref; a list is only read from the item it belongs to`))
 		if (holdsList(read.type) && !scope.presence && !scope.compared)
 			return void context.issues.push(diagnostic('TYPE_MISMATCH', path, declaredOnly([node.field, ...node.follow ?? []], isListType(read.type) ? 'is' : 'holds', source.name)))
-		return staticField(context.definition, read.type)
+		const found = staticField(context.definition, read.type)
+		const list = identityOrigin(context.definition, read)
+		return list === undefined ? found : withOrigins(found, [originOf(context.definition, list)])
 	}
 	if ('position' in node) {
 		const { name, type } = readFrom({ of: node.position }, scope.list)
@@ -648,7 +694,10 @@ function inferred(node: ExpressionNode, path: SourcePath, scope: Scope, context:
 			const [a, b] = node.args.map((arg, index) => infer(arg, [...path, 'args', index], scope, context))
 			if (!numeric(a, [...path, 'args', 0], context) || !numeric(b, [...path, 'args', 1], context))
 				return undefined
-			return product(node, a, b, path, context)
+			const result = product(node, a, b, path, context)
+			if (result)
+				context.products.set(node, scalarOf(result as NumberType))
+			return result
 		}
 		case 'round': {
 			const a = infer(node.arg, [...path, 'arg'], scope, context)
@@ -696,7 +745,7 @@ function inferred(node: ExpressionNode, path: SourcePath, scope: Scope, context:
 				return undefined
 			if (of.time === 'instant')
 				return void context.issues.push(diagnostic('TYPE_MISMATCH', [...path, 'of'], 'Cannot add instants; sum durations instead'))
-			return of
+			return withOrigins(of, undefined)
 		}
 		case 'checked': {
 			context.expanded = true
@@ -708,7 +757,7 @@ function inferred(node: ExpressionNode, path: SourcePath, scope: Scope, context:
 		}
 		case 'foldCase': {
 			const a = infer(node.arg, [...path, 'arg'], scope, context)
-			return isText(a, [...path, 'arg'], context) ? a : undefined
+			return isText(a, [...path, 'arg'], context) ? { kind: 'text' } : undefined
 		}
 		case 'union':
 		case 'intersect':
@@ -782,8 +831,7 @@ function checkListFields(node: ExpressionCollect, source: ItemSource, name: stri
 		const walk = walkFields(context.definition, source, value.field, [...value.follow ?? [], ...keys])
 		if ('error' in walk)
 			return false
-		const last = walk.segments.at(-1)!
-		return walk.type.type === 'ref' ? walk.type.list === list : last.list === list && last.keys.length === 1 && last.keys[0] === identityOf(listType(context.definition, list)!)
+		return identityOrigin(context.definition, walk) === list
 	}
 	const check = (fields: Readonly<Record<string, FieldType>>, keys: readonly string[]): boolean => Object.entries(fields)
 		.map(([key, field]) => {
@@ -936,7 +984,7 @@ function holdsOpenSet(type: StaticType): boolean {
 }
 
 /**
- * 兩個集合能不能一起算：都是 enum 值時照 {@link setsOverlap}（`overlap` 是 false 時不用有交集：`if` 的兩支取聯集，直接寫的兩個字面值的 `union` 也是，D537），其他的照裡面的值能不能用 `eq` 比。寫出來的空集合和誰都可以。識別值是 enum 的集合可以和寫出來的 enum 值
+ * 兩個集合能不能一起算：都是 enum 值時照 {@link setsOverlap}（`overlap` 是 false 時不用有交集：`if` 的兩支取聯集，直接寫的兩個字面值的 `union` 也是，D537），其他的照裡面的值能不能用 `eq` 比，而且不能是不同清單的識別值（{@link sameLists}；`if` 的兩支可以，選了哪一支再和別的比）。寫出來的空集合和誰都可以。識別值是 enum 的集合可以和寫出來的 enum 值
  * 一起算，還不能和 enum 值的集合的名詞、欄位、公式一起算。`union` 是在算聯集，只影響訊息。
  */
 function setsMatch(a: SetType, b: SetType, overlap: boolean, path: SourcePath, context: Context, union = false): boolean {
@@ -945,28 +993,54 @@ function setsMatch(a: SetType, b: SetType, overlap: boolean, path: SourcePath, c
 	if (a.empty || b.empty)
 		return true
 	const [x, y] = [a, b].map(set => set.of?.type ?? (set.literal ? { kind: 'enum' as const, values: set.values } : undefined))
-	if (x?.kind === 'number' && y?.kind === 'number')
-		return sameDimension(x, y, path, context)
-	if (x?.kind === 'enum' && y?.kind === 'enum')
-		return !overlap || overlapping({ kind: 'enum', values: x.values }, { kind: 'enum', values: y.values }, path, context)
-	if (x?.kind === 'text' && y?.kind === 'text')
-		return true
+	const comparableValues = x?.kind === 'number' && y?.kind === 'number'
+		? sameDimension(x, y, path, context)
+		: x?.kind === 'enum' && y?.kind === 'enum'
+			? !overlap || overlapping({ kind: 'enum', values: x.values }, { kind: 'enum', values: y.values }, path, context)
+			: x?.kind === 'text' && y?.kind === 'text' ? true : undefined
+	if (comparableValues !== undefined)
+		return comparableValues && (!overlap || sameLists(a, b, path, context))
 	const refs = [a, b].some(set => set.of?.type.kind === 'enum') && (!a.of || !b.of)
 	context.issues.push(diagnostic('TYPE_MISMATCH', path, `Cannot combine ${describe(a)} with ${a.of ? describe(b) : 'a set of refs'}${refs ? '; refs whose identity is an enum only combine with enum values written as a literal' : ''}`))
 	return false
 }
 
-/** 兩個能一起算的集合算出來的型別。每一個值都指到同一份清單時記下來，結果才放得進識別值的集合。 */
-function joinedSets(op: 'union' | 'intersect' | 'difference', a: SetType, b: SetType): SetType {
+/**
+ * 識別值不能和另一份清單的識別值一起算（D551 (12)）：兩個集合的運算，和 `contains` 問集合 `a` 裡有沒有 `b`。寫了同一個 `identitiesOf` 的算同一份。`if` 選出來的照 enum 的比較（{@link overlapping}）：每一支要和另一邊的某一支來自同一份清單；一般的值和誰都可以。
+ */
+function sameLists(a: SetType, b: StaticType, path: SourcePath, context: Context): boolean {
+	const [x, y] = [originsOf(a), originsOf(b)]
+	const alone = (lists: Origins, others: Origins) => others.includes(undefined) ? undefined : lists.find(list => list !== undefined && !others.includes(list))
+	const [left, right] = [alone(x, y), alone(y, x)]
+	if (context.derived || (left === undefined && right === undefined))
+		return true
+	const kind = a.of!.type.kind
+	const values = kind === 'number' ? 'integers' : kind === 'enum' ? 'enum values' : 'text'
+	const [one, other] = [left ?? x.join(' or '), right ?? y.join(' or ')]
+	const why = 'they belong to different lists'
+	const taken = kind === 'enum' ? '' : ': a field in its own type, a noun through a formula of that type'
+	context.issues.push(diagnostic('TYPE_MISMATCH', path, b.kind === 'set'
+		? `Cannot combine identities of ${one} with identities of ${other}: ${why}. To combine them as plain ${values}, declare ${kind === 'enum' ? 'both as sets' : 'one of them as a set'} of ${values}${taken}`
+		: `Cannot look for an identity of ${other} in a set of identities of ${one}: ${why}. To compare them as plain ${values}, declare the set as a set of ${values}${taken}`))
+	return false
+}
+
+/** 兩個能一起算的集合算出來的型別；`either` 是 `if`、`coalesce` 選其中一個。每一個值都指得到的清單記下來（`lists`），結果才放得進識別值的集合。 */
+function joinedSets(op: 'union' | 'intersect' | 'difference' | 'either', a: SetType, b: SetType): SetType {
 	if (!a.of && !b.of)
 		return { kind: 'set', values: [...new Set([...a.values, ...b.values])], ...(a.literal && b.literal ? { literal: true } : {}), ...(a.empty && b.empty ? { empty: true } : {}) }
 	if (a.empty || b.empty)
 		return a.empty && (b.of || !b.empty) ? b : a
 	const values = (set: SetType): readonly string[] => set.of ? (set.of.type as EnumType).values : set.values
 	const type: StaticType = (a.of ?? b.of)!.type.kind === 'enum' ? { kind: 'enum', values: [...new Set([...values(a), ...values(b)])] } : (a.of ?? b.of)!.type
-	const [x, y] = [a.of?.list, b.of?.list]
-	const list = op === 'difference' ? x : op === 'intersect' ? x ?? y : x === y ? x : undefined
-	return { kind: 'set', values: [], of: { type, ...(list === undefined ? {} : { list }) } }
+	const [x, y] = [originsOf(a), originsOf(b)]
+	// 兩邊都是識別值、但不是同一份清單的那幾種組合不算：不能一起算的已經報了。
+	const pairs = x.flatMap(left => y.filter(right => left === right || left === undefined || right === undefined)
+		.map(right => op === 'intersect' ? left ?? right : left === right ? left : undefined))
+	const origins = op === 'either' ? eitherOrigin(x, y) : op === 'difference' ? x : [...new Set(pairs)]
+	const [one, other] = [a.of?.lists ?? [], b.of?.lists ?? []]
+	const lists = op === 'difference' ? one : op === 'intersect' ? [...new Set([...one, ...other])] : one.filter(list => other.includes(list))
+	return { kind: 'set', values: [], of: { type, ...(lists.length === 0 ? {} : { lists }), ...(origins.some(item => item !== undefined) ? { origins } : {}) } }
 }
 
 /** 一個 enum 型別的每一支：`if` 合起來的是它記下的每一支，其他的是它自己。 */
@@ -1073,7 +1147,7 @@ function checkPredicate(node: ExpressionPredicate, path: SourcePath, around: Sco
 				return false
 			if (set.of) {
 				if (set.of.type.kind === element.kind)
-					return comparable(set.of.type, element, false, path, context)
+					return comparable(set.of.type, element, false, path, context) && sameLists(set, element, path, context)
 				context.issues.push(diagnostic('TYPE_MISMATCH', [...path, 'args', 1], `Expected a value of ${describe(set)}, found ${describe(element)}`))
 				return false
 			}
@@ -1211,10 +1285,11 @@ function fitsSet(inferred: SetType, declared: SetType, path: SourcePath, context
 	if (inferred.empty)
 		return true
 	const [from, to] = [inferred.of, declared.of]
-	if (to?.list !== undefined) {
-		if (from?.list === to.list)
+	const list = to?.lists?.[0]
+	if (list !== undefined) {
+		if (from?.lists?.includes(list))
 			return true
-		context.issues.push(diagnostic('TYPE_MISMATCH', path, `Each value of the ${target} is the identity of an item of ${to.list}, so it is taken from sets of refs to ${to.list}; for any other values give it a set of the type of that identity`))
+		context.issues.push(diagnostic('TYPE_MISMATCH', path, `Each value of the ${target} is the identity of an item of ${list}, so it is taken from sets of refs to ${list}; for any other values give it a set of the type of that identity`))
 		return false
 	}
 	if (from?.type.kind === 'number' && to?.type.kind === 'number')
@@ -1550,7 +1625,7 @@ function documentOrder(a: SourcePath, b: SourcePath): number {
  */
 export function compileExpression(definition: ExpressionDefinition, limits: Readonly<ExpressionLimits>, derived = false): CompiledExpression | readonly ExpressionDiagnostic[] {
 	const issues: ExpressionDiagnostic[] = []
-	const context: Context = { definition, issues, formulaTypes: new Map(), predicatesChecked: new Map(), direct: new Map(), comparisons: [], sides: new Map(), dimensions: new Map(), universes: new Map(), written: false, expanded: false, sortsText: false, derived, located: new Map() }
+	const context: Context = { definition, issues, formulaTypes: new Map(), predicatesChecked: new Map(), direct: new Map(), comparisons: [], sides: new Map(), dimensions: new Map(), universes: new Map(), products: new Map(), written: false, expanded: false, sortsText: false, derived, located: new Map() }
 	// ref 指不到時欄位的型別定不下來，先停在這裡（只報名詞的錯）。
 	if (!checkRefs(context))
 		return issues
@@ -1592,7 +1667,7 @@ export function compileExpression(definition: ExpressionDefinition, limits: Read
 		.slice(0, formulaComparisons)
 		.sort((a, b) => documentOrder(a.path, b.path))
 		.map(site => Object.freeze({ ...site, path: Object.freeze([...site.path]) })))
-	return Object.freeze({ definition: definition as DeepReadonly<ExpressionDefinition>, limits, dependencies: graph, order, comparisons, sides: context.sides, dimensions: context.dimensions, universes: context.universes, sortsText: context.sortsText, records: context.written || hasRecordTypes(definition as DeepReadonly<ExpressionDefinition>) || (!derived && writesOpenSet(definition)), expanded: context.expanded, properties })
+	return Object.freeze({ definition: definition as DeepReadonly<ExpressionDefinition>, limits, dependencies: graph, order, comparisons, sides: context.sides, dimensions: context.dimensions, products: context.products, universes: context.universes, sortsText: context.sortsText, records: context.written || hasRecordTypes(definition as DeepReadonly<ExpressionDefinition>) || (!derived && writesOpenSet(definition)), expanded: context.expanded, properties })
 }
 
 /**
