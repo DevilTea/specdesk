@@ -29,6 +29,23 @@ type Value
 		| { kind: 'absent', from?: ExpressionAbsentSource }
 type Given = Exclude<Value, { kind: 'absent' }>
 type Absent = Extract<Value, { kind: 'absent' }>
+/** 求不出值的訊息，編譯過的求值器（compiled.ts）也用這一份。 */
+export const tiedText = {
+	first: (list: string): string => `More than one item of ${list} comes first and they give different results; add to orderBy until only one of them comes first`,
+	cut: (list: string): string => `limit keeps only some of the items of ${list} that tie, and they give different results; add to orderBy until none of them tie`,
+	order: (list: string, formula: string): string => `Items of ${list} tie and give different results, so ${formula} has no single order; add to orderBy until none of them tie`,
+}
+export function negativeLimitText(limit: string): string {
+	return `limit is ${limit}; it is how many items to keep, so it cannot be negative`
+}
+export function tooManyText(name: string, count: number, most: number): string {
+	return `${name} has ${count} items; its type allows at most ${most}`
+}
+export function repeatedText(name: string, identity: string, key: string): string {
+	return `The identity ${identity} ${key} is in ${name} more than once; identities are unique in a list`
+}
+/** 第二組輸入的一個值放不進名詞或欄位的型別。 */
+export const FOLLOW_UP_OUTSIDE = 'The follow-up value is outside the range of its type'
 /** 逐筆求值時的一筆：欄位的值、它在 list 裡的索引和 list 名詞（或清單公式）的名稱。清單接成一份時 `own` 是它在自己的那一份裡是第幾筆。 */
 interface Item { readonly values: Readonly<Record<string, Value>>, readonly index: number, readonly list: string, readonly own?: number }
 /** 接成一份的清單照外面那一層的第幾筆分開；同一份值只分一次。 */
@@ -108,9 +125,10 @@ function plain(value: Exact): string {
 }
 
 /** 比對樣式走幾步算 1 個 work（{@link ExpressionLimits} 的 `maxWork`）；運算一次處理很多個字元或數字時都照這個比例扣。 */
-const STEPS_PER_WORK = 32
+export const STEPS_PER_WORK = 32
 
-function scalarInput(raw: unknown, type: ExpressionScalarType, path: SourcePath, maxDigits: number, budget: StepBudget): Value | ExpressionDiagnostic {
+/** 讀一個純量的輸入；不合型別時是診斷。編譯過的求值器（compiled.ts）第一次遇到一個值時也用這一份。 */
+export function scalarInput(raw: unknown, type: ExpressionScalarType, path: SourcePath, maxDigits: number, budget: StepBudget): Value | ExpressionDiagnostic {
 	switch (type.type) {
 		case 'boolean':
 			return typeof raw === 'boolean' ? { kind: 'boolean', value: raw } : diagnostic('INPUT_INVALID', path, 'Expected a boolean')
@@ -270,6 +288,12 @@ function integrityProblems(compiled: CompiledExpression, inputs: Inputs, base: S
 		.map(issue => diagnostic('INPUT_INVALID', [...base, issue.list, issue.index, issue.field], integrityMessage(issue)))
 }
 
+/** 第二組輸入（`base` 是性質的 `followUp`）第一個不符合參照完整性的地方；被 `followUp` 拿掉的清單不看，`skipped` 是另外不看的。 */
+export function followUpProblem(compiled: CompiledExpression, next: Inputs, base: SourcePath, sourceOnly?: readonly string[], skipped?: (issue: IntegrityIssue) => boolean): ExpressionDiagnostic | undefined {
+	const removed = removedFrom(compiled.definition, next)
+	return integrityProblems(compiled, next, base, sourceOnly, issue => removed(issue.list, issue.index) || skipped?.(issue) === true)[0]
+}
+
 type ReadOwner = ExpressionDefinitionRef | { readonly kind: 'noun' | 'property', readonly name: string }
 interface OwnedRead { readonly from: ReadOwner, readonly to: ExpressionReadTarget }
 
@@ -318,13 +342,16 @@ function number(value: Value): Extract<Value, { kind: 'number' }> {
 	return value as Extract<Value, { kind: 'number' }>
 }
 
-/** 直接拿沒有的值來算是求不出值（D498 (1)），不當成 0、不成立或空的。 */
 /** 一定要有值的公式或欄位沒有值。 */
-function neededText(name: string): string {
+export function neededText(name: string): string {
 	return `${name} has no value; say what it is then, with coalesce only if there is a stated default; declare in its type that it may have none (optional, onlyIf) only if that is what it means`
 }
-function absent(path: SourcePath, value: Absent, message = 'There is no value here; ask with isPresent first and say what happens then, or use coalesce if there is a stated default'): Failure {
-	return new Failure({ ...diagnostic('VALUE_ABSENT', path, message), ...(value.from ? { absent: value.from } : {}) })
+/** 直接拿沒有的值來算是求不出值（D498 (1)），不當成 0、不成立或空的。 */
+export function absentDiagnostic(path: SourcePath, from: ExpressionAbsentSource | undefined, message = 'There is no value here; ask with isPresent first and say what happens then, or use coalesce if there is a stated default'): ExpressionDiagnostic {
+	return { ...diagnostic('VALUE_ABSENT', path, message), ...(from ? { absent: from } : {}) }
+}
+function absent(path: SourcePath, value: Absent, message?: string): Failure {
+	return new Failure(absentDiagnostic(path, value.from, message))
 }
 
 /** 運算元的值：拿來算、拿來比，所以一定要有值。 */
@@ -491,7 +518,7 @@ function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, 
 				return { kind: 'absent', from: { first: listName(node.list) } }
 			const values = eachItem(chosen, entry => evaluateNode(node.of!, [...path, 'of'], state, entry))
 			if (!values.every(value => sameValue(value, values[0]!)))
-				throw new Failure(diagnostic('ORDER_TIED', path, `More than one item of ${listName(node.list)} comes first and they give different results; add to orderBy until only one of them comes first`))
+				throw new Failure(diagnostic('ORDER_TIED', path, tiedText.first(listName(node.list))))
 			// 都沒有值而來源不同時，取哪一個和清單的順序無關。
 			return values.reduce((best, value) => JSON.stringify((value as Absent).from ?? null) < JSON.stringify((best as Absent).from ?? null) ? value : best)
 		}
@@ -602,7 +629,7 @@ function partRows(name: string, type: ListFormula['type'], { node, needs, needsA
 	const { kept, order } = ranked(collect, at, state, undefined)
 	const limit = collect.limit && number(operand(collect.limit, [...at, 'limit'], state)).value
 	if (limit && limit.n < 0n)
-		throw new Failure(diagnostic('RESULT_OUT_OF_RANGE', [...at, 'limit'], `limit is ${plain(limit)}; it is how many items to keep, so it cannot be negative`))
+		throw new Failure(diagnostic('RESULT_OUT_OF_RANGE', [...at, 'limit'], negativeLimitText(plain(limit))))
 	tick(state, at, kept.length * Math.ceil(Math.log2(kept.length + 1)))
 	// 排序是穩定的，平手的照原本的順序。
 	const sorted = collect.orderBy ? [...kept].sort(order) : kept
@@ -623,9 +650,9 @@ function partRows(name: string, type: ListFormula['type'], { node, needs, needsA
 		: rows.map((_, index) => index)
 				.slice(1)
 	if (cut && pairs.some(index => order(last, sorted[index]!) === 0 && differ(index - 1, index)))
-		throw new Failure(diagnostic('ORDER_TIED', at, `limit keeps only some of the items of ${listName(collect.list)} that tie, and they give different results; add to orderBy until none of them tie`))
+		throw new Failure(diagnostic('ORDER_TIED', at, tiedText.cut(listName(collect.list))))
 	if (type.ordered && pairs.some(index => index < size && differ(index - 1, index)))
-		throw new Failure(diagnostic('ORDER_TIED', at, `Items of ${listName(collect.list)} tie and give different results, so ${name} has no single order; add to orderBy until none of them tie`))
+		throw new Failure(diagnostic('ORDER_TIED', at, tiedText.order(listName(collect.list), name)))
 	return rows.slice(0, size)
 }
 /** 求清單公式：每一份各自求好、依序接起來（好幾份求不出值時，算哪一個和好幾筆求不出值時相同），再檢查放不放得進宣告的型別。 */
@@ -638,26 +665,30 @@ function listed(name: string, { type, parts }: ListFormula, state: Evaluator): r
 		if (value.kind === 'absent' && !declared.optional)
 			throw absent(path, value, neededText(`${name}.${field}`))
 		if (value.kind !== 'absent' && !withinType(value, declared, path, state))
-			throw new Failure(diagnostic('RESULT_OUT_OF_RANGE', path, outsideText(`${name}.${field}`, value, declared)))
+			throw new Failure(diagnostic('RESULT_OUT_OF_RANGE', path, outsideText(`${name}.${field}`, value.value, declared)))
 		if (value.kind !== 'absent' && !allowed(declared, other => row[other]!))
 			throw new Failure(diagnostic('RESULT_OUT_OF_RANGE', path, misplacedText(`${name}.${field}`, declared)))
 		return [field, value.kind === 'absent' && !value.from ? { kind: 'absent', from: { formula: `${name}.${field}` } } : value] as const
 	})) }))
 	if (type.maxItems !== undefined && items.length > type.maxItems)
-		throw new Failure(diagnostic('RESULT_OUT_OF_RANGE', path, `${name} has ${items.length} items; its type allows at most ${type.maxItems}`))
+		throw new Failure(diagnostic('RESULT_OUT_OF_RANGE', path, tooManyText(name, items.length, type.maxItems)))
 	const { identity } = type
 	if (identity !== undefined) {
 		const keys = items.map(({ values }) => valueKey(values[identity] as Given))
 			.sort()
 		const twice = keys.find((key, index) => key === keys[index - 1])
 		if (twice !== undefined)
-			throw new Failure(diagnostic('RESULT_OUT_OF_RANGE', path, `The identity ${identity} ${twice} is in ${name} more than once; identities are unique in a list`))
+			throw new Failure(diagnostic('RESULT_OUT_OF_RANGE', path, repeatedText(name, identity, twice)))
 	}
 	return items
 }
 
 /** 好幾筆求不出值而且原因不同時，整個算哪一個：排在前面的先。 */
 const FAILURE_ORDER: readonly string[] = ['VALUE_ABSENT', 'DIVISION_BY_ZERO', 'RESULT_OUT_OF_RANGE', 'ORDER_TIED']
+/** 照 {@link FAILURE_ORDER} 和位置排的 key：小的先。 */
+export function failureKey({ code, path, absent }: ExpressionDiagnostic): string {
+	return `${FAILURE_ORDER.indexOf(code)} ${JSON.stringify([path, absent ?? null])}`
+}
 
 /**
  * 對 list 的每一筆求值（全部都求，不提早停：任何一筆求不出值時整個求不出值）。結果和原因都不隨清單的順序改變：好幾筆求不出值時照 {@link FAILURE_ORDER}，同一種原因取
@@ -673,7 +704,7 @@ function eachItem<T, V = Item>(items: readonly V[], each: (item: V) => T): reado
 		catch (error) {
 			if (!(error instanceof Failure) || error.diagnostic.code === 'EVALUATION_LIMIT')
 				throw error
-			const key = `${FAILURE_ORDER.indexOf(error.diagnostic.code)} ${JSON.stringify([error.diagnostic.path, error.diagnostic.absent ?? null])}`
+			const key = failureKey(error.diagnostic)
 			if (!failed || key < failed.key)
 				failed = { failure: error, key }
 		}
@@ -833,7 +864,7 @@ function formulaValue(name: string, state: Evaluator): Value {
 		if (value.kind === 'absent' && !type.optional)
 			throw absent(['formulas', name], value, neededText(name))
 		if (value.kind !== 'absent' && !withinType(value, type, ['formulas', name], state))
-			throw new Failure(diagnostic('RESULT_OUT_OF_RANGE', ['formulas', name], outsideText(name, value, type)))
+			throw new Failure(diagnostic('RESULT_OUT_OF_RANGE', ['formulas', name], outsideText(name, value.value, type)))
 		if (value.kind !== 'absent' && !allowed(type, other => formulaValue(other, state)))
 			throw new Failure(diagnostic('RESULT_OUT_OF_RANGE', ['formulas', name], misplacedText(name, type)))
 		// 沒有值的公式：來源是沒有給的名詞或欄位；自己寫了 `{ absent: true }` 的是這個公式。
@@ -1007,7 +1038,7 @@ function allowed(type: ExpressionOptional, read: (name: string) => Value): boole
 }
 
 /** 有值，但是 `onlyIf` 說這時不能有。 */
-function misplacedText(name: string, type: ExpressionOptional): string {
+export function misplacedText(name: string, type: ExpressionOptional): string {
 	const { key, values } = onlyIfOf(type)!
 	return `${name} has a value, but it is given only when ${key} is ${values.join(' or ')}`
 }
@@ -1017,10 +1048,10 @@ function fitsLength(text: string, maxLength: number | undefined): boolean {
 }
 
 /** 公式的值超出宣告的型別時的訊息。 */
-function outsideText(name: string, value: Given, type: ExpressionScalarType): string {
+export function outsideText(name: string, value: unknown, type: ExpressionScalarType): string {
 	if (type.type !== 'text')
 		return `${name} is outside ${rangeText(type as NumericExpressionType)}`
-	return fitsLength(value.value as string, type.maxLength) ? `${name} does not match ${type.pattern}` : `${name} is longer than ${type.maxLength} characters`
+	return fitsLength(value as string, type.maxLength) ? `${name} does not match ${type.pattern}` : `${name} is longer than ${type.maxLength} characters`
 }
 
 /** 一個值寫成輸入的寫法：時間寫 ISO 8601，集合照型別的 `values` 的順序。 */
@@ -1100,10 +1131,13 @@ export function evaluatePropertyDefined(handle: ValidatedExpressionDefinition, p
 	return evaluatedProperty(handle, property, inputs, { kind: 'defined' })
 }
 
-function evaluatedProperty(handle: ValidatedExpressionDefinition, property: string, inputs: unknown, asked?: { readonly kind: 'fits' | 'linked' | 'defined', readonly noun?: string }, record: Pick<Evaluator, 'comparisons' | 'reads'> = {}): ExpressionPropertyEvaluation {
+function evaluatedProperty(handle: ValidatedExpressionDefinition, property: string, inputs: unknown, asked?: { readonly kind: 'fits' | 'linked' | 'defined', readonly noun?: string }, record?: Pick<Evaluator, 'comparisons' | 'reads'>): ExpressionPropertyEvaluation {
 	const compiled = getCompiled(handle)
-	if (!compiled)
-		return { success: false, diagnostics: [diagnostic('DEFINITION_NOT_VALIDATED', [], 'Evaluation requires a validated definition')] }
+	return compiled ? evaluateCompiledProperty(compiled, property, inputs, asked, record) : { success: false, diagnostics: [diagnostic('DEFINITION_NOT_VALIDATED', [], 'Evaluation requires a validated definition')] }
+}
+
+/** 內部用：{@link evaluateExpressionProperty}，直接給編譯結果。 */
+export function evaluateCompiledProperty(compiled: CompiledExpression, property: string, inputs: unknown, asked?: { readonly kind: 'fits' | 'linked' | 'defined', readonly noun?: string }, record: Pick<Evaluator, 'comparisons' | 'reads'> = {}): ExpressionPropertyEvaluation {
 	const needed = typeof property === 'string' ? compiled.properties.get(property) : undefined
 	if (!needed)
 		return { success: false, diagnostics: [diagnostic('QUERY_INVALID', ['properties', String(property)], `Unknown property ${JSON.stringify(property)}`)] }
@@ -1134,7 +1168,7 @@ function evaluatedProperty(handle: ValidatedExpressionDefinition, property: stri
 				throw absent(at, value)
 			return true
 		}
-		const outside = (at: SourcePath, message = 'The follow-up value is outside the range of its type'): ExpressionPropertyEvaluation => ({ success: true, outcome: 'discarded', diagnostic: diagnostic('INPUT_OUT_OF_RANGE', at, message) })
+		const outside = (at: SourcePath, message = FOLLOW_UP_OUTSIDE): ExpressionPropertyEvaluation => ({ success: true, outcome: 'discarded', diagnostic: diagnostic('INPUT_OUT_OF_RANGE', at, message) })
 		/** 第一個放不進去的值；只問合不合法時，其他的運算式照樣算完。 */
 		let misfit: ExpressionPropertyEvaluation | undefined
 		for (const [noun, entry] of Object.entries(followUp)) {
@@ -1206,9 +1240,8 @@ function evaluatedProperty(handle: ValidatedExpressionDefinition, property: stri
 		}
 		second = next
 		// 第二組輸入也要符合參照完整性（D467 (2)）：改了識別欄位或 ref 欄位而不符合時，和超出範圍一樣是 `discarded`。只屬於來源輸入的名詞不看。
-		const removed = removedFrom(compiled.definition, next)
-		const broken = (kind?: IntegrityIssue['kind'], noun?: string): ExpressionDiagnostic | undefined => integrityProblems(compiled, next, [...path, 'followUp'], sourceOnly, issue =>
-			removed(issue.list, issue.index) || (kind !== undefined && issue.kind !== kind) || (noun !== undefined && headOf(issue.list) !== noun))[0]
+		const broken = (kind?: IntegrityIssue['kind'], noun?: string): ExpressionDiagnostic | undefined => followUpProblem(compiled, next, [...path, 'followUp'], sourceOnly, issue =>
+			(kind !== undefined && issue.kind !== kind) || (noun !== undefined && headOf(issue.list) !== noun))
 		if (asked && asked.kind !== 'defined') {
 			const repeated = broken('duplicate')
 			if (repeated)

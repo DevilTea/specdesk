@@ -16,7 +16,8 @@ export type { ExpressionPatternDescription } from './pattern'
 export { describeExpressionPattern } from './pattern'
 export type { ExpressionClaim, ExpressionProofIncompleteReason, ExpressionProofLimits, ExpressionProofMethod, ExpressionProofResult, ExpressionRangesResult, ExpressionValueRange } from './proof'
 export { DEFAULT_EXPRESSION_PROOF_LIMITS } from './proof'
-export { analyzeExpressionMonotonicity, analyzeExpressionRanges, checkExpression, evaluateExpression, evaluateExpressionFollowUp, evaluateExpressionProperty, proveExpression, sampleExpression } from './recorded'
+export type { ExpressionCompiledRequest } from './recorded'
+export { analyzeExpressionMonotonicity, analyzeExpressionRanges, checkExpression, compileExpressionEvaluation, compileExpressionProperty, compileUncertainExpressionEvaluation, compileUncertainExpressionProperty, evaluateExpression, evaluateExpressionFollowUp, evaluateExpressionProperty, proveExpression, sampleExpression } from './recorded'
 export type { ExpressionCheckResult, ExpressionSampleCounts, ExpressionSampleResult, ExpressionSamplingOptions } from './sampling'
 export { DEFAULT_EXPRESSION_SAMPLING, MIN_CHECKED_SAMPLES } from './sampling'
 export type { ExpressionJsonSchema, ExpressionValueSchemaResult } from './schema'
@@ -32,3 +33,5 @@ export type { DeepReadonly, ExpressionAbsentSource, ExpressionBranchRecord, Expr
  * 物件本身不帶版本。
  */
 export const EXPRESSION_FORMAT_VERSION = 18
+export type { ExpressionUncertainEvaluation, ExpressionUncertainInputs, ExpressionUncertainItem, ExpressionUncertainPropertyEvaluation, ExpressionUncertainRecord, ExpressionUnknown } from './unknown'
+export { UNKNOWN_VALUE } from './unknown'

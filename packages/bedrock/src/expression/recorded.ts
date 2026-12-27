@@ -2,13 +2,16 @@
 // `record` 的定義直接交給原本的模組，結果完全相同。
 import type { DeepReadonly } from '../core/types'
 import type { ExpressionBounded } from './bounded-proof'
+import type { OnFallback } from './compiled'
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
 import type { ExpressionMonotonicityResult } from './monotonicity'
 import type { ExpressionClaim, ExpressionProofLimits, ExpressionProofResult, ExpressionRangesResult, ExpressionValueRange } from './proof'
 import type { Lowered } from './record-map'
 import type { RecordType } from './records'
 import type { ExpressionCheckResult, ExpressionSampleCounts, ExpressionSampleResult, ExpressionSamplingOptions } from './sampling'
-import type { ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionFollowUpClaim, ExpressionFollowUpEvaluation, ExpressionInputs, ExpressionOptional, ExpressionPropertyEvaluation, ExpressionPropertyEvaluationRequest, ExpressionReadTarget } from './types'
+import type { ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionFollowUpClaim, ExpressionFollowUpEvaluation, ExpressionInputs, ExpressionOptional, ExpressionOutputValue, ExpressionPropertyEvaluation, ExpressionPropertyEvaluationRequest, ExpressionReadTarget } from './types'
+import type { ExpressionUncertainEvaluation, ExpressionUncertainItem, ExpressionUncertainPropertyEvaluation } from './unknown'
+import { compileEvaluation, compileProperty, compileUncertainEvaluation, compileUncertainProperty } from './compiled'
 import { diagnostic, getCompiled } from './definition'
 import * as evaluation from './evaluation'
 import { LIST, MARK, nameOf } from './lowering'
@@ -18,6 +21,7 @@ import * as proof from './proof'
 import { followUpIssue, inputIssues, liftDiagnostic, liftFormula, liftInputs, listOutputs, loweredHandle, lowerInputs, originOf, partsOf, splitName, wholeOf } from './record-map'
 import { isListType, isOpenSet, isRecordType, mayLack } from './records'
 import * as sampling from './sampling'
+import { UNKNOWN_VALUE } from './unknown'
 
 /** 照 key 去掉重複的，留第一個。 */
 function distinct<T>(items: readonly T[], key: (item: T) => string): T[] {
@@ -48,15 +52,29 @@ export function evaluateExpression(handle: ValidatedExpressionDefinition, inputs
 	if (formulas.some(name => typeof name !== 'string' || !Object.hasOwn(definition.formulas ?? {}, name)) || predicates.some(name => typeof name !== 'string' || !Object.hasOwn(definition.predicates ?? {}, name)))
 		return evaluation.evaluateExpression(handle, {}, request)
 	const needed = [...formulas.flatMap(name => compiled.dependencies.formulas[name]!.transitiveNouns), ...predicates.flatMap(name => compiled.dependencies.predicates[name]!.transitiveNouns)]
+	const asked = { ...request, formulas: formulas.flatMap(name => partsOf(lowered, name)), predicates }
+	return liftEvaluation(compiled, lowered, { formulas, predicates, needed }, inputs, given => evaluation.evaluateExpression(loweredHandle(lowered), given, asked))
+}
+
+/** 作者寫的輸入展開之後交給 `evaluate`，結果換回作者寫的。 */
+function liftEvaluation(compiled: CompiledExpression, lowered: Lowered, { formulas, predicates, needed }: { readonly formulas: readonly string[], readonly predicates: readonly string[], readonly needed: readonly string[] }, inputs: unknown, evaluate: (inputs: unknown) => ExpressionEvaluationResult, lift = (name: string, formula: (name: string) => ReturnType<typeof liftFormula>) => formula(name)): ExpressionEvaluationResult {
 	const given = lowerInputs(compiled, inputs, needed)
-	const result = evaluation.evaluateExpression(loweredHandle(lowered), given.inputs, { ...request, formulas: formulas.flatMap(name => partsOf(lowered, name)), predicates })
+	const result = evaluate(given.inputs)
 	if (!result.success || given.issues.length > 0)
 		return { success: false, diagnostics: inputIssues(lowered, given, result.success ? [] : result.diagnostics) }
 	const lists = listOutputs(compiled, inputs)
+	/** 三值的求值：有一個不知道，整個公式就不知道（{@link liftUncertain} 接住）。 */
+	const known = (target: string): ReturnType<typeof liftFormula> => {
+		const item = result.formulas[target] as ExpressionUncertainItem<ExpressionOutputValue>
+		if (item.status === 'unknown')
+			throw UNKNOWN_VALUE
+		return item
+	}
+	const formula = (name: string): ReturnType<typeof liftFormula> => liftFormula(compiled, lowered, name, known, lists)
 	const owner = <T extends ExpressionReadTarget>({ kind, name }: T) => ({ kind, name: writtenName({ kind, name }) }) as T
 	return {
 		success: true,
-		formulas: Object.assign(Object.create(null), Object.fromEntries(formulas.map(name => [name, liftFormula(compiled, lowered, name, target => result.formulas[target]!, lists)]))),
+		formulas: Object.assign(Object.create(null), Object.fromEntries(formulas.map(name => [name, lift(name, formula)]))),
 		predicates: Object.assign(Object.create(null), Object.fromEntries(predicates.map((name) => {
 			const item = result.predicates[name]!
 			return [name, item.status === 'failed' ? { status: 'failed', diagnostic: liftDiagnostic(lowered, item.diagnostic) } : item]
@@ -88,8 +106,13 @@ export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition
 	const needed = compiled && typeof property === 'string' ? compiled.properties.get(property) : undefined
 	if (!compiled || !lowered || !needed)
 		return evaluation.evaluateExpressionProperty(handle, property, inputs, request)
+	return liftProperty(compiled, lowered, needed, inputs, given => evaluation.evaluateExpressionProperty(loweredHandle(lowered), property, given, request))
+}
+
+/** 和 {@link liftEvaluation} 相同，給性質用。 */
+function liftProperty(compiled: CompiledExpression, lowered: Lowered, needed: readonly string[], inputs: unknown, evaluate: (inputs: unknown) => ExpressionPropertyEvaluation): ExpressionPropertyEvaluation {
 	const given = lowerInputs(compiled, inputs, needed)
-	const result = evaluation.evaluateExpressionProperty(loweredHandle(lowered), property, given.inputs, request)
+	const result = evaluate(given.inputs)
 	if (!result.success || given.issues.length > 0)
 		return { success: false, diagnostics: inputIssues(lowered, given, result.success ? [] : result.diagnostics) }
 	return {
@@ -100,6 +123,85 @@ export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition
 		...(result.reads ? { reads: liftedReads(compiled, result.reads) } : {}),
 		...(result.holdsReads ? { holdsReads: distinct(liftedRefs(compiled, result.holdsReads), ({ kind, name }) => JSON.stringify([kind, name])) } : {}),
 	} as ExpressionPropertyEvaluation
+}
+
+/** {@link compileExpressionEvaluation} 收的要求：不記錄求值的過程。 */
+export type ExpressionCompiledRequest = Omit<ExpressionEvaluationRequest, 'comparisons' | 'branches' | 'reads'>
+
+/**
+ * 編譯一次、對很多組輸入重複求值：回傳的函式和 `evaluateExpression(handle, inputs, request)` 的結果完全相同（包括求不出值的原因），快很多。要記錄過程（`comparisons`、`branches`、`reads`）
+ * 時用 {@link evaluateExpression}，這裡會丟 TypeError。求不出值的診斷是凍結的，好幾次的結果可能共用同一份。
+ */
+export function compileExpressionEvaluation(handle: ValidatedExpressionDefinition, request: ExpressionCompiledRequest = {}): (inputs: unknown) => ExpressionEvaluationResult {
+	return compileEvaluationWith(handle, request)
+}
+
+/** 內部用：{@link compileExpressionEvaluation}；`onFallback` 在改用原本的求值器時呼叫。 */
+export function compileEvaluationWith(handle: ValidatedExpressionDefinition, request: ExpressionCompiledRequest, onFallback?: OnFallback, unknowns = false): (inputs: unknown) => ExpressionEvaluationResult {
+	const recording = (['comparisons', 'branches', 'reads'] as const).filter(key => (request as ExpressionEvaluationRequest)[key])
+	if (recording.length > 0)
+		throw new TypeError(`A compiled evaluation does not record ${recording.join(', ')}; use evaluateExpression`)
+	const compiled = getCompiled(handle)
+	const has = (names: Readonly<Record<string, unknown>> | undefined) => (name: unknown) => typeof name === 'string' && Object.hasOwn(names ?? {}, name)
+	const definition = compiled?.definition
+	const formulas = [...request.formulas ?? Object.keys(definition?.formulas ?? {})]
+	const predicates = [...request.predicates ?? Object.keys(definition?.predicates ?? {})]
+	const own: ExpressionCompiledRequest = { formulas, predicates, ...(request.sourceOnly ? { sourceOnly: [...request.sourceOnly] } : {}) }
+	// 名稱不對時每一次都是同樣的診斷。
+	if (!compiled || !definition || !formulas.every(has(definition.formulas)) || !predicates.every(has(definition.predicates)) || !(own.sourceOnly ?? []).every(has(definition.nouns)))
+		return inputs => evaluateExpression(handle, inputs, own)
+	// 三值的結果多一種 `unknown`，換回作者寫的方法相同。
+	const compile = unknowns ? compileUncertainEvaluation as typeof compileEvaluation : compileEvaluation
+	const { lowered } = compiled
+	if (!lowered)
+		return compile(compiled, own, onFallback)
+	const needed = [...formulas.flatMap(name => compiled.dependencies.formulas[name]!.transitiveNouns), ...predicates.flatMap(name => compiled.dependencies.predicates[name]!.transitiveNouns)]
+	const evaluate = compile(lowered.compiled, { ...own, formulas: formulas.flatMap(name => partsOf(lowered, name)) }, onFallback)
+	return inputs => liftEvaluation(compiled, lowered, { formulas, predicates, needed }, inputs, evaluate, unknowns ? liftUncertain : undefined)
+}
+
+/** 結果裡的清單有不知道的值時，整個公式不知道。 */
+function liftUncertain<T>(name: string, formula: (name: string) => T): T {
+	try {
+		return formula(name)
+	}
+	catch (error) {
+		if (error !== UNKNOWN_VALUE)
+			throw error
+		return { status: 'unknown' } as T
+	}
+}
+
+/** 編譯一次、對很多組來源輸入重複求一個性質：回傳的函式和 `evaluateExpressionProperty(handle, property, inputs)` 的結果完全相同。診斷和 {@link compileExpressionEvaluation} 一樣是凍結的。 */
+export function compileExpressionProperty(handle: ValidatedExpressionDefinition, property: string): (inputs: unknown) => ExpressionPropertyEvaluation {
+	return compilePropertyWith(handle, property)
+}
+
+/** 內部用：{@link compileExpressionProperty}；`onFallback` 在改用原本的求值器時呼叫。 */
+export function compilePropertyWith(handle: ValidatedExpressionDefinition, property: string, onFallback?: OnFallback, unknowns = false): (inputs: unknown) => ExpressionPropertyEvaluation {
+	const compiled = getCompiled(handle)
+	const needed = compiled && typeof property === 'string' ? compiled.properties.get(property) : undefined
+	if (!compiled || !needed)
+		return inputs => evaluateExpressionProperty(handle, property, inputs)
+	const compile = unknowns ? compileUncertainProperty as typeof compileProperty : compileProperty
+	const { lowered } = compiled
+	if (!lowered)
+		return compile(compiled, property, onFallback)
+	const evaluate = compile(lowered.compiled, property, onFallback)
+	return inputs => liftProperty(compiled, lowered, needed, inputs, evaluate)
+}
+
+/**
+ * 三值的求值：輸入裡不知道的值寫 {@link UNKNOWN_VALUE}，結果多一種 `unknown`。由左往右求，已經決定的不看後面（`all`、`any`、`if`、`in`、`coalesce`）；先遇到不知道的值就是不知道，就算代哪一個值進去結果都相同；
+ * 逐筆的運算任何一筆不知道，整個就不知道。沒有不知道的輸入時，結果和 {@link compileExpressionEvaluation} 相同。
+ */
+export function compileUncertainExpressionEvaluation(handle: ValidatedExpressionDefinition, request: ExpressionCompiledRequest = {}): (inputs: unknown) => ExpressionUncertainEvaluation {
+	return compileEvaluationWith(handle, request, undefined, true)
+}
+
+/** {@link compileExpressionProperty} 的三值版本（{@link compileUncertainExpressionEvaluation}）；第二組輸入裡不知道的值是 {@link UNKNOWN_VALUE}。 */
+export function compileUncertainExpressionProperty(handle: ValidatedExpressionDefinition, property: string): (inputs: unknown) => ExpressionUncertainPropertyEvaluation {
+	return compilePropertyWith(handle, property, undefined, true)
 }
 
 /** 展開之後的名稱換回作者寫的：`record` 的公式和名詞拆成一格一個，Predicate 不拆。 */
