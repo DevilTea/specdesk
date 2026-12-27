@@ -198,6 +198,9 @@ describe('Workbench i18n guard', () => {
 	})
 })
 
+/** 這個檔案的 `<ns>.<name>` 是狀態模型替寫法取的名稱（17 章 §7），不是診斷代碼，裡面也不送診斷。 */
+const CONSTRUCT_NAMES = join(ROOT, 'src/platform/semantic/state-model/constructs.ts')
+
 /**
  * Diagnostic codes the server and domain emit: `code: '<ns>.<name>'`, `fn('<ns>.<name>', …)`, and a code passed
  * on before its JSON Pointer path, such as `reject(status, text, '<ns>.<name>', '/headers/host', …)`.
@@ -205,7 +208,7 @@ describe('Workbench i18n guard', () => {
 function emittedCodes(): Map<string, string> {
 	const codes = new Map<string, string>()
 	const patterns = [/code:\s*'([a-z_]+\.[a-z0-9_.]+)'/g, /\(\s*'([a-z_]+\.[a-z0-9_]+)'\s*,\s*[`'"a-zA-Z$]/g, /'([a-z_]+\.[a-z0-9_]+)'\s*,\s*['`]\//g]
-	for (const path of [...walk(join(ROOT, 'src')), ...walk(join(ROOT, 'server'))].filter(file => file.endsWith('.ts'))) {
+	for (const path of [...walk(join(ROOT, 'src')), ...walk(join(ROOT, 'server'))].filter(file => file.endsWith('.ts') && file !== CONSTRUCT_NAMES)) {
 		const source = readFileSync(path, 'utf8')
 		for (const pattern of patterns) for (const match of source.matchAll(pattern)) if (!codes.has(match[1]!)) codes.set(match[1]!, relative(ROOT, path))
 	}
