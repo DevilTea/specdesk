@@ -123,7 +123,7 @@ export const M=[
  ["§1.1","一開始的資料裡的識別值，刪掉之後可以再挑到","",[["...o.v,...issued(),","...o.v,"]],[[397001,1000]]],
  ["§1.1","一開始的識別值只看數字的，照名字處理的整數不算","",[["wasId=k=>isId(k)||!!D.named?.has(k)","wasId=k=>isId(k)"]],[[397001,1000]]],
  ["§1.1","所有的起始值都算以前挑過的，不只識別值","",[[":wasId('n:'+n)?[d.initial]:[])",":[d.initial])"]],[[397001,1000]]],
- ["§3.3","主張和時間無關時，「期限內要成功」當成沒有期限","",[["byDue=d=>!clock&&!!d.within&&d.outcome!==undefined","byDue=d=>false"]],[[1,1500],[5001,1000],[98001,1000]]],
+ ["§3.3","主張和時間無關時，「期限內要成功」當成沒有期限","",[["byDue=d=>!clock&&!!d.within&&d.outcome!==undefined","byDue=d=>false"]],[[396001,1000]]],
  ["§5.3","帳號一個一個輪流做，不看沒動過的做不做得下去","",[[".every(S=>restful(S,",".every(S=>true||restful(S,"]],[[399001,1000]]],
  ["§5.3","有期限的保證也當成輪流做得到","",[["d.outcome===undefined&&!d.within&&!w.dueOnly&&d.each.length===1","d.outcome===undefined&&d.each.length===1"],["c.duties.some(d=>d.outcome!==undefined||d.within)","c.duties.some(d=>d.outcome!==undefined)"]],[[399001,1000]]],
  ["§5.3","輪流做時，改到共用的資料也當成沒有關係","",[["else if(JSON.stringify(x)!==JSON.stringify(s0[n]))return false}for(const e of","}for(const e of"]],[[399001,1000]]],
