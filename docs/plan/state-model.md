@@ -11,20 +11,20 @@
 
 | 項目 | 內容 | 要先有 |
 | --- | --- | --- |
-| 4a (1) 格式和寫法檢查 | 名詞的 `initial`、`per`、`outside: fixed`／`free`；Lifecycle 的 `per`；結果的 `whenExists`；`fresh` 照 D556。只有格式、寫法檢查、儲存、MCP、顯示，不走狀態。Rule 的 `claims` 也在這裡做好格式檢查和顯示，但是只有測試的開關打得開，平常寫了就拒絕 | — |
+| 4a (1) 格式和寫法檢查 | 名詞的 `initial`、`per`、`outside: fixed`／`free`；Lifecycle 的 `per`；結果的 `whenExists`；`fresh` 只放寬型別（D556 (7)）。只有格式、寫法檢查、儲存、MCP、顯示，不走狀態。Rule 的 `claims` 也在這裡做好格式檢查和顯示，但是只有測試的開關打得開，平常寫了就拒絕。診斷只做 17 章 §9.2 標 4a (1) 的 | — |
 | 4a (2) 編譯過的求值器 | `bedrock/expression` 多一種編譯過、三值（是、否、不知道）的求值 | — |
-| 4a (3) 走狀態 | `bedrock/transitions`、從規格推出「下一步」、四種主張（`invariant`、`reachability`、`recoverability`、`absence`）、反例重放、證據、和驗算；開放寫 `claims` | (1)、(2) |
+| 4a (3) 走狀態 | `bedrock/transitions`、從規格推出「下一步」、四種主張（`invariant`、`reachability`、`recoverability`、`absence`）、反例重放、證據、和驗算；`fresh` 走狀態時照 D556 完整的規則；17 章 §9.2 標 4a (3) 的診斷；開放寫 `claims` | (1)、(2) |
 | 4b 最後一定會和時間 | `eventually`、`mustRun`、`outside: increasing`、`within` | 4a |
-| 4c 接手一部分的 guard 抽象 | 17 章 §8.2 | 4a |
+| 4c 接手一部分的 guard 抽象 | 17 章 §8.2，和 §8.3 錨在 Lifecycle 狀態上的 invariant | 4a |
 
 - (1) 和 (2) 可以同時做，互不相依。
 - (1) merge 之後、(3) merge 之前，寫 `claims` 一律拒絕（A 級，訊息說還沒做），其他欄位照收。所以不會有寫得進去、卻沒有人檢查的主張，(1) 可以單獨出版（§4 第 14 列）。這段時間 `initial`、`per`、`outside` 只檢查寫法，還不影響任何結論，出版說明要寫。
-- D503 (3)（操作的條件可以讀不會被它改到的 member）不在這裡，由 #369 做；引用它的規則，不另外寫一份。
+- D503 (3)（操作的條件可以讀不會被它改到的 member）不在這裡，由 #369 做好了；引用它的規則（11 §7.3），不另外寫一份。
 - 4b 只加新東西，不改 4a 的結論。4c 是唯一會改變既有結論的一步，所以自己一個 PR。
 
 ## 2. 每一項都要符合的
 
-1. 新欄位都是選填。拿 `specdesk-spec` 的唯讀複本跑，**新增 0 個錯誤**，既有的結論不變（4c 除外，見 §3.5）。
+1. 新欄位都是選填。拿 `specdesk-spec` 的唯讀複本跑，**新增 0 個錯誤**，既有的結論不變（4c 除外，見 §3.5）；唯一的例外是值用得完的 `fresh`，證據的假設多一句「沒有看以前挑過的值」，層級和結論照舊（D556 (7)）。它沒有 `fresh`、`choices`，也不一定有 §3.1「既有的規格」列的寫法，所以那幾份另外當回歸。
 2. 驗收的答案來自 17 章和手推的題目，不從實作反推。
 3. 改到行為的都有回歸測試；關鍵的規則改壞一處，測試要會紅。
 4. `pnpm check` 通過；改到 `packages/` 時加跑 `pnpm packages:check`。
@@ -37,15 +37,24 @@
 
 ### 3.1 4a (1) 格式和寫法檢查
 
-- 17 章 §5.4 列的 A 級、B 級、D 級，每一種至少一個會報、一個不會報的測試；訊息寫出在哪裡補什麼。和 `claims` 有關的用測試的開關測；`mustRun` 的在 4b。
-- 開關關著時：MCP 寫入 `claims`、`outside: increasing` 是 `semantic.not_supported_yet`；Git 裡已經有 `claims` 的檔案，validate 也報同一個錯，不會默默略過。開關是程式裡傳進去的參數，不是環境變數或設定，使用者打不開。
+- 17 章 §9.2 標 **4a (1)** 的診斷，每一種至少一個會報、一個不會報的測試；訊息寫出在哪裡補什麼。和 `claims` 有關的用測試的開關測。標 4a (3) 的（要先算哪些相關、碰到哪個主體，或要走狀態）這裡不做，也不能先報一個比較粗的版本；`mustRun` 的在 4b。
+- **既有的規格**（17 章 §5.4）：沒有用任何新欄位的規格，診斷和 merge 之前完全相同。至少有這幾份回歸：
+  - 一個操作的結果 `made` 建立 `lamp`，另一個結果 `relit` 觸發 `lamp` 的事件：沒有 B 級，也沒有新的提醒（`operation.creates_and_changes` 是 4a (3) 的 D 級，有 `claims` 牽連到才報）；
+  - 有 `fresh`、`choices` 的幾份，見下面「`fresh`」；
+  - 條件、`choice`、`effect` 讀 `{ state }` 的：照產品現在的規則，不會變成 A 級。
+- 開關關著時：MCP 寫入 `claims`、`outside: increasing`、錨點 `mustRun` 是 `semantic.not_supported_yet`；開關打開時，`kind: "eventually"` 也是這一個，不是 `semantic.claim_invalid`。Git 裡已經有這些的檔案，validate 也報同一個錯，不會默默略過。開關是程式裡傳進去的參數，不是環境變數或設定，使用者打不開。
 - `initial` 是 `null` 和沒有寫，在 MCP、Workbench 和交接看得出不同，各有測試（17 章 §9.4）。
-- `per` 該寫沒寫時的訊息，照 17 章 §1.1 給出兩種寫法。只看主張牽連到的；沒有主張的規格不提醒。
-- `whenExists`：合成的檢查把它引用的失敗結果當成有人給（D557 (4)）；例子列照 17 章 §8.5。
-- `fresh`（D556）：
+- 寫了 `outside` 的名詞不帶 `initialUnknown`：`fixed` 不能寫 `initial`，不能提醒作者補一個不准寫的欄位。
+- `claims` 的存檔形狀照 17 章 §9.1：和 `properties` 相同的 map。寫入、讀回、改名、digest、合併各有測試；`title` 沒寫也收。
+- `whenExists`：
+  - 合成的檢查把它引用的失敗結果當成有人給（D557 (4)）；例子列照 17 章 §8.5。
+  - **「沒有輸入選得到的結果」（D531）也要認得它**：`src/platform/semantic/outcome-selection.ts` 判斷一個結果會不會由別的結果換過來時，只看 `whenUnavailable`。不一起改，17 章 §1.4 的 `register` 會對 `taken` 誤報 `operation.outcome_never_selected`。驗收：那份規格不報；拿掉 `whenExists` 就要報；`whenExists` 寫在一個自己也選不到的結果上時，兩個結果都要報。
+  - 其他讀 `whenUnavailable` 來判斷「換成哪個結果」的地方逐一看過，每一處寫明要不要一起改（`operation-composition.ts`、`operation-lifecycle.ts`、`operation-conclusions.ts`、`examples-check.ts`、`guard-abstraction.ts`，和 Workbench 的操作頁）。
+- `fresh`（D556 (7)），這裡**只放寬型別**：
   - `operation.fresh_type` 收 enum、`boolean`、上下限都有寫的整數和 `ref`，選填的照舊是 B 級；
-  - 原本會通過或擋下的 `choices` 規格重跑一次，列出每一個改變的結論和原因；既有規格的 `fresh` 不能多出錯誤；
-  - 「以前挑過的」要走好幾步才看得到，這一項只管一次呼叫，照實寫在證據裡。
+  - 要避開哪些值照 D524 (2)：一次呼叫的檢查、例子列、主張的切片和快取都只看這個結果新增進去的那幾份清單，不加別的；`operation.fresh_not_compared` 也照舊；
+  - 值用得完的 `fresh`，一次呼叫說「挑得到」時，證據的層級不變，假設多一句「沒有看以前挑過的值」；靠「挑得到」的 invariant 帶同一句，也不降級，不會變成檢查沒有完成；不產生新的診斷；
+  - `specdesk-spec` 沒有 `fresh`、`choices`，所以另外準備幾份規格當回歸，**merge 前後的診斷完全相同**。至少有：編號是 1 到 3 的 `rows` 有 {1, 2}、`lastSeat` 存著 3，不能說挑不到；例子列沒有把無關的清單列成欄，照樣算得出來；文字和沒有上限的整數各一份；同一個結果挑兩個 `fresh`。
 - 改名、搬移、移除、軟刪除、複製、衝突合併：引用的 ID 都跟著走（§4 第 9、10 列）。
 - 舊版寫的檔案讀得進來，內容不變；新欄位沒寫時，digest 和以前相同。
 
@@ -62,7 +71,10 @@
 
 - 窮舉的驗算放進產品的測試，**不和產品共用**求值、公平性、化簡和「哪些算相關」的程式。改它的人不看產品的引擎，只看 17 章。可以從 [oracle](../research/2026-12-23-state-model-spike/README.md) 改，照它重寫也可以。
 - **114 種放回的錯**逐一放回產品的引擎，每一種都要有測試會紅。單獨放回抓不到的 82，和 103 一起放回要抓得到。產品裡沒有對應寫法的，逐一寫明為什麼不適用。
-- 隨機對照：沒有用過的種子，**結論相反 0 份**，其他不同的逐份找到原因。種子和兩邊的 commit 在跑之前先寫下來並 commit；有一份相反，修好之後換一批。看過的編號列在 prototype 的 README。
+- 隨機對照：沒有用過的種子，**結論相反 0 份**，其他不同的逐份找到原因。**份數不少於 6,145**（第四批的份數）。種子和兩邊的 commit 在跑之前先寫下來並 commit；有一份相反，修好之後換一批。看過的編號列在 prototype 的 README。
+- **限定也要比，不只比結論**：引擎標「證明」，驗算卻列出主體個數以外的限定時，算不同，逐份找原因。原因是引擎漏列限定的，和結論相反一樣嚴重：修好之後換一批沒有用過的種子重跑。
+- **漏報**（引擎沒有查完、驗算有結論）要報告份數，和占引擎沒有查完的比例，上限 **5%**；超過時先說明原因，由 owner 或主導的人決定，不能自己放寬。第四批是 1,519 份裡的 45 份，3.0%。
+- **有結論的份數**也要報告，和第四批比：第四批引擎有結論的是 6,145 份裡的 4,576 份，74.5%（驗算確認過的 4,484 份，73.0%）。少很多時說明原因，不然把大部分都說成沒有查完也會通過。
 - 對照的工具每一種「沒有問」「沒有印」都印出份數。先前寫的「第三批通過」不成立，就是因為工具默默略過一種。
 - CI 跑固定的題目和一小段隨機的；大批的手動跑，結果檔進版控。
 
@@ -71,6 +83,11 @@
 - 第三次複查的八份小規格（prototype 的 `checks/rd/`），和 `checks/` 的其他題目。規則換過、檔案裡答案還是舊的那幾題，先改成照 17 章的答案。
 - **38 條真實的主張結論不變**：全部寫明時，五章的 31 條是成立 28、不成立 3，另外 7 條成立。D558 還沒放開的寫法，另外用測試的開關照引擎的結論比；放開之前，產品要說沒有查完。
 - **都沒寫 `per` 時，38 條全部是沒有查完**。prototype 有 6 條「先少放資料」就成立（變更集的 A2、A4、A6–A9），但是牽連到的名詞沒寫 `per`，這種還沒有和驗算比過（17 章 §7）。漏寫一個時（146 次），prototype 有結論的 73 次裡只剩漏的那一個不牽連的 29 次。這幾個數字也不算 §7 其他的寫法。
+- 17 章 §9.2 標 **4a (3)** 的診斷，每一種至少一個會報、一個不會報的測試；沒有 `claims`、或 `claims` 沒有牽連到時都不報。
+  - `per` 該寫沒寫時的訊息，照 17 章 §1.1 給出兩種寫法。
+  - 結果 `made` 建立 `lamp`、另一個結果 `relit` 觸發它的事件：牽連到它的主張是沒有查完，原因是 `subject_unclear`，操作上是 D 級，訊息不寫「看不出是哪一個」；無關的主張照常有結論。
+  - 寫了 `outside: fixed` 的名詞不報 `noun.initial_missing`。
+- **`fresh` 走狀態時照 D556 完整的規則**，用不完的和用得完的各有題目，包括挑過又刪掉的。一次呼叫的檢查不變：§3.1 的那幾份規格，診斷還是和之前相同，不能多出 C 級。
 - 和主張有關的規格有 A、B 級的錯時不走狀態，原因是 `spec_invalid`；無關的錯不影響。各一題。
 - 封頂：`a` 從 0、`b` 從 1、一起加一，「`a` 小於 `b`」不能說不成立；照 D555 (10) 是沒有查完，原因是 `threshold_not_reached`。
 - **會變的整數的門檻**（D555 (10)）：`a` 每次加二、`b` 每次加一，都從 0 開始，「`a ≤ b + 5`」是沒有查完，原因是 `threshold_not_reached`，不能說成立。prototype 現在說成立、限定 `a` 最多到 4；prototype 和驗算都還沒有照這一點改，第四批的對照是用舊的規則比的，所以驗算也要先改，再用沒有用過的種子對照。另外至少要有：一次加二、跳過相等而走到另一邊的；剛好相等，但是放不下再加一次的；沒有因為超出上限被擋下來過的，照樣是成立。
@@ -81,6 +98,7 @@
 
 - 用到清單以外的寫法時是沒有查完，寫出是哪一種、在哪裡。拿每一種沒有對照過的寫法各試一次；另外加一種測試裡假造的新運算，也要是沒有查完。
 - 這個 PR 把驗算補到**合成的 Lifecycle** 和 **UUID 編號**，對照過才放開。產品現在沒有 `uuid` 型別，編號寫成 `text`，通常加 `pattern`，所以補的是帶 `pattern`、`maxLength` 的 `text`；`unit` 不影響值，也一起補。合成的 Lifecycle 至少包括：`member`、一個公開事件送到好幾個 member、`dispatch` 發出的 signal 經 `routes` 再送到、`final` 閘門、操作的條件讀不會被改到的 member。
+- **先重數，再放開**：D555 (10)、D559 兩邊都改完之後，先用新的規則把整張計數表重數一次，掉到 10 份以下的從清單拿掉（`per` 寫 `{ "lifecycleId" }` 現在剛好 10 份），再照它放開。17 章 §7 現在的清單是用舊的規則數的。
 - **照計數表補對照**（[research/state-model](../rfc/research/state-model.md) §13「每一種寫法比過幾份」）：不到 10 份的補產生器，優先補真實規格常用的。38 條真實的主張現在被擋住 34 條，依序補：
   1. `eq`、`neq` 比 `boolean`（34 條）；
   2. `text` 的 `pattern`、`maxLength`（UUID 編號）：38 條改寫時沒有寫，所以沒有算到，但是真實的規格多半有；
@@ -130,9 +148,17 @@
 
 - 不讀資料的主張，兩邊結論相同。
 - 讀資料而結論改變的，每一個都歸到 17 章 §8.2 列的四種原因之一；歸不到的是錯。
+- **沒有用新欄位的既有規格不多擋 merge**（D562 (6)）：因為換過去才新出現的反例是 D 級，附走法。看的是主張牽連到的有沒有用新欄位。至少這幾題：
+  - guard 只讀操作的參數、沒有新欄位，新出現的反例是 D 級；
+  - 牽連到的用了新欄位（`per`、`initial`、`outside`、`whenExists` 各試一次；4b 做好之後加 `mustRun`），是 C 級，訊息列出是哪一個欄位；
+  - 無關的名詞加 `per`，仍是 D 級；
+  - 錨在狀態上的 invariant（17 章 §8.3）：`lamp` 在 `on` 錨一條，Predicate 是「`fan` 在 `on`」，兩份都只有環境事件，沒有新欄位，是 D 級，附走法；
+  - PR 只補 `per`、讓它從 D 級變成 C 級，而目標分支也確定不成立時，不擋 merge，擋 G2；
+  - guard 抽象本來就找得到的反例，分級不變；
+  - 沒有 `claims` 的規格，不會多出 17 章 §9.2「有主張牽連到才報」的那幾種提醒。
 - 狀態模型沒有查完時，結論和假設說明與 merge 之前逐字相同。
 - 先和產品的 `guard-abstraction.ts` 直接對照：`fixed` 的名詞、多台 member、整數以外的門檻。之前只對照過 prototype 自己寫的 guard 做法（單一狀態圖、整數門檻，1,800 個結論相同），而且是第二版跑的，之後沒有重跑。
-- 真實規格的唯讀複本，列出每一條換過去的主張、換之前和換之後的結論。
+- 真實規格的唯讀複本，列出每一條換過去的主張、換之前和換之後的結論；新出現的反例逐條看過是真的矛盾還是誤報，照結果決定 [strictness.md](strictness.md) 第 43 列要不要收緊。
 
 ## 4. 格式細節（D563）
 
@@ -140,14 +166,14 @@
 
 | # | 題目 | 定案 | 理由 | 代價，或另一個選擇 |
 | --- | --- | --- | --- | --- |
-| 1 | `per` 的形狀 | 名詞：`{ lifecycleId }`、`{ nounId }` 或 `"system"`；Lifecycle：同三種。存 ID，MCP 寫 `key`，欄名照既有引用的寫法 | 和錨點、`events` 一致，改名不用改引用 | 另一個選擇是一律物件（`{ system: true }`）：形狀一致，但是最常寫的那一種變長 |
+| 1 | `per` 的形狀 | 名詞：`{ lifecycleId }`、`{ nounId }` 或 `"system"`，MCP 和存檔的欄名相同；Lifecycle：同三種。存 ID，MCP 寫 `key`，欄名照既有引用的寫法 | 和錨點、`events` 一致，改名不用改引用 | 另一個選擇是一律物件（`{ system: true }`）：形狀一致，但是最常寫的那一種變長 |
 | 2 | `initial` 的形狀 | 和例子列、`literal` 的值同一種寫法；「沒有值」寫 `null`，只限選填的名詞；清單整份寫 | 不多一套寫值的規則 | 省略是「不知道」，`null` 是「沒有」，要在訊息和 MCP 說明寫清楚，讀取時（MCP、畫面、交接）也要看得出不同 |
 | 3 | `initial` 不合型別 | 自己的型別看得出來的是 A 級（`semantic.noun_initial_invalid`）；沿用別的名詞、或 `ref` 指不到的是 B 級（`noun.initial_type`、`noun.initial_ref_missing`） | D551 (1)：自己看得出來的寫入時拒絕 | 一律 B 級比較簡單，但是明顯寫錯的也存得下來 |
 | 4 | `outside` 的值 | 4a 只收 `fixed`、`free`；寫 `increasing` 是 A 級，訊息說還沒做 | 收了卻不檢查，作者會以為有用 | 4b 之前寫不進去；另一個選擇是先收、標沒有查完 |
 | 5 | `outside` 的組合不合（`fixed` 加 `initial`、有操作會改 `fixed`、寫在 `definedBy` 的名詞上） | 同一個名詞看得出來的是 A 級（`semantic.noun_outside_conflict`）；要看操作才知道的是 B 級（`noun.outside_changed`） | 同第 3 列 | 另一個選擇是全部 B 級：規則簡單，但是和 D551 (1) 不一致 |
-| 6 | `claims` 放在哪裡、元素的形狀 | `expression.claims`，是元素：`{ id, key, title, kind, for?, assume?, when?, assert?, after?, until?, never? }`，和 `properties` 相同；`key` 進名稱空間的方式也比照 | 已經有的寫法 | Rule 的檔案變長 |
-| 7 | `claims` 的種類和欄位對不上 | A 級，`semantic.claim_invalid`。`eventually` 在 4b 之前也是 A 級，訊息說還沒做 | 同第 4 列 | 同第 4 列 |
-| 8 | 主張讀錯東西的錯誤碼 | B 級，一種原因一個碼：`claim.reads_unknown_noun`、`claim.for_stored`、`claim.for_ref`、`claim.assume_changes`、`claim.happens_missing`、`claim.with_not_param`。`{ state }`、`{ happens }` 寫在別的地方是 A 級 | 訊息和修法都不同，Workbench 也好分組 | 碼比較多；另一個選擇是一個 `claim.invalid` 加原因 |
+| 6 | `claims` 放在哪裡、元素的形狀 | `expression.claims`，和 `properties` 相同的 map：存檔以元素 ID 為 key，每一條是 `{ key, title?, kind, for?, assume?, when?, assert?, after?, until?, never? }`；MCP 以 `key` 為 key。`key` 進名稱空間的方式也比照。`for` 是名詞 ID 的陣列，`with` 是名詞 ID 對運算式的 map | 已經有的寫法 | Rule 的檔案變長。另一個選擇是陣列：看得到先後，但是和 `properties` 不同，合併時也比較容易衝突 |
+| 7 | `claims` 的種類和欄位對不上 | A 級，`semantic.claim_invalid`。`eventually` 在 4b 之前也是 A 級，代碼是 `semantic.not_supported_yet` | 同第 4 列 | 同第 4 列 |
+| 8 | 主張讀錯東西的錯誤碼 | B 級，一種原因一個碼：`claim.reads_unknown_noun`、`claim.for_stored`、`claim.for_ref`、`claim.assume_changes`、`claim.happens_missing`、`claim.happens_outcome_missing`、`claim.with_not_param`；`{ state }` 指錯照別的地方的 `expression.reference_missing`。`{ happens }` 寫在 `claims` 以外是 A 級；`{ state }` 沒有 A 級，照產品現在的規則，寫在主張的 `assume` 裡是 `claim.assume_changes` | 訊息和修法都不同，Workbench 也好分組 | 碼比較多；另一個選擇是一個 `claim.invalid` 加原因 |
 | 9 | 改名 | 存 ID，所以 `per`、`whenExists`、`claims` 都不用改；改名紀錄照既有的 | D323 | — |
 | 10 | 移除和軟刪除 | 指到已刪除的名詞、Lifecycle、操作：B 級，和既有的「引用已刪除」同一種（`noun.per_deleted`、`lifecycle.per_deleted`、`claim.*_deleted`）。不自動清掉引用。`whenExists` 引用的結果在同一個操作裡，移除時要在同一次寫入一起改，不然照第 11 列是 A 級 | 自動清掉會默默改變意思 | 刪一個結果要改兩個地方，訊息要指到兩邊 |
 | 11 | `whenExists` 的錯誤碼 | A 級：不存在的、不是失敗的結果（`semantic.operation_when_exists`）。B 級：`operation.when_exists_effects`、`operation.when_exists_unused`、`operation.creates_unnamed`。D 級：可能已經有了而沒寫（`operation.exists_unhandled`），只在有主張牽連到時報 | 和 `semantic.operation_when_unavailable`、`operation.event_unavailable_unhandled` 對稱 | D 級不看主張、一律報的話，既有的規格會多出很多提醒 |

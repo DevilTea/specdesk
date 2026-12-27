@@ -1,3 +1,4 @@
+import { canonicalJsonStringify } from '../../domain/canonical-json'
 import { isRecord } from '../../domain/validation'
 import { definitionGraph } from './definition-graph'
 import { mayTie, proveClaim } from './expression-check'
@@ -24,6 +25,12 @@ import { allOf, anyOf, chosenField, FALSE, isAmong, isPresent, notOf, readField,
 /** 一個值或條件求得出（可以是沒有值）的條件；`source` 是引用（`{ noun }`、`{ formula }`、`{ predicate }`），決策表的欄也用它。 */
 export function definedSource(world: ExpressionWorld, source: Readonly<Record<string, unknown>>): unknown {
 	return nodeOf(world, source, { outside: [] }).ok
+}
+
+/** 一個條件（不屬於任何定義、不在逐筆求值的地方）求得出的條件；證得出一定求得出時是永遠成立。 */
+export function conditionDefined(world: ExpressionWorld, condition: unknown): unknown {
+	const ok = predicateDefined(world, condition)
+	return ok === TRUE || alwaysHolds(world, ok) ? TRUE : ok
 }
 
 /** 一個運算式（不在逐筆求值的地方）求得出而且有值的條件。 */
@@ -137,7 +144,19 @@ function alwaysDefined(world: ExpressionWorld, { kind, target }: Reference): boo
 	return proveClaim(compiled.result.data, kind === 'formula' ? { kind: 'defined', formula: name } : { kind: 'defined', predicate: name }).status === 'proved'
 }
 
-function alwaysHolds(world: ExpressionWorld, condition: unknown): boolean {
+const holdsCache = new WeakMap<ExpressionWorld, Map<string, boolean>>()
+
+/** 證得出一個條件（不屬於任何定義）對每一組輸入都成立；每份世界每個條件（依內容）證一次。 */
+export function alwaysHolds(world: ExpressionWorld, condition: unknown): boolean {
+	let known = holdsCache.get(world)
+	if (!known) holdsCache.set(world, known = new Map())
+	const key = canonicalJsonStringify(condition)
+	const found = known.get(key) ?? proved(world, condition)
+	known.set(key, found)
+	return found
+}
+
+function proved(world: ExpressionWorld, condition: unknown): boolean {
 	const references: ExpressionReference[] = []
 	walkPredicate(condition, '', { definition: CONDITION_NAME, references })
 	const compiled = compileDefinitions(world, closureOf(world, [], references), undefined, { predicates: { [CONDITION_NAME]: condition } })

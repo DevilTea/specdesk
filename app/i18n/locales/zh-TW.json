@@ -761,7 +761,7 @@
       "operation_deleted": "錨點指到已刪除的操作。",
       "outcome_missing": "錨點寫的結果不是這個操作的結果。",
       "outcome_kind": "條件和權限錨點的結果要是失敗的結果。",
-      "operation_reads_triggered_state": "條件或權限規則讀了這個操作會觸發的 Lifecycle 的狀態；這個狀態在操作之後才會改變。",
+      "operation_reads_triggered_state": "條件或權限規則讀了這個操作會改到的狀態。條件在操作之前判斷；同一份 Lifecycle 裡，這個操作的事件送不到的 member 可以讀。",
       "operation_reads_created_state": "條件或權限規則讀了這個操作會建立的 Lifecycle 的狀態；操作之前這個主體還不存在。",
       "operation_reads_returned_noun": "條件或權限規則直接或經過其他定義，讀了這個操作交給呼叫端的名詞；操作之前沒有這個值。改成讀算出它的來源。",
       "operation_reads_chosen_noun": "規則直接或經過其他定義，讀了系統挑的名詞，但是這裡沒有它的值：條件和權限在挑之前判斷，其他規則只能讀這個結果自己挑的。",
