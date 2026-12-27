@@ -16,6 +16,7 @@ import type { StoredBox, StoredRegion } from './decision-table-compile'
 import type { StoredCell, StoredInput, ValueType } from './decision-table'
 import type { LifecycleDomainResolver } from './decision-table-check'
 import { nounsReadBy } from './examples-check'
+import { readsStateOf, type StatefulSource } from './state-values'
 
 /**
  * 操作和 Lifecycle 的接合（建模擴充第 6 步；11 §7.4〔共識：D463 (3)(4)、D493〕）：
@@ -33,6 +34,8 @@ import { nounsReadBy } from './examples-check'
  *   「好幾個不可用」（D494、D493 (2) 之後的推得）。
  * - **事件在可達的快照不可用又沒有 `whenUnavailable`**（{@link operationAvailabilityFindings}，D463 (3)）：未完成，報在操作的那個事件上。同樣依序判斷（D494）：
  *   從每個可達的快照照 `events` 的順序走，走到這個事件時不可用才報。同一個結果 `creates` 這份 Lifecycle 時從初始狀態開始走（D493 (3)），不看其他可達的快照。
+ * - **要建立的主體已經有了**（`whenExists`，17 §1.4 第 3 點、D557 (4)）：在事件不可用換完之後才看。一次呼叫看不出那一個是不是已經有了，兩種都可能，所以 {@link resolveUnavailable} 不換；
+ *   哪些結果可能因此變成別的由 {@link creatorsOf}、{@link leadsTo} 說。推出的 guard 不用看：換成的結果不觸發事件，區域只會少，不會多。
  */
 
 /** 可達的一個快照：狀態 key（編譯名稱）、葉子狀態，以及每個可用的公開事件（元素 ID）走到的快照（列的位置）。 */
@@ -218,6 +221,19 @@ export function replacementsFrom(operation: WorldOperation, starts: Iterable<str
 	return found
 }
 
+/** 換掉之後會因為要建立的主體已經有了、再換成這個結果的結果（寫了 `whenExists` 指到它，17 §1.4 第 3 點）。 */
+export function creatorsOf(operation: WorldOperation, outcome: string): readonly string[] {
+	return operation.outcomes.filter(item => item.whenExists === outcome && item.id !== outcome).map(item => item.id)
+}
+
+/**
+ * 從 `start` 出發可不可能最後是 `target`：照 `whenUnavailable` 走得到它，或走得到一個 `whenExists` 指到它的結果。主體已經有了只換一次（17 §1.4 第 3 點），所以 `whenExists` 不接著往下走。
+ */
+export function leadsTo(operation: WorldOperation, start: string, target: string): boolean {
+	const reached = replacementsFrom(operation, [start])
+	return reached.has(target) || creatorsOf(operation, target).some(id => reached.has(id))
+}
+
 /**
  * 事件不可用時換結果（D463 (3)、D493 (2)，見檔頭）。`availability` 回答一個結果的每個事件（和 `events` 同一個順序）可不可用：同一份 Lifecycle 的事件依序判斷
  * （{@link sequenceAvailability}，D494），同一個結果 `creates` 那份 Lifecycle 時從初始狀態開始，由呼叫端決定。
@@ -390,11 +406,18 @@ export type DerivedVariable = Readonly<{ key: string; display: string; type: Val
 /**
  * 一份 Lifecycle 的事件由操作推出的 guard（D463 (4)、D493 (4)）：`regions` 是事件（元素 ID）→ 事件可能發生的區域，以變數的 key 寫；讀這份 Lifecycle 自己狀態的欄
  * 是 `self\u0000<member>`（在每個快照讀那時的狀態，`selfMembers` 給 member）。點不在區域裡時事件不會發生。
+ *
+ * `stateful` 是沿定義讀到這份 Lifecycle 狀態的欄（{@link statefulKey}；操作的條件可以讀不會被它改到的 member，D503 (3)）：值在每個快照各自算（`state-values.ts`），不是整條路徑不變的變數。
+ * `params` 是那個操作的參數：狀態代進去之後還要看參數的，就和其他讀到參數的欄一樣投影掉。
  */
-export type DerivedGuards = Readonly<{ status: 'complete'; regions: ReadonlyMap<string, StoredRegion>; variables: ReadonlyMap<string, DerivedVariable>; selfMembers: ReadonlyMap<string, readonly string[] | undefined>; nouns: ReadonlyMap<string, ReadonlySet<string>>; unreadable?: string }> | Readonly<{ status: 'incomplete'; reason: string }>
+export type DerivedStateful = Readonly<{ source: StatefulSource; params: ReadonlySet<string> }>
+export type DerivedGuards = Readonly<{ status: 'complete'; regions: ReadonlyMap<string, StoredRegion>; variables: ReadonlyMap<string, DerivedVariable>; selfMembers: ReadonlyMap<string, readonly string[] | undefined>; stateful: ReadonlyMap<string, DerivedStateful>; nouns: ReadonlyMap<string, ReadonlySet<string>>; unreadable?: string }> | Readonly<{ status: 'incomplete'; reason: string }>
 
 /** 讀這份 Lifecycle 自己狀態的欄在推出的區域裡的 key。 */
 export const selfStateKey = (member: readonly string[] | undefined) => `self\u0000${(member ?? []).join('.')}`
+
+/** 沿定義讀這份 Lifecycle 狀態的欄在推出的區域裡的 key。讀到參數的欄每個操作各一個：同一個 Predicate 在別的操作可能不看那個參數。 */
+export const statefulKey = (source: StatefulSource, operation: string | undefined) => `stateful\u0000${source.kind}\u0000${source.target}${operation === undefined ? '' : `\u0000${operation}`}`
 
 /** guard 抽象的變數 key（`guard-abstraction.ts` 用同一種寫法）。 */
 export const guardVariableKey = (kind: string, target: string, member?: readonly string[]) => `${kind}\u0000${target}${kind === 'lifecycle' ? `\u0000${(member ?? []).join('.')}` : ''}`
@@ -422,6 +445,7 @@ async function computeDerivedGuards(world: ExpressionWorld, lifecycleId: string,
 	const regions = new Map<string, StoredRegion>()
 	const variables = new Map<string, DerivedVariable>()
 	const selfMembers = new Map<string, readonly string[] | undefined>()
+	const stateful = new Map<string, DerivedStateful>()
 	const nouns = new Map<string, Set<string>>()
 	for (const [event, list] of triggers) {
 		const region: StoredBox[] = []
@@ -443,6 +467,16 @@ async function computeDerivedGuards(world: ExpressionWorld, lifecycleId: string,
 				}
 				if (source.kind !== 'text' && source.kind !== 'lifecycle' && source.kind !== 'operation') {
 					const reads = nounsReadBy(world, { kind: source.kind === 'noun' ? 'noun' : source.kind === 'output' ? 'output' : 'definition', id: source.target })
+					const from = { kind: source.kind, target: source.target } as StatefulSource
+					if (readsStateOf(world, from, lifecycleId)) {
+						const own = !reads || [...reads].some(noun => params.has(noun))
+						const key = statefulKey(from, own ? operationId : undefined)
+						keys.set(name, key)
+						stateful.set(key, { source: from, params: own ? params : new Set() })
+						if (!variables.has(key)) variables.set(key, { key, display: column.display, type: column.type, label: column.label })
+						for (const noun of reads ?? []) if (!params.has(noun)) read.add(noun)
+						continue
+					}
 					if (!reads || [...reads].some(noun => params.has(noun))) continue
 					for (const noun of reads) read.add(noun)
 				}
@@ -472,5 +506,5 @@ async function computeDerivedGuards(world: ExpressionWorld, lifecycleId: string,
 		nouns.set(event, read)
 	}
 	const broken = world.operations().flatMap(operation => operation.deleted ? [] : operation.outcomes.filter(outcomeEventsRepaired).map(outcome => `${outcome.key} of the operation ${world.keyOf(operation.id) ?? operation.id}`))
-	return { status: 'complete', regions, variables, selfMembers, nouns, ...(broken.length > 0 ? { unreadable: `the events of the outcome ${broken.join(', ')} cannot be read (validate reports it), so which outcomes trigger an event is not known` } : {}) }
+	return { status: 'complete', regions, variables, selfMembers, stateful, nouns, ...(broken.length > 0 ? { unreadable: `the events of the outcome ${broken.join(', ')} cannot be read (validate reports it), so which outcomes trigger an event is not known` } : {}) }
 }

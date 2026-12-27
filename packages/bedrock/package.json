@@ -3,7 +3,7 @@
 	"type": "module",
 	"version": "0.0.0",
 	"private": true,
-	"description": "SpecDesk 共用的語意規格基礎：lifecycle（有限行為規格，原 @deviltea/merifold）、decision（可以驗證的決策圖，原 @deviltea/verdifold）和 expression（有型別的名詞、Formula 和 Predicate）。",
+	"description": "SpecDesk 共用的語意規格基礎：lifecycle（有限行為規格，原 @deviltea/merifold）、decision（可以驗證的決策圖，原 @deviltea/verdifold）、expression（有型別的名詞、Formula 和 Predicate）和 transitions（走過狀態，回答主張）。",
 	"author": "DevilTea <ch19980814@gmail.com>",
 	"license": "MIT",
 	"homepage": "https://github.com/DevilTea/specdesk/tree/main/packages/bedrock#readme",
@@ -34,6 +34,10 @@
 		"./expression": {
 			"types": "./dist/expression/index.d.mts",
 			"import": "./dist/expression/index.mjs"
+		},
+		"./transitions": {
+			"types": "./dist/transitions/index.d.mts",
+			"import": "./dist/transitions/index.mjs"
 		}
 	},
 	"files": [
@@ -47,15 +51,18 @@
 		"build": "tsdown",
 		"dev": "tsdown --watch",
 		"test": "vitest run --config vitest.config.ts",
-		"typecheck": "pnpm typecheck:lifecycle && pnpm typecheck:lifecycle-tests && pnpm typecheck:decision && pnpm typecheck:expression && pnpm typecheck:expression-tests",
+		"typecheck": "pnpm typecheck:lifecycle && pnpm typecheck:lifecycle-tests && pnpm typecheck:decision && pnpm typecheck:expression && pnpm typecheck:expression-tests && pnpm typecheck:transitions && pnpm typecheck:transitions-tests",
 		"typecheck:lifecycle": "tsc --project ./tsconfig.lifecycle.json --noEmit",
 		"typecheck:lifecycle-tests": "tsc --project ./tsconfig.lifecycle.tests.json --noEmit",
 		"typecheck:decision": "tsc --project ./tsconfig.decision.json --noEmit",
 		"benchmark:decision": "node tests/decision/benchmark.mjs",
 		"benchmark:decision-table": "node tests/decision/table-benchmark.mjs",
+		"benchmark:evaluation": "node tests/expression/evaluation-benchmark.mjs",
 		"benchmark:proof": "node tests/expression/proof-benchmark.mjs",
 		"typecheck:expression": "tsc --project ./tsconfig.expression.json --noEmit",
-		"typecheck:expression-tests": "tsc --project ./tsconfig.expression.tests.json --noEmit"
+		"typecheck:expression-tests": "tsc --project ./tsconfig.expression.tests.json --noEmit",
+		"typecheck:transitions": "tsc --project ./tsconfig.transitions.json --noEmit",
+		"typecheck:transitions-tests": "tsc --project ./tsconfig.transitions.tests.json --noEmit"
 	},
 	"peerDependencies": {
 		"vue": "^3.5.0"

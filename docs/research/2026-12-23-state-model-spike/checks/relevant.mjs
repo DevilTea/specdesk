@@ -1,0 +1,6 @@
+// 「哪些算相關」（§6）的兩份寫法要相同：引擎的 relevant() 和 compare/only.mjs（照文字另外寫的）。用隨機的規格比。
+// 用法：run.sh checks/relevant.mjs [從] [幾份]
+import { load, relevant } from '../engine/model.mjs'; import { make } from '../compare/gen-subjects.mjs'; import { only } from '../compare/only.mjs'
+const [from=1,count=2000,show=8]=process.argv.slice(2).map(Number),kinds=['invariant','reachability','recoverability','eventually','absence'],D0=(a,b)=>[...a].filter(x=>!b.has(x));let bad=0,skip=0
+for(let s=from;s<from+count;s++){const g=make(s,kinds[s%5]),D=load(g.batch),c=g.batch.findLast(z=>z.data.expression?.claims).data.expression.claims.c,ops=g.batch.filter(z=>z.kind==="operation").flatMap(z=>z.data.outcomes.flatMap(q=>q.changes??[]));/* 漏寫 per 的，only 另外放進「要寫」的名詞（§1.1），不比 */if(ops.some(n=>D.nouns[n].per===undefined)){skip++;continue}const a=relevant(D,c),b=only(g.batch,c),an=new Set([...a.need].filter(n=>D.nouns[n]&&b.stored(n))),bn=new Set(b.nouns),ao=a.ops,bo=new Set(b.operations),d=[D0(an,bn),D0(bn,an),D0(ao,bo),D0(bo,ao)];if(d.some(x=>x.length)){if(bad++<show)console.log(`✘ seed ${s} ${kinds[s%5]} 只有引擎：${d[0]} ${d[2]}｜只有 only：${d[1]} ${d[3]}`)}}
+console.log(bad?`${bad}／${count} 份不同（漏寫 per 的 ${skip} 份沒比）`:`${count} 份全部相同（漏寫 per 的 ${skip} 份沒比）`)

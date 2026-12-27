@@ -621,7 +621,12 @@
       "operation_returns_changed": "同一個名詞在這個操作裡同時是交給呼叫端的和會改的。會改的是存下來的資料，交給呼叫端的只屬於這一次呼叫，兩邊只能留一邊。",
       "operation_returns_param": "同一個名詞在這個操作裡同時是參數和交給呼叫端的。參數由呼叫端給，兩邊只能留一邊。",
       "operation_choice_conflict": "系統自己挑的名詞，在這個操作裡同時是參數、會改的或交給呼叫端的。挑到的值只屬於這一次；要存下來或交給呼叫端，用效果寫進另一個名詞。",
-      "anchor_choice_predicate": "「系統挑的值」錨點要連到 Predicate，寫挑到的值要符合什麼。"
+      "anchor_choice_predicate": "「系統挑的值」錨點要連到 Predicate，寫挑到的值要符合什麼。",
+      "not_supported_yet": "這個寫法還沒有做到檢查，寫了就拒絕，先不要寫。",
+      "noun_initial_invalid": "名詞一開始的值不合它的型別。必填的名詞不能寫「沒有值」；還不知道時不要寫這個欄位。",
+      "noun_outside_conflict": "名詞的「一開始」「自己怎麼變」和其他寫法不能一起用：由定義算出的名詞兩個都不能寫；由外面決定、不會變的名詞不能寫「一開始」。",
+      "operation_when_exists": "已經有了時改成的結果，要是這個操作的失敗結果。",
+      "claim_invalid": "主張不正確：請檢查種類和欄位對不對得上。「剛做的事」只能寫在主張裡。"
     },
     "gherkin": {
       "unsupported_language": "關鍵字語言不是 Gherkin 官方支援的語言代碼（例如 en、zh-TW）。",
@@ -724,7 +729,13 @@
       "machine_cycle": "member 的機器互相引用，形成循環。",
       "import_unresolved": "舊格式的 Lifecycle 引用了模型裡沒有的名稱，沒辦法轉換。",
       "import_unsupported": "舊格式的 Lifecycle 用了新格式放不下的寫法，沒辦法轉換。",
-      "import_conflict": "舊格式的 Lifecycle 對共用的狀態在不同 member 寫了不同的說明，沒辦法轉換。"
+      "import_conflict": "舊格式的 Lifecycle 對共用的狀態在不同 member 寫了不同的說明，沒辦法轉換。",
+      "per_target_missing": "Lifecycle 的「屬於誰」指到不存在的東西，或種類不對。要指到 Lifecycle 或名詞，或寫整個系統一份。",
+      "per_deleted": "Lifecycle 的「屬於誰」指到已刪除的 Lifecycle 或名詞。",
+      "per_target_stored": "Lifecycle 的「屬於誰」指到存下來的名詞。指出是哪一個主體的名詞，要由呼叫的人給或由系統挑。",
+      "per_cycle": "Lifecycle 的「屬於誰」指到自己，或經過別的又繞回自己，看不出屬於誰。自己就是一種主體的 Lifecycle 不用寫。",
+      "per_target_unsuitable": "Lifecycle 的「屬於誰」指到清單、一筆資料、集合、由定義算出的名詞或沒有型別的名詞。改指只有一個值、說得出是哪一個主體的名詞。",
+      "per_duplicate": "有好幾份 Lifecycle 的「屬於誰」指到同一個名詞，說的是同一個主體，只有一份建立得了。留一份這樣寫，其他的改成屬於那一份 Lifecycle，或指到自己的編號。"
     },
     "event_path": {
       "lifecycle_missing": "情境的事件序列引用的 Lifecycle 不存在。",
@@ -761,7 +772,7 @@
       "operation_deleted": "錨點指到已刪除的操作。",
       "outcome_missing": "錨點寫的結果不是這個操作的結果。",
       "outcome_kind": "條件和權限錨點的結果要是失敗的結果。",
-      "operation_reads_triggered_state": "條件或權限規則讀了這個操作會觸發的 Lifecycle 的狀態；這個狀態在操作之後才會改變。",
+      "operation_reads_triggered_state": "條件或權限規則讀了這個操作會改到的狀態。條件在操作之前判斷；同一份 Lifecycle 裡，這個操作的事件送不到的 member 可以讀。",
       "operation_reads_created_state": "條件或權限規則讀了這個操作會建立的 Lifecycle 的狀態；操作之前這個主體還不存在。",
       "operation_reads_returned_noun": "條件或權限規則直接或經過其他定義，讀了這個操作交給呼叫端的名詞；操作之前沒有這個值。改成讀算出它的來源。",
       "operation_reads_chosen_noun": "規則直接或經過其他定義，讀了系統挑的名詞，但是這裡沒有它的值：條件和權限在挑之前判斷，其他規則只能讀這個結果自己挑的。",
@@ -797,7 +808,16 @@
       "defined_by_missing": "名詞的 definedBy 指到不存在的東西，要指到公式、Predicate 或決策表的輸出。",
       "defined_by_kind": "名詞的 definedBy 指到的東西種類不對，和寫的公式、Predicate 或決策表輸出不符。",
       "defined_by_type": "由定義算出的名詞，型別要和定義完全相同：種類、小數位數、幣別、單位、範圍、長度、集合、列舉值，和可不可以不給都一樣。決策表的輸出和 Predicate 一定有值，由它們算出的名詞不能設成可以不給。",
-      "defined_by_deleted": "名詞的 definedBy 指到的定義所在的規則已刪除。"
+      "defined_by_deleted": "名詞的 definedBy 指到的定義所在的規則已刪除。",
+      "per_target_missing": "名詞的「屬於誰」指到不存在的東西，或種類不對。要指到 Lifecycle 或名詞，或寫整個系統一份。",
+      "per_deleted": "名詞的「屬於誰」指到已刪除的 Lifecycle 或名詞。",
+      "per_target_stored": "名詞的「屬於誰」指到存下來的名詞。指出是哪一個主體的名詞，要由呼叫的人給或由系統挑。",
+      "per_cycle": "名詞的「屬於誰」指到自己，或經過別的又繞回自己，看不出屬於誰。",
+      "per_target_unsuitable": "名詞的「屬於誰」指到清單、一筆資料、集合、由定義算出的名詞或沒有型別的名詞。改指只有一個值、說得出是哪一個主體的名詞。",
+      "per_not_allowed": "這個名詞不用寫「屬於誰」：它由定義算出，或沒有操作會改它。拿掉「屬於誰」，或把它列進會改它的結果。",
+      "outside_changed": "名詞寫了由外面決定、不會變，卻有操作會改它。拿掉「自己怎麼變」，或從那些結果會改的名詞裡拿掉它。",
+      "initial_type": "名詞一開始的值不合它沿用的型別。",
+      "initial_ref_missing": "名詞一開始的值參照到清單裡沒有的那一筆。把那一筆加進那份清單一開始的值，或改成參照有的那一筆。"
     },
     "validation": {
       "unreadable_resource": "有 Workspace 檔案讀不懂，它是在 specdesk 之外改的。",
@@ -907,6 +927,20 @@
       "sampling_incomplete": "性質沒有檢查完，例如有輸入求不出值，或第二組輸入全部被捨棄。",
       "follow_up_computed": "性質的 followUp 改了由定義算出的名詞，它不是自由的輸入。請改它的定義讀的名詞。"
     },
+    "claim": {
+      "for_stored": "主張「對每一個」列了存下來的名詞。它一個時刻只有一個值，不用對每一個值各問一次；從那裡拿掉，條件裡照樣可以讀。",
+      "for_unsuitable": "主張「對每一個」列了清單、由定義算出的名詞或沒有型別的名詞。改列有型別、又不是清單的名詞；由定義算出的不用列，條件裡照樣可以讀。",
+      "for_deleted": "主張「對每一個」列了已刪除的名詞。",
+      "reads_unknown_noun": "主張讀到一個不知道怎麼變的名詞：它沒有存下來，也不在「對每一個」裡。列進「對每一個」、列進會改它的結果，或寫「一開始」或「自己怎麼變」。",
+      "reads_deleted": "主張讀到已刪除的東西。",
+      "assume_changes": "主張的前提讀了會變的東西。前提只能讀執行中不會變的：由外面決定、不會變的名詞，寫了「一開始」而沒有操作會改的設定，和「對每一個」的名詞。",
+      "happens_missing": "主張裡「剛做的事」指到不存在的操作。",
+      "happens_deleted": "主張裡「剛做的事」指到已刪除的操作。",
+      "happens_outcome_missing": "主張裡「剛做的事」寫的結果不是那個操作的結果。",
+      "happens_without_with": "主張對每一個值各問一次，「剛做的事」的操作也有同一種參數，卻沒有寫是誰做的。要說的是同一個時，寫明那個參數是哪一個值。",
+      "with_not_param": "主張裡「剛做的事」寫明的名詞，不是那個操作的參數，也不是它挑的名詞。",
+      "with_deleted": "主張裡「剛做的事」寫明的名詞已刪除。"
+    },
     "effect": {
       "conflict": "有一組會得到這個結果的輸入，同一個結果的兩個效果把同一個名詞改成不同的值。",
       "conflict_check_incomplete": "沒有比對完這個結果對這個名詞的效果。",
@@ -942,7 +976,7 @@
       "choice_unconstrained": "系統自己挑這個名詞的值，卻沒有寫要符合什麼。加一條錨在這個結果上的「系統挑的值」規則，或標成新的識別值。",
       "choice_computed": "系統自己挑的名詞由定義算出，它的值由定義決定，不能挑。",
       "changes_chosen_noun": "一個操作自己挑的名詞，被別的操作列在會改的名詞裡。挑到的值只屬於那一次；要存就用另一個名詞。",
-      "fresh_type": "標成新識別值的名詞，要是一定有值的文字或整數。",
+      "fresh_type": "標成新識別值的名詞，要是一定有值的文字、整數、列舉或是非。",
       "fresh_not_compared": "標成新識別值的名詞，沒有直接當成任何一份清單新增項目的識別欄位，或是算過才當識別欄位，所以沒有檢查它和現有的是不是都不同。改寫成「系統挑的值」規則。",
       "choice_impossible": "有一組會得到這個結果的輸入，沒有任何值符合系統挑值的限制。放寬限制，或用條件規則擋下這些輸入。",
       "choice_check_incomplete": "沒有檢查完這個結果是不是每次都挑得到符合限制的值。",
@@ -953,7 +987,12 @@
       "failures_overlap": "有不同的規則對同樣的輸入給出不同的失敗結果；操作回排在前面的那個。這不算矛盾，請確認這是呼叫者該看到的順序。",
       "composition_check_incomplete": "操作的結果太多或決策表太大，沒有完成合成，沒有檢查被前面蓋掉的結果和重疊的規則。",
       "event_unavailable_unhandled": "結果觸發的事件在 Lifecycle 走得到的某個狀態不能發生，卻沒有寫事件不能發生時改回哪個結果。",
-      "event_check_incomplete": "Lifecycle 太大，在上限內沒有列完走得到的狀態，沒有檢查結果觸發的事件在每個狀態能不能發生。"
+      "event_check_incomplete": "Lifecycle 太大，在上限內沒有列完走得到的狀態，沒有檢查結果觸發的事件在每個狀態能不能發生。",
+      "creates_unnamed": "這個結果建立一個主體，卻沒有指出是哪一個。由呼叫的人給時，把那個名詞加進參數；由系統挑時，加進這個結果挑的名詞。",
+      "creates_shared_subject": "這個結果建立的 Lifecycle 跟著另一個主體或整個系統一起開始，不能再建立。不要建立它，把「還沒開始」寫成一個狀態。",
+      "when_exists_effects": "主體已經有了時改成的那個結果，另外寫了會做的事，但那時什麼都不會做。把它們拿掉，或換一個失敗結果。",
+      "when_exists_unused": "寫了主體已經有了時改成哪個結果，但用不到：這個結果沒有建立主體，或建立的一定是新的。",
+      "when_exists_not_named": "主體不是用名詞指出來的，不會有「已經有了」。在 Lifecycle 的「屬於誰」指到那個名詞，或拿掉「已經有了時」改成的結果。"
     }
   },
   "diagnosticFallback": {
@@ -1001,6 +1040,7 @@
     "example": "情境的例子表有問題。",
     "formula": "公式有問題。",
     "property": "性質有問題。",
+    "claim": "主張有問題。",
     "noun": "名詞的型別有問題。",
     "tool": "這個工具已經改名，請改用新的名稱。",
     "effect": "規則的效果有問題。",
@@ -2729,6 +2769,17 @@
         "unmarkedNumbers": "敘述裡沒有標示的數字（{n} 個） | 敘述裡沒有標示的數字（{n} 個）",
         "unmarkedNumbersHint": "有意義的數值標成數值片段，章節、D 編號這類不是數值的數字標成純文字片段，標好之後就不再列出。這只是資訊。"
       },
+      "state": {
+        "per": "屬於誰",
+        "perSystem": "整個系統一份",
+        "perEach": "每一個{subject}各有一份",
+        "initial": "一開始",
+        "initialNone": "沒有值",
+        "initialUnknown": "沒有寫（不知道）",
+        "outside": "自己怎麼變",
+        "outsideFixed": "由外面決定，不會變",
+        "outsideFree": "由外面決定，隨時可能變"
+      },
       "scenario": {
         "steps": "步驟",
         "given": "前提",
@@ -2748,7 +2799,32 @@
         "fresh": "（新的識別值）",
         "event": "觸發",
         "whenUnavailable": "事件不可用時改成「{key}」",
+        "whenExists": "已經有了時回「{key}」",
         "creates": "建立"
+      }
+    },
+    "claims": {
+      "title": "主張",
+      "sentence": "主張「{title}」：{kind}",
+      "unchecked": "還沒檢查",
+      "for": "對每一個",
+      "kind": {
+        "invariant": "隨時都要成立",
+        "reachability": "有路走得到",
+        "recoverability": "一定還有路走得到",
+        "eventually": "最後一定會",
+        "absence": "一定不會發生"
+      },
+      "condition": {
+        "assume": "前提",
+        "when": "在",
+        "assert": "成立的是",
+        "assert__reachability": "走得到",
+        "assert__recoverability": "都還走得到",
+        "assert__eventually": "最後一定會",
+        "after": "從這件事之後",
+        "until": "直到",
+        "never": "不會"
       }
     },
     "effects": {

@@ -1,0 +1,31 @@
+A1	invariant	沒有查完	用完預算	4956	176285	10224	14	14		changeSet 有好幾個主體，分不出是哪一個，狀態當成不知道；只看一份：approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；設定 approvalsRequired＝1
+A2	invariant	沒有查完	用完預算	4282	151015	10193	14	14		changeSet 有好幾個主體，分不出是哪一個，狀態當成不知道；只看一份：approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；設定 approvalsRequired＝1
+A3	absence	沒有查完	用完預算	5228	190370	10166	14	14		changeSet 有好幾個主體，分不出是哪一個，狀態當成不知道；只看一份：approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；設定 approvalsRequired＝1
+A4	recoverability	沒有查完	用完預算	6298	226879	10233	14	14		changeSet 有好幾個主體，分不出是哪一個，狀態當成不知道；只看一份：approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；設定 approvalsRequired＝1
+A5	reachability	沒有查完	用完預算	6967	252187	10280	14	14		changeSet 有好幾個主體，分不出是哪一個，狀態當成不知道；只看一份：approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；設定 approvalsRequired＝1
+A6	eventually	沒有查完	用完預算	7500	272413	10179	14	14		changeSet 有好幾個主體，分不出是哪一個，狀態當成不知道；只看一份：approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；設定 approvalsRequired＝1
+A7	absence	沒有查完	用完預算	9097	333157	10141	14	14		changeSet 有好幾個主體，分不出是哪一個，狀態當成不知道；只看一份：approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；設定 approvalsRequired＝1
+A8	absence	沒有查完	用完預算	9507	346019	10131	14	14		changeSet 有好幾個主體，分不出是哪一個，狀態當成不知道；只看一份：approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；設定 approvalsRequired＝1
+A9	absence	沒有查完	用完預算	8034	301077	10119	14	14		changeSet 有好幾個主體，分不出是哪一個，狀態當成不知道；只看一份：approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；設定 approvalsRequired＝1
+A10	invariant	沒有查完	用完預算	8033	292656	10189	14	14		changeSet 有好幾個主體，分不出是哪一個，狀態當成不知道；只看一份：approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；設定 approvalsRequired＝1
+A11	eventually	沒有查完	用完預算	8300	302761	10108	14	14		changeSet 有好幾個主體，分不出是哪一個，狀態當成不知道；只看一份：approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；設定 approvalsRequired＝1
+A12	invariant	沒有查完	用完預算	6834	247105	10201	14	14		changeSet 有好幾個主體，分不出是哪一個，狀態當成不知道；只看一份：approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；設定 approvalsRequired＝1
+B1	absence	沒有查完	有推不出來的一步	21	647	98	9	10		newMax 只試了 1、2、3649、3650；token 有好幾個主體，分不出是哪一個，狀態當成不知道；只看一份：permissionSelected、ownerHoldsPermission；tokenLifetimeDays 只試了 1、2
+B2	invariant	沒有查完	有不確定的反例	29	1009	59	8	10		newMax 只試了 1、2、364、365、366、3649、3650；token 有好幾個主體，分不出是哪一個，狀態當成不知道；只看一份：maxLifetimeDays；tokenLifetimeDays 只試了 1、2、364、365、366
+B3	absence	沒有查完	有不確定的反例	5	113	21	8	10		newMax 只試了 1、2、3649、3650；token 有好幾個主體，分不出是哪一個，狀態當成不知道；tokenLifetimeDays 只試了 1、2
+B4	invariant	沒有查完	有不確定的反例	3	55	18	8	10		newMax 只試了 1、2、3649、3650；token 有好幾個主體，分不出是哪一個，狀態當成不知道；tokenLifetimeDays 只試了 1、2
+B5	reachability	沒有查完	試過的範圍裡走不到	3	55	17	8	10		newMax 只試了 1、2、3649、3650；token 有好幾個主體，分不出是哪一個，狀態當成不知道；tokenLifetimeDays 只試了 1、2
+B6	invariant	沒有查完	有推不出來的一步	19	557	39	9	10		newMax 只試了 1、2、3649、3650；token 有好幾個主體，分不出是哪一個，狀態當成不知道；只看一份：permissionSelected、ownerHoldsPermission；tokenLifetimeDays 只試了 1、2
+B7	invariant	沒有查完	有推不出來的一步	21	631	64	9	10		newMax 只試了 1、2、3649、3650；token 有好幾個主體，分不出是哪一個，狀態當成不知道；只看一份：permissionSelected、ownerHoldsPermission；tokenLifetimeDays 只試了 1、2
+B8	recoverability	沒有查完	試過的範圍裡沒有路	3	55	10	8	10		newMax 只試了 1、2、3649、3650；token 有好幾個主體，分不出是哪一個，狀態當成不知道；tokenLifetimeDays 只試了 1、2
+C1	invariant	成立		9	40	21	5	10		只看一份：abandoned；topics 最多 2 筆
+C2	recoverability	成立		50	259	76	5	10		只看一份：abandoned；topics 最多 2 筆
+C3	recoverability	成立		12	44	13	3	10		rules 最多 2 筆
+C4	absence	成立		19	89	26	5	10		只看一份：abandoned；topics 最多 2 筆
+D1	absence	成立		12	42	19	2	3		只看一份：nodeDigest、boundDigest、waived、findingPresent
+D2	absence	成立		14	64	42	3	3		只看一份：nodeDigest、boundDigest、waived、findingPresent
+D3	invariant	成立		4	6	8	1	3		只看一份：waived、findingPresent
+E1	invariant	成立		16	64	12	3	3		只看一份：draftVersion、capturedVersion、packageLoads
+E2	absence	成立		20	88	29	3	3		只看一份：currentVersion、draftVersion、capturedVersion、packageLoads
+E3	eventually	不成立		30	90	8	2	3		只看一份：draftVersion、capturedVersion、packageLoads
+E4	recoverability	成立		12	36	8	2	3		只看一份：draftVersion、capturedVersion、packageLoads

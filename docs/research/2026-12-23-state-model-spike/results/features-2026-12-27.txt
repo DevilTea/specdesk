@@ -1,0 +1,183 @@
+隨機對照裡，每一種寫法和主張有關、而且兩邊都有結論的有幾份（2026-12-27）
+種子：第四批的全部 6145 份（results/compare-unseen4-2026-12-27.txt 的甲、乙、丙；丙只算規格有期限、主張不讀時間的）。引擎 5ea171dea、驗算 c2d1480b9。
+用什麼數的：寫驗算的人提供的計數程式 feat.mjs，2026-12-27 的版本。它在 docs/state-model-oracle-4a 分支（622c648ba）的 oracle/feat.mjs，還沒進 main，也不在這個分支；數的時候用的是放進那個分支之前的檔案（sha256 dc3f721f58f8ac5756bcfddff6c9e4838c86de83cfe8c420474e4fbe46b6de87）；「有關」由驗算 c2d1480b9 算，Node 24.15.0。
+門檻：用當時的規則比的，會變的整數和別的值比大小時不看碰不碰得到（D555 (10) 是之後才改的）。
+怎麼數：「有關」照驗算算的 §6：相關的操作、名詞、Lifecycle，加上相關操作的參數和挑的名詞。前面有＋的是另外補數的，同一個「有關」，但參數不自動算。
+「兩邊都有結論」：引擎說成立或不成立，而且驗算確認過（同樣的結論，或重放過）。1783 份成立、2698 份不成立；沒有查完 1569 份，有結論但沒有確認 95 份。
+最後一欄：38 條真實的主張裡，有幾條和它有關。
+
+寫法	有出現	有關	兩邊都有結論	38 條用到
+合成的 Lifecycle	0	0	0	12
+＋mustRun 的 Rule 只有錨點	0	0	0	16
+＋引用 Predicate（運算式裡面）	0	0	0	6
+choices boolean	10	6	3	0
+＋讀狀態 在 主張 until	9	9	3	1
+＋outside free text	6	4	4	0
+＋比相等 boolean	12	7	5	34
+＋outside free integer	22	6	6	0
+＋加減 duration	33	28	6	0
+型別 ref	67	18	7	0
+＋initial instant	57	13	7	0
+欄位 boolean	25	14	9	4
+Lifecycle per lifecycleId	46	30	10	0
+choices integer	20	11	11	0
+＋比大小 算出來的	37	29	11	3
+只有文字的條件	44	37	13	0
+漏寫 effect	66	45	14	0
+＋比大小 text	132	21	14	0
+＋initial text	83	28	15	6
+欄位 ref	67	39	17	3
+一個結果好幾個事件 不同份	48	45	18	0
+definedBy predicate	118	45	19	0
+可以沒有值 boolean	43	33	20	0
+＋happens 在 主張 when	63	63	20	0
+＋initial boolean 沒有值	43	33	20	0
+清單 maxItems	85	46	22	0
+＋happens 在 主張 until	50	50	22	4
+choices fresh boolean	51	44	25	0
+＋outside fixed boolean	107	51	25	0
+＋outside free enum	121	44	26	0
+happens with	64	64	29	2
+＋outside fixed enum	119	50	29	3
+欄位 instant	121	85	30	0
+型別 duration	352	102	33	4
+＋initial duration	352	102	33	4
+主張 for 兩個以上	68	68	34	0
+choices integer min	88	52	36	0
+主張 assume	86	86	36	1
+環境事件 只有文字的條件	128	94	38	0
+＋outside fixed integer	120	98	39	8
+運算 if	94	65	40	0
+＋outside free boolean	182	75	42	22
+choices fresh integer	62	44	44	0
+型別 integer	62	45	45	0
+＋讀狀態 在 permission	114	98	45	0
+＋讀狀態 在 環境事件的條件	149	124	45	0
+決策表輸入 名詞 enum	115	93	47	0
+決策表格子 陣列	111	88	48	0
+主張 until	113	113	49	5
+好幾份 Lifecycle	754	168	54	0
+＋比相等 算出來的	138	119	56	3
+運算 forall	140	126	61	4
+運算 count 有 where	154	135	64	3
+環境事件的條件	269	179	74	0
+outside free	311	125	75	22
+決策表格子 區間	194	155	77	0
+choices text	152	107	79	0
+一個結果好幾個事件 同一份	242	222	80	0
+決策表輸入 名詞 integer	201	162	80	0
+outside fixed	295	182	85	8
+清單 ordered	219	178	85	0
+改清單 change	337	213	90	4
+字面 duration	364	192	91	0
+＋initial text 沒有值	319	127	91	4
+＋happens 在 主張 after	146	146	94	6
+運算 sub	280	238	95	12
+choices integer min max	236	203	96	0
+決策表輸入 Predicate	233	207	96	8
+可以沒有值 text	389	154	105	4
+＋加減 instant	491	262	117	4
+＋讀狀態 在 condition	399	292	118	15
+＋happens 在 主張 never	175	175	119	3
+choices enum	221	177	120	0
+＋比大小 instant	457	261	122	4
+choices 的限制	311	254	127	0
+＋outside increasing instant	1668	293	132	4
+決策表格子 固定的值	327	281	134	8
+＋initial instant 沒有值	815	265	134	4
+可以沒有值 instant	821	270	135	4
+運算 gt	307	270	139	24
+運算 lte	356	321	142	5
+字面 text	396	247	145	0
+讀狀態（條件）	524	394	158	20
+欄位 可以沒有值	726	364	190	0
+好幾個成功結果	477	398	191	8
+決策表	477	398	191	8
+字面 沒有值	680	378	194	0
+＋沒有值（effect）	680	378	194	0
+＋讀狀態 在 主張 never	268	268	200	3
+＋讀狀態 在 主張 when	455	455	203	4
+＋讀狀態 在 主張 after	277	277	207	4
+欄位 text	625	424	212	7
+outside increasing	1668	471	214	4
+可以沒有值 enum	503	403	214	0
+＋initial enum 沒有值	503	403	214	0
+型別 instant	1668	478	220	4
+運算 any	463	421	222	26
+運算 count	604	450	222	4
+主張 for	445	445	233	3
+＋比相等 text	483	416	240	13
+permission	628	508	243	23
+mustRun within+outcome	525	311	249	0
+運算 neq	620	510	263	1
+choices fresh integer min max	597	516	302	0
+字面 enum	754	630	303	7
+choices fresh enum	645	541	306	0
+＋happens 在 主張 assert	423	423	308	9
+whenExists	511	401	310	0
+＋initial integer 沒有值	702	478	310	0
+＋比相等 enum	707	630	311	4
+choices fresh text	541	467	316	13
+欄位 enum	903	679	322	4
+可以沒有值 integer	754	503	329	0
+choices fresh integer min	526	452	362	0
+改清單 remove	743	586	382	6
+欄位 integer	976	698	434	4
+happens outcome	629	629	437	17
+Lifecycle per system	724	571	444	0
+mustRun each 主體	1039	868	462	12
+mustRun outcome	976	659	467	0
+運算 exists	862	763	472	7
+happens	723	723	479	17
+creates	1085	869	504	20
+source environment	1039	818	514	16
+Lifecycle per noun	1904	687	517	0
+運算 lt	1263	867	530	2
+運算 isPresent	1072	860	538	8
+名詞 per lifecycleId	1633	1154	601	20
+mustRun within	1301	905	632	0
+主張種類 recoverability	1233	1233	635	6
+改清單 add	1617	1159	659	8
+環境事件	1638	1079	676	8
+名詞 per noun	1655	955	703	17
+型別 list	1823	1257	711	8
+清單 identity	1823	1257	711	7
+＋initial list	1823	1257	711	8
+＋讀狀態 在 主張 assert	1137	1137	724	10
+＋mustRun 什麼都沒加	1787	1254	766	0
+Lifecycle per 沒寫	1903	1469	785	20
+＋加減 integer	2454	1531	846	12
+運算 add	2437	1514	847	16
+mustRun each 參數	1685	1248	861	4
+型別 enum	2073	1397	861	3
+主張種類 eventually	1226	1226	862	3
+＋比相等 integer	1606	1324	871	12
+主張種類 reachability	1231	1231	932	3
+主張 after	1229	1229	1005	10
+主張 never	1229	1229	1005	10
+主張種類 absence	1229	1229	1005	10
+型別 text	2022	1483	1018	13
+讀狀態（主張）	1616	1616	1037	15
+主張種類 invariant	1226	1226	1047	16
+運算 eq	2041	1726	1109	34
+型別 integer min max	2695	1977	1128	23
+運算 gte	1953	1782	1147	15
+運算 all	2267	1968	1202	24
+whenUnavailable	2772	2296	1488	20
+主張 when	2459	2459	1497	9
+＋比大小 integer	2568	2347	1514	14
+events	3082	2553	1621	20
+型別 integer min	4099	2472	1683	20
+Lifecycle	3958	2691	1732	20
+＋initial integer	4677	2815	1781	13
+params	4241	2791	1884	38
+字面 boolean	4383	3017	2127	34
+condition	4517	3280	2169	33
+字面 integer	4355	3479	2234	13
+mustRun	4425	3441	2269	16
+＋initial boolean	5505	3409	2539	24
+型別 boolean	5745	3556	2618	33
+運算 not	4514	3940	2920	25
+名詞 per system	5119	4141	3142	3
+主張 assert	4916	4916	3476	28
+changes	6009	5206	3608	38

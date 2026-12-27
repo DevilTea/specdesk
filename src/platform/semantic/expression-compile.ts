@@ -1,4 +1,4 @@
-import { describeExpressionPattern, defineExpression, evaluateExpression, evaluateExpressionProperty, formatExpressionUnit, type DefineExpressionResult, type ExpressionComparisonRecord, type ExpressionDefinition, type ExpressionDiagnostic, type ExpressionFormula, type ExpressionInputs, type ExpressionLimits, type ExpressionNoun, type ExpressionOutputValue, type ExpressionPredicateDefinition, type ExpressionProperty, type ExpressionReadTarget, type ExpressionRecordType, type ExpressionUnit, type SourcePath, type ValidatedExpressionDefinition } from 'bedrock/expression'
+import { compileExpressionEvaluation, compileExpressionProperty, describeExpressionPattern, defineExpression, evaluateExpression, evaluateExpressionProperty, formatExpressionUnit, type DefineExpressionResult, type ExpressionComparisonRecord, type ExpressionDefinition, type ExpressionDiagnostic, type ExpressionEvaluationResult, type ExpressionFormula, type ExpressionInputs, type ExpressionLimits, type ExpressionNoun, type ExpressionOutputValue, type ExpressionPredicateDefinition, type ExpressionProperty, type ExpressionPropertyEvaluation, type ExpressionReadTarget, type ExpressionRecordType, type ExpressionUnit, type SourcePath, type ValidatedExpressionDefinition } from 'bedrock/expression'
 
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
@@ -220,6 +220,10 @@ export function closureOf(world: ExpressionWorld, roots: Iterable<string>, extra
 					}
 					break
 				}
+				// 主張的操作和 `for`（17 §2）不是讀到的值，由 `claim-check.ts` 檢查。
+				case 'happens':
+				case 'with':
+				case 'subject': break
 				case 'state': {
 					// Lifecycle 的狀態（D463 (2)）：兩層解析（Lifecycle 和 member、`in` 的狀態在那台 FSM 裡）。
 					const domain = world.stateDomain(reference.target, reference.member)
@@ -351,6 +355,8 @@ function compileContext(closure: Closure, definition: string, hidden: Map<string
 	return {
 		definition,
 		references: [],
+		// 主張的條件（`claim-check.ts`）；寫在別的地方的 `{ happens }` 格式檢查已經拒絕，不會到這裡。
+		happens: true,
 		substitute: (noun, run, inItem) => {
 			const output = computed.nouns.get(noun)
 			if (output !== undefined) return { [computed.outputs.has(output) ? 'formula' : 'noun']: lifecycleCompiledName(output), ...(run === undefined ? {} : { run }) }
@@ -557,7 +563,7 @@ export function localExpressionIssues(id: string, data: JsonObject, limits?: Com
 }
 
 /** validate 的一筆公式和 Predicate 的診斷（等級照 D110、D257）。 */
-export type ExpressionFinding = Diagnostic & Readonly<{ level: 'error' | 'warning' | 'advisory'; kind?: 'checkIncomplete'; target?: string }>
+export type ExpressionFinding = Diagnostic & Readonly<{ level: 'error' | 'warning' | 'advisory'; kind?: 'checkIncomplete' | 'unfinished'; target?: string }>
 
 /**
  * 一條 Rule 的公式和 Predicate 在整個 Workspace 上的檢查（validate；21 §4、D110、D359）：
@@ -719,7 +725,7 @@ export function listSourceText(world: ExpressionWorld, source: StoredListSource)
 }
 
 /** 一個解析不到的引用的診斷（兩層的引用和種類）；一般規則已經報的（名詞、公式、Predicate 不存在或種類不對）是 undefined。 */
-function problemFinding(world: ExpressionWorld, problem: ClosureProblem, level: 'error' | 'warning'): ExpressionFinding | undefined {
+export function problemFinding(world: ExpressionWorld, problem: ClosureProblem, level: 'error' | 'warning'): ExpressionFinding | undefined {
 	const reference = problem.reference
 	if (reference.kind === 'noun' || reference.kind === 'list' || reference.kind === 'typeNoun') {
 		if (problem.reason === 'missing' || problem.reason === 'kind' || problem.reason === 'typeInvalid') return undefined
@@ -846,6 +852,19 @@ function readTarget(closure: Closure, { kind, name }: ExpressionReadTarget): Rea
 	return closure.outputs.has(id) ? { kind: 'output', id } : closure.nouns.has(id) ? { kind: 'noun', id } : undefined
 }
 
+/** 第一次用原本的求值器，第二次起用編譯過的（結果完全相同）：只求一次的不必花時間編譯。 */
+function repeatedly<T>(once: (inputs: unknown) => T, compile: () => (inputs: unknown) => T): (inputs: unknown) => T {
+	let run: ((inputs: unknown) => T) | undefined
+	return (inputs) => {
+		if (run) return run(inputs)
+		run = (next) => {
+			run = compile()
+			return run(next)
+		}
+		return once(inputs)
+	}
+}
+
 export function prepareEvaluation(world: ExpressionWorld, ids: readonly string[], options: Readonly<{ comparisons?: boolean; reads?: boolean; limits?: CompileLimits; replace?: CompiledReplacement }> = {}): PreparedEvaluation {
 	const closure = closureOf(world, ids)
 	if (closure.problems.length > 0) return { ok: false, diagnostics: closure.problems.map(problem => ({ code: 'expression.reference_unresolved', path: problem.reference.path, message: problem.reason === 'typeInvalid' ? `The type of the formula ${world.keyOf(problem.reference.target) ?? problem.reference.target} is not valid (validate says why); fix it before evaluating.` : `The ${problem.reference.kind} reference ${problem.reference.target} in ${problem.reference.definition} does not resolve (${problem.reason}); fix it before evaluating.` })) }
@@ -854,11 +873,22 @@ export function prepareEvaluation(world: ExpressionWorld, ids: readonly string[]
 	const data = compiled.result.data
 	const formulas = ids.filter(id => world.definition(id)?.kind === 'formula').map(lifecycleCompiledName)
 	const predicates = ids.filter(id => world.definition(id)?.kind === 'predicate').map(lifecycleCompiledName)
+	const repeated = new Map<string, (inputs: unknown) => ExpressionEvaluationResult>()
+	/** 不記過程的求值；`sourceOnly` 不同的各編譯一份。 */
+	const plain = (converted: Readonly<Record<string, unknown>>, before: readonly string[]): ExpressionEvaluationResult => {
+		const key = JSON.stringify(before)
+		let run = repeated.get(key)
+		if (!run) {
+			const request = { formulas, predicates, ...(before.length === 0 ? {} : { sourceOnly: before }) }
+			repeated.set(key, run = repeatedly(given => evaluateExpression(data, given, request), () => compileExpressionEvaluation(data, request)))
+		}
+		return run(converted)
+	}
 	const evaluate = (inputs: Readonly<Record<string, unknown>>, sourceOnly: readonly string[] = []): EvaluationOutcome => {
 		const { converted, issues } = convertInputs(world, closure, inputs)
 		if (issues.length > 0) return { ok: false, diagnostics: issues }
 		const before = sourceOnly.map(lifecycleCompiledName).filter(name => Object.hasOwn(compiled.definition.nouns, name))
-		const evaluated = evaluateExpression(data, converted, { formulas, predicates, ...(before.length === 0 ? {} : { sourceOnly: before }), ...(options.comparisons ? { comparisons: true } : {}), ...(options.reads ? { reads: true } : {}) })
+		const evaluated = !options.comparisons && !options.reads ? plain(converted, before) : evaluateExpression(data, converted, { formulas, predicates, ...(before.length === 0 ? {} : { sourceOnly: before }), ...(options.comparisons ? { comparisons: true } : {}), ...(options.reads ? { reads: true } : {}) })
 		if (!evaluated.success) return { ok: false, diagnostics: evaluated.diagnostics.map(diagnostic => inputDiagnostic(world, diagnostic, closure.states)) }
 		const results = new Map<string, EvaluationValue>()
 		for (const [name, item] of Object.entries(evaluated.formulas)) {
@@ -887,6 +917,28 @@ export function prepareEvaluation(world: ExpressionWorld, ids: readonly string[]
 		return { ok: true, results, ...(comparisons ? { comparisons } : {}), ...(reads ? { reads } : {}) }
 	}
 	return { ok: true, nouns: new Set([...closure.nouns].filter(id => !closure.typeOnly.has(id))), outputs: closure.outputs, states: closure.states, evaluate }
+}
+
+/** 不屬於任何 Rule 的一個條件（存放格式的 Predicate，例如一個定義裡的一個比較）在編譯後的定義裡的名稱；和 {@link ANCHOR_ASSUME_NAME} 一樣不會和 ID 衍生的名稱撞名。 */
+const LOOSE_CONDITION_NAME = 'looseCondition'
+
+/**
+ * 只看 Lifecycle 狀態的一個條件（不屬於任何定義）：編譯一次，之後給狀態（{@link stateInputKey} → 狀態的元素 ID）求值。讀到名詞或決策表的輸出、編譯不過時是 undefined；
+ * 求不出值（例如除以零）時 `evaluate` 回 `failed`，輸入不對時是 undefined。
+ */
+export function prepareStateCondition(world: ExpressionWorld, condition: unknown): Readonly<{ states: ReadonlyMap<string, StateVariable>; evaluate: (inputs: Readonly<Record<string, unknown>>) => boolean | 'failed' | undefined }> | undefined {
+	const closure = closureOf(world, [], storedPredicateReferences(condition, '', ''))
+	if (closure.problems.length > 0 || closure.outputs.size > 0 || [...closure.nouns].some(id => !closure.typeOnly.has(id))) return undefined
+	const compiled = compileDefinitions(world, closure, undefined, { predicates: { [LOOSE_CONDITION_NAME]: condition } })
+	if (!compiled.result.valid) return undefined
+	const { data } = compiled.result
+	return { states: closure.states, evaluate: (inputs) => {
+		const { converted, issues } = convertInputs(world, closure, inputs)
+		if (issues.length > 0) return undefined
+		const evaluated = evaluateExpression(data, converted, { formulas: [], predicates: [LOOSE_CONDITION_NAME] })
+		const result = evaluated.success ? evaluated.predicates[LOOSE_CONDITION_NAME] : undefined
+		return result?.status === 'value' ? result.value : result?.status === 'failed' ? 'failed' : undefined
+	} }
 }
 
 /**
@@ -1004,10 +1056,13 @@ export function prepareEffect(world: ExpressionWorld, effect: RuleEffect, limits
 		const type = compiled.definition.nouns?.[lifecycleCompiledName(noun)]?.type
 		if (type) placeholders[lifecycleCompiledName(noun)] = placeholderOf(type)
 	}
+	const recorded = record ? { comparisons: true, reads: true } : {}
+	const evaluateEffect = (given: unknown): ExpressionPropertyEvaluation => evaluateExpressionProperty(handle, EFFECT_PROPERTY_NAME, given, recorded)
+	const evaluate = record ? evaluateEffect : repeatedly(evaluateEffect, () => compileExpressionProperty(handle, EFFECT_PROPERTY_NAME))
 	const apply = (inputs: Readonly<Record<string, unknown>>): EffectApplication => {
 		const { converted, issues } = convertInputs(world, closure, inputs)
 		if (issues.length > 0) return { status: 'failed', message: issues.map(issue => issue.message).join('; ') }
-		const result = evaluateExpressionProperty(handle, EFFECT_PROPERTY_NAME, { ...placeholders, ...converted }, record ? { comparisons: true, reads: true } : {})
+		const result = evaluate({ ...placeholders, ...converted })
 		if (!result.success) {
 			const missing = result.diagnostics.filter(diagnostic => diagnostic.code === 'INPUT_MISSING').flatMap(diagnostic => typeof diagnostic.path[0] === 'string' ? [lifecycleElementIdOfName(diagnostic.path[0]) ?? diagnostic.path[0]] : [])
 			if (missing.length > 0) return { status: 'missing', nouns: missing }
@@ -1283,8 +1338,8 @@ export function definitionText(world: ExpressionWorld, id: string): string | und
 	return definition.element.formula ? `${label} = ${text.expression(definition.element.formula.expression)}` : `${label} ⇔ ${text.predicate(definition.element.predicate?.predicate)}`
 }
 
-/** {@link definitionText} 的寫法，給任何存放的運算式和條件用（`effect` 的 `set`，`effect-views.ts`）；`items` 是所在的那一筆。 */
-export function storedExpressionText(world: ExpressionWorld): Readonly<{ expression: (value: unknown, items?: ReachedItem) => string; predicate: (value: unknown, items?: ReachedItem) => string }> {
+/** {@link definitionText} 的寫法，給任何存放的運算式和條件用（`effect` 的 `set`，`effect-views.ts`）；`items` 是所在的那一筆。`other` 先看一個條件，回得出文字時用它的（主張，`state-model-views.ts`）。 */
+export function storedExpressionText(world: ExpressionWorld, other?: (value: Readonly<Record<string, unknown>>, expression: (value: unknown, items?: ReachedItem) => string, items: ReachedItem | undefined) => string | undefined): Readonly<{ expression: (value: unknown, items?: ReachedItem) => string; predicate: (value: unknown, items?: ReachedItem) => string }> {
 	const name = (target: string): string => {
 		const noun = world.noun(target)
 		if (noun) return typeof noun.data.title === 'string' ? noun.data.title : (world.keyOf(target) ?? target)
@@ -1387,6 +1442,8 @@ export function storedExpressionText(world: ExpressionWorld): Readonly<{ express
 	}
 	const predicate = (value: unknown, items?: ReachedItem): string => {
 		if (!isRecord(value)) return '?'
+		const written = other?.(value, node, items)
+		if (written !== undefined) return written
 		if (typeof value.predicate === 'string') return name(value.predicate)
 		const args = Array.isArray(value.args) ? value.args : []
 		switch (value.op) {

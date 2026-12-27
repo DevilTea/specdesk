@@ -1,0 +1,5 @@
+// 對照：S58、84、S06、12 的原文是不是都寫進 JSON 了；和門檻、within 的歸零
+import { n,f,op,int,en,dur,bool,eq,not,all,any,T,Int,Nat,Inst,Dur,list,Bool,noun,rule,operation,A,ok,bad,eff,cond,must,claim,run } from './b.mjs'
+// 1b：清理做了也看得出時間停在 15 分
+const tick=(extra)=>[noun('tokens',list({id:T,expiresAt:Inst},{identity:'id'}),{initial:[]}),noun('now',Inst,{outside:'increasing'}),noun('lifetime',Dur,{initial:'PT1H'}),noun('newId',T),noun('done',Bool,{initial:false}),operation('issue',['now'],[ok('issued',['tokens'],{choices:[{noun:'newId',fresh:true}]})]),eff('issue','issued',{tokens:{edit:{add:[{record:{id:n('newId'),expiresAt:op('add',n('now'),n('lifetime'))}}]}}}),operation('ping',[],[ok('pinged',['done'])]),eff('ping','pinged',{done:bool(true)}),...extra,claim({kind:'eventually',when:{op:'exists',list:'tokens',as:'t'},assert:any({op:'exists',list:'tokens',as:'t',holds:op('gte',n('now'),f('t','expiresAt'))},eq(n('done'),bool(false)))})]
+run('token 發出、ping 過之後，最後一定會到期（沒有期限）',tick([]),{names:1});run('加「ping 15 分鐘內一定會做」',tick([must('ping',{within:'PT15M'})]),{names:1})

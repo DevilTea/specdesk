@@ -196,11 +196,11 @@ function scalarToStored(value: unknown, type: StoredScalarType | ValueType | und
  * key 檢視的值換成存放的寫法（批次寫入用）：enum 寫傳輸值或 ID，list 的欄位以 `key`（比對不分大小寫，D374）或欄位 ID 為 key，狀態寫 `key` 或 ID。
  * `{ fixture }`、boolean、數值照原樣交給寫入時的檢查。解析不到的回報在 `problems`（相對於這個值的 JSON pointer 片段）。
  */
-export function keyToStoredValue(value: unknown, info: ExampleColumnInfo | undefined): Readonly<{ value: unknown; problems: readonly Readonly<{ at: readonly (string | number)[]; message: string }>[] }> {
+export function keyToStoredValue(value: unknown, info: ExampleColumnInfo | undefined): Readonly<{ value: unknown; problems: readonly Readonly<{ at: readonly (string | number)[]; message: string; repeated?: true }>[] }> {
 	const type = info?.type
 	if (!type) return { value, problems: [] }
 	if ((type.type === 'list' || type.type === 'record') && !isFixtureValue(value)) {
-		const problems: { at: (string | number)[]; message: string }[] = []
+		const problems: { at: (string | number)[]; message: string; repeated?: true }[] = []
 		const converted = mapTypedValue(value, type, info?.lists, {
 			field: (name, fields) => fields.find(candidate => candidate.id === name) ?? fields.find(candidate => candidate.key.toLowerCase() === name.toLowerCase()),
 			name: field => field.id,
@@ -210,7 +210,7 @@ export function keyToStoredValue(value: unknown, info: ExampleColumnInfo | undef
 				return result.value
 			},
 			unknown: (name, fields, path) => problems.push({ at: [...path], message: `${JSON.stringify(name)} is not a field of the noun ${info!.display} (${fields.map(candidate => candidate.key).join(', ')}); write a field key or field ID (D358).` }),
-			repeated: (field, path) => problems.push({ at: [...path], message: `This value gives the field ${field.key} more than once; write it once (D358).` }),
+			repeated: (field, path) => problems.push({ at: [...path], message: `This value gives the field ${field.key} more than once; write it once (D358).`, repeated: true }),
 		})
 		return { value: converted, problems }
 	}

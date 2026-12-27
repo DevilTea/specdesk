@@ -114,10 +114,11 @@ function tableCheck(world: ExpressionWorld, table: WorldDecisionTable, lifecycle
  * - `free`：分析超過預算、但知道表沒有缺口也沒有矛盾：每個輸入都有值，只是寫不出是哪個，輸出當成自由的值（證明成立照樣成立，反例可能不是真的）。
  * - `expression`：同一件事寫成由表的輸入算出的式子（{@link decidedValue}），性質用（D542）：`undecided` 的輸入也算得出一個值，用的一方要另外排除。寫不出來時沒有。
  * - `possible`：輸入在表決定得出值的區域或 `undecided` 裡；不成立的是宣告成 `infeasible` 的組合和走不到的狀態，不會發生。沒有寫的是每一組都可能。
+ * - `impossible`：宣告成 `infeasible` 的組合。照給的值看表時（例子列）那裡也沒有答案；`free` 時也有，這個不靠分析。
  * - `options`：寫成 `expression` 的每個值和它的區域；式子太大時，拿來算一組輸入的答案（`table-outputs.ts`）。
  * - `values`：表決定得出的每一個值（編譯後的寫法），重放時逐一試（{@link replayOnce}）；寫不出來時沒有。
  */
-export type OutputFacts = Readonly<{ constraint?: unknown; undecided?: unknown; why?: string; free?: string; expression?: unknown; possible?: unknown; options?: readonly DecidedRegion[]; values?: readonly (string | boolean)[] }>
+export type OutputFacts = Readonly<{ constraint?: unknown; undecided?: unknown; why?: string; free?: string; expression?: unknown; possible?: unknown; impossible?: unknown; options?: readonly DecidedRegion[]; values?: readonly (string | boolean)[] }>
 /** 表決定的一個值（輸入的寫法，enum 是編譯後的名稱）和決定它的輸入。 */
 export type DecidedRegion = Readonly<{ value: string | boolean; region: unknown }>
 
@@ -130,18 +131,20 @@ export async function outputFacts(world: ExpressionWorld, outputId: string, life
 	if (!output || !check?.compiled || !type || !analysis) return { undecided: TRUE, why: `${shown} is not valid or was deleted (validate reports it), so the output has no value` }
 	if (definitionGraph(world).cycles.some(cycle => cycle.nodes.some(node => node.kind === 'table' && node.id === output.table.id))) return { undecided: TRUE, why: `${shown} depends on itself (validate reports it), so the output has no value` }
 	if (check.compiled.columns.some(column => column.kind === 'operation')) return { undecided: TRUE, why: `${shown} has an operation column, which has a value only for the operation under test` }
-	const groups = analysis.outputs?.[outputId]
-	if (analysis.status !== 'complete' || !groups) {
-		const reason = `the analysis of ${shown} did not finish`
-		return analysis.gap.exists === false && analysis.contradiction.exists === false ? { free: reason } : { undecided: TRUE, why: `${reason}, and it has or may have inputs without a single answer` }
-	}
 	const inputs = new Map((check.compiled.table.inputs as readonly Readonly<{ id: string; source: Readonly<{ member?: readonly string[] }> }>[]).map(column => [column.id, column.source.member]))
 	const columns = new Map<string, ColumnSource>(check.compiled.columns.map((column) => {
 		const member = inputs.get(column.id)
 		return [column.id, { source: { kind: column.kind, target: column.target, ...(member ? { member } : {}) }, type: column.type }]
 	}))
-	const defined = columnsDefined(world, columns.values())
 	const region = (boxes: StoredRegion) => regionPredicate(columns, boxes)
+	const infeasible = (check.compiled.table.infeasible ?? []) as readonly Readonly<{ when: StoredRegion[number] }>[]
+	const impossible = infeasible.length === 0 ? {} : { impossible: region(infeasible.map(item => item.when)) }
+	const groups = analysis.outputs?.[outputId]
+	if (analysis.status !== 'complete' || !groups) {
+		const reason = `the analysis of ${shown} did not finish`
+		return analysis.gap.exists === false && analysis.contradiction.exists === false ? { free: reason, ...impossible } : { undecided: TRUE, why: `${reason}, and it has or may have inputs without a single answer` }
+	}
+	const defined = columnsDefined(world, columns.values())
 	const gaps = analysis.gaps ?? []
 	const contradicted = (analysis.contradictions ?? []).flatMap(group => group.region)
 	// 欄讀到的值求不出時先停在這裡，後面的區域才不會求到它。
@@ -153,12 +156,13 @@ export async function outputFacts(world: ExpressionWorld, outputId: string, life
 	const options = decided.map(item => ({ value: given(item.value as string | boolean), region: item.region }))
 	const values = [...new Set(options.map(item => item.value))]
 	// 缺口只算走得到的狀態，所以有 Lifecycle 欄時也可能有哪裡都不在的輸入。
-	const total = (check.compiled.table.infeasible ?? []).length === 0 && !check.compiled.columns.some(column => column.kind === 'lifecycle')
+	const total = infeasible.length === 0 && !check.compiled.columns.some(column => column.kind === 'lifecycle')
 	return {
 		constraint: either(decided.map(({ value, region: inside }) => allOf([conditionPredicate({ output: outputId }, type, value), inside]))),
 		values,
 		...(decided.length === 0 ? {} : { expression: decidedValue(defined, decided.map(item => ({ value: valueLiteral(type, item.value), region: item.region }))), options }),
 		...(total ? {} : { possible: either(decided.map(item => item.region)) }),
+		...impossible,
 		...(unanswered === undefined ? {} : { undecided, why: unanswered.why }),
 	}
 }
@@ -182,14 +186,19 @@ function decidedValue(defined: unknown, options: readonly Readonly<{ value: unkn
 /**
  * 一組引用在哪些輸入上求不出（D495 (1)）：讀到的決策表輸出（遞移：上游的表、由輸出算出的名詞）有任何一個沒有單一答案，或讀到定義算不出來的名詞。都求得出時是
  * undefined。照求值的規則（`examples-check.ts`）：讀到的值有一個求不出，整個 Predicate 或運算式就求不出，不看 `if`、`any` 會不會用到它。
+ * `impossible`：宣告成 `infeasible` 的組合也算（證明不看那些輸入，例子列照給的值求值）。
  */
-export async function undecidedIn(world: ExpressionWorld, references: readonly ExpressionReference[], lifecycles: LifecycleDomainResolver): Promise<Undecided | undefined> {
+export async function undecidedIn(world: ExpressionWorld, references: readonly ExpressionReference[], lifecycles: LifecycleDomainResolver, options: Readonly<{ impossible?: true }> = {}): Promise<Undecided | undefined> {
 	const reads = outputsRead(world, references)
 	if ('reason' in reads) return { predicate: TRUE, why: reads.reason }
 	const parts: unknown[] = []
 	let why: string | undefined
 	for (const id of [...reads.outputs].sort()) {
 		const facts = await outputFacts(world, id, lifecycles)
+		if (options.impossible && facts.impossible !== undefined) {
+			parts.push(facts.impossible)
+			why ??= `the decision table of the output ${outputName(world, id)} declares some inputs impossible`
+		}
 		if (facts.undecided === undefined) continue
 		parts.push(facts.undecided)
 		why ??= facts.why

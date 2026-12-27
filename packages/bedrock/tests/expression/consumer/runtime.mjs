@@ -4,7 +4,7 @@ function assert(condition, message) {
 	if (!condition)
 		throw new Error(message)
 }
-const expected = ['DEFAULT_EXPRESSION_LIMITS', 'DEFAULT_EXPRESSION_MUTANT_LIMIT', 'DEFAULT_EXPRESSION_PROOF_LIMITS', 'DEFAULT_EXPRESSION_SAMPLING', 'EXPRESSION_FORMAT_VERSION', 'EXPRESSION_UNICODE_VERSION', 'MIN_CHECKED_SAMPLES', 'analyzeExpressionBranches', 'analyzeExpressionMonotonicity', 'analyzeExpressionRanges', 'assessExpressionMutants', 'canonicalExpressionDecimal', 'checkExpression', 'checkExpressionShape', 'compareExpressionValue', 'defineExpression', 'describeExpressionPattern', 'evaluateExpression', 'evaluateExpressionFollowUp', 'evaluateExpressionProperty', 'expressionValueSchema', 'findExpressionBoundaryInputs', 'formatExpressionUnit', 'generateExpressionMutants', 'getExpressionComparisons', 'getExpressionDependencies', 'normalizeExpressionUnit', 'parseExpressionDuration', 'parseExpressionInstant', 'proveExpression', 'sampleExpression']
+const expected = ['DEFAULT_EXPRESSION_LIMITS', 'DEFAULT_EXPRESSION_MUTANT_LIMIT', 'DEFAULT_EXPRESSION_PROOF_LIMITS', 'DEFAULT_EXPRESSION_SAMPLING', 'EXPRESSION_FORMAT_VERSION', 'EXPRESSION_UNICODE_VERSION', 'MIN_CHECKED_SAMPLES', 'UNKNOWN_VALUE', 'analyzeExpressionBranches', 'analyzeExpressionMonotonicity', 'analyzeExpressionRanges', 'assessExpressionMutants', 'canonicalExpressionDecimal', 'checkExpression', 'checkExpressionShape', 'compareExpressionValue', 'compileExpressionEvaluation', 'compileExpressionProperty', 'compileUncertainExpressionEvaluation', 'compileUncertainExpressionProperty', 'countExpressionPatternTexts', 'defineExpression', 'describeExpressionPattern', 'evaluateExpression', 'evaluateExpressionFollowUp', 'evaluateExpressionProperty', 'expressionValueSchema', 'findExpressionBoundaryInputs', 'formatExpressionUnit', 'generateExpressionMutants', 'getExpressionComparisons', 'getExpressionDependencies', 'normalizeExpressionUnit', 'parseExpressionDuration', 'parseExpressionInstant', 'proveExpression', 'sampleExpression']
 assert(JSON.stringify(Object.keys(api)
 	.sort()) === JSON.stringify(expected), `Unexpected public exports: ${Object.keys(api)}`)
 const money = value => ({ literal: { type: 'money', currency: 'TWD', value } })
@@ -24,6 +24,9 @@ assert(checked.valid, 'Definition failed')
 const result = api.evaluateExpression(checked.data, { items: [{ unitPrice: '999', quantity: '1' }], coupon: '0' })
 assert(result.success && result.formulas.total.status === 'value' && result.formulas.total.value.value === '1079', 'Total failed')
 assert(result.predicates.couponWithinSubtotal.value === true, 'Predicate failed')
+const compiled = api.compileExpressionEvaluation(checked.data)
+assert(JSON.stringify(compiled({ items: [{ unitPrice: '999', quantity: '1' }], coupon: '0' })) === JSON.stringify(result), 'Compiled evaluation failed')
+assert(api.compileUncertainExpressionEvaluation(checked.data)({ items: [{ unitPrice: '999', quantity: '1' }], coupon: api.UNKNOWN_VALUE }).predicates.couponWithinSubtotal.status === 'unknown', 'Three-valued evaluation failed')
 assert(api.getExpressionDependencies(checked.data).dependents.coupon.includes('formula:total'), 'Dependencies failed')
 const unproven = api.proveExpression(checked.data, 'couponWithinSubtotal')
 assert(unproven.status === 'incomplete' && unproven.reason === 'unbounded-list' && unproven.diagnostics[0].code === 'PROOF_UNSUPPORTED', 'Proof over an unbounded list must be incomplete')

@@ -29,7 +29,7 @@ import { columnReferences, computedNouns, outputName, outputReads } from './outp
 import { operationChoices, outcomeEventsRepaired, outcomeRepaired, outcomeReturns, returnedNouns, type StoredOutcome, type StoredOutcomeEvent } from './operation'
 import { unpickedByEffect } from './operation-choices'
 import { operationOutcomeSources, type OutcomeSource } from './operation-composition'
-import { firstUnavailable, lifecycleReach, replacementsFrom, resolveUnavailable, type EventAvailability, type LifecycleReach } from './operation-lifecycle'
+import { creatorsOf, firstUnavailable, leadsTo, lifecycleReach, replacementsFrom, resolveUnavailable, type EventAvailability, type LifecycleReach } from './operation-lifecycle'
 import { nounUses, returnedReadByConditions, returnedReadByEffect, returnWritable } from './operation-returns'
 import { callParams, jointEffect, operationAnchoredRules } from './operation-under-test'
 
@@ -177,7 +177,7 @@ export type PremiseScope = Readonly<{ keep: ReadonlySet<number>; given: boolean;
 /** 前提的一個部分：一個來源，或一張表宣告不可能的組合（`infeasible`，和表的列分開）。`shown` 是訊息裡怎麼稱呼它，`rank` 是它可能給的失敗裡最前面的位置，宣告不可能的組合是 -1：給得越前面，擋住的結果越多。 */
 export type SelectionPart = Readonly<{ shown: string; infeasible: boolean; rank: number }>
 /**
- * `routed`：這個結果的前提看不看事件；`givers`：給它、或給它換掉的結果（`whenUnavailable`）的部分：失敗的結果是可能給它的來源，好幾個 `success` 是可能給其中一個的來源。
+ * `routed`：這個結果的前提看不看事件；`givers`：給它、或給它換掉的結果（`whenUnavailable`、`whenExists`）的部分：失敗的結果是可能給它的來源，好幾個 `success` 是可能給其中一個的來源。
  * `replaces`：它換掉的結果。
  */
 export type SelectionParts = Readonly<{ parts: readonly SelectionPart[]; routed: (outcome: string) => boolean; givers: (outcome: string) => readonly number[]; replaces: (outcome: string) => boolean; premise: (outcome: string, scope?: PremiseScope) => Extract<OutcomePremise, { status: 'complete' }> }>
@@ -197,7 +197,7 @@ export async function selectionParts(world: ExpressionWorld, operationId: string
 		...declared.map(({ shown }) => ({ shown, infeasible: true, rank: -1 })),
 	]
 	const routes: RouteCache = new Map()
-	const starts = new Map(operation.outcomes.map(outcome => [outcome.id, operation.outcomes.filter(start => start.source !== 'environment' && replacementsFrom(operation, [start.id]).has(outcome.id))]))
+	const starts = new Map(operation.outcomes.map(outcome => [outcome.id, operation.outcomes.filter(start => start.source !== 'environment' && leadsTo(operation, start.id, outcome.id))]))
 	const givers = new Map([...starts].map(([outcome, from]) => {
 		const given = new Set(from.flatMap(start => start.kind === 'failure' ? [start.id] : successes.length > 1 ? successes : []))
 		return [outcome, sources.flatMap((source, index) => [...given].some(id => may(source, id)) ? [index] : [])]
@@ -210,7 +210,7 @@ export async function selectionParts(world: ExpressionWorld, operationId: string
 	}
 	return {
 		parts,
-		routed: outcome => operation.outcomes.some(item => (item.events ?? []).length > 0 && (item.id === outcome || replacementsFrom(operation, [item.id]).has(outcome))),
+		routed: outcome => operation.outcomes.some(item => (item.events ?? []).length > 0 && leadsTo(operation, item.id, outcome)),
 		givers: outcome => givers.get(outcome) ?? [],
 		replaces: outcome => (starts.get(outcome) ?? []).some(start => start.id !== outcome),
 		premise: (outcome, scope) => {
@@ -237,8 +237,9 @@ function premiseIn(world: ExpressionWorld, operation: WorldOperation, compositio
 	const certain: unknown[] = []
 	const possible: unknown[] = []
 	const open: Undecided[] = []
-	for (const start of operation.outcomes) {
-		const reached = routeTo(world, operation, start, outcomeId, routes)
+	// 要建立的主體已經有了時，換成 `whenExists` 指的這個結果（17 §1.4 第 3 點）：有沒有已經有了，一次呼叫看不出來，所以選到建立它的結果的每一組輸入都可能是這個結果。
+	const ends = [outcomeId, ...creatorsOf(operation, outcomeId)]
+	for (const { start, reached } of operation.outcomes.flatMap(start => ends.map(end => ({ start, reached: routeTo(world, operation, start, end, routes) })))) {
 		if (reached === undefined) continue
 		const chosen = selectionOf(operation, composition, start, given)
 		const selection: Selection = blind ? { certain: FALSE, possible: chosen.possible, undecided: composition.unlisted } : chosen

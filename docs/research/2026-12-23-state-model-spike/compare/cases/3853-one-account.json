@@ -1,0 +1,186 @@
+[
+ {
+  "kind": "noun",
+  "data": {
+   "key": "acc",
+   "type": {
+    "type": "enum",
+    "values": [
+     "A"
+    ]
+   }
+  }
+ },
+ {
+  "kind": "noun",
+  "data": {
+   "key": "cnt",
+   "type": {
+    "type": "integer",
+    "min": "0",
+    "max": "2"
+   },
+   "initial": "1",
+   "per": {
+    "noun": "acc"
+   }
+  }
+ },
+ {
+  "kind": "noun",
+  "data": {
+   "key": "done",
+   "type": {
+    "type": "boolean"
+   },
+   "initial": false,
+   "per": "system"
+  }
+ },
+ {
+  "kind": "operation",
+  "data": {
+   "key": "go",
+   "params": [
+    "acc"
+   ],
+   "outcomes": [
+    {
+     "key": "ok",
+     "kind": "success",
+     "changes": [
+      "cnt"
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "kind": "operation",
+  "data": {
+   "key": "finish",
+   "params": [
+    "acc"
+   ],
+   "outcomes": [
+    {
+     "key": "no",
+     "kind": "failure",
+     "changes": []
+    },
+    {
+     "key": "ok",
+     "kind": "success",
+     "changes": [
+      "done"
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "kind": "rule",
+  "data": {
+   "anchors": [
+    {
+     "operationId": "go",
+     "kind": "effect",
+     "outcome": "ok"
+    },
+    {
+     "operationId": "go",
+     "kind": "mustRun"
+    }
+   ],
+   "expression": {
+    "effects": [
+     {
+      "outcome": "ok",
+      "set": {
+       "cnt": {
+        "op": "add",
+        "args": [
+         {
+          "noun": "cnt"
+         },
+         {
+          "literal": {
+           "type": "integer",
+           "value": "1"
+          }
+         }
+        ]
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "kind": "rule",
+  "data": {
+   "anchors": [
+    {
+     "operationId": "finish",
+     "kind": "condition",
+     "outcome": "no",
+     "predicate": "p"
+    },
+    {
+     "operationId": "finish",
+     "kind": "effect",
+     "outcome": "ok"
+    }
+   ],
+   "expression": {
+    "predicates": {
+     "p": {
+      "predicate": {
+       "op": "lt",
+       "args": [
+        {
+         "noun": "cnt"
+        },
+        {
+         "literal": {
+          "type": "integer",
+          "value": "1"
+         }
+        }
+       ]
+      }
+     }
+    },
+    "effects": [
+     {
+      "outcome": "ok",
+      "set": {
+       "done": {
+        "literal": {
+         "type": "boolean",
+         "value": true
+        }
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "kind": "rule",
+  "data": {
+   "expression": {
+    "claims": {
+     "c": {
+      "kind": "eventually",
+      "assert": {
+       "noun": "done"
+      }
+     }
+    }
+   }
+  }
+ }
+]

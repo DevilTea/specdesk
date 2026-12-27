@@ -13,12 +13,13 @@ import { decisionTableCheckView, type DecisionTableCheckView } from './decision-
 import { decisionTableColumnNames, decisionTableKeyView, decisionTableRegionNaming, type DecisionTableColumnName, type LifecycleModelLookup } from './decision-table-key-view'
 import { EXAMPLES_FIELD } from './examples'
 import type { NounReferences, ScenarioBoundary } from './node-extras'
-import type { ExampleLifecycleLookup } from './examples-columns'
+import { exampleColumnInfo, storedToKeyValue, type ExampleLifecycleLookup } from './examples-columns'
 import { exampleRowResults, type ExampleFixture, type ExampleRowResult } from './examples-check'
 import { examplesColumnInfos, examplesColumnNames, examplesColumnViews, examplesKeyView, type ExampleColumnName } from './examples-key-view'
 import { ruleExpressionKeyView } from './expression-key-view'
 import type { ClaimGate } from './claim-plan'
 import { nounView, ruleDefinitionContents, rulePropertyContents, withClaimChecks, type DefinitionView, type NounView, type PropertyView } from './expression-reads'
+import type { ClaimView } from './state-model-views'
 import { ruleDataVersions, type DataVersions } from './text-patterns'
 import { ExpressionWorld, worldFromSource, type WorldResource } from './expression-world'
 import { FragmentDisplay } from './fragment-display'
@@ -31,6 +32,7 @@ import { decorateLifecycleRefs, decorateStateRefs, type LifecycleModelSource } f
 import { readSemanticNode, type SemanticNodeRead, type SemanticSource } from './nodes'
 import { statementUnmarkedNumbers, type UnmarkedNumbers } from './normalization'
 import { resolveName, sourceNameTable } from './names'
+import { INITIAL_FIELD } from './noun-state'
 import { nounTypeKeyView, typeReferences } from './noun-type'
 import { operationUnderTest } from './operation-under-test'
 import { DEFINED_BY_FIELD, definedByOf } from './defined-by'
@@ -90,7 +92,7 @@ import {
  *   24 §1「讀寫工具接受和回傳名稱」，只看沒有刪除的名詞，D341）。大綱在 Scenario 之後列出名詞（`key`、`title`）；搜尋也找 `key`、
  *   `title` 和 `definition` 的文字（不分大小寫）。
  * - **操作**（D463）：和名詞一樣用 ID 或 `key` 讀，大綱在名詞之後列出（`key`、`title`）；搜尋也找結果的 `key`、`title`。讀取時 `params`、結果的 `changes`、`returns` 寫
- *   `{ id, key }`（名詞的 `key`），結果觸發的事件寫 `{ id, key }`，`whenUnavailable` 寫結果的 `key`（`operation.ts` 的 `operationKeyView`），原樣寫回時存放的內容相同。
+ *   `{ id, key }`（名詞的 `key`），結果觸發的事件寫 `{ id, key }`，`whenUnavailable`、`whenExists` 寫結果的 `key`（`operation.ts` 的 `operationKeyView`），原樣寫回時存放的內容相同。
  */
 
 /** 用 ID 讀得到的節點種類：五種語意節點和 Lifecycle。 */
@@ -191,6 +193,10 @@ export type SemanticNodeView = Readonly<{
 	unmarkedNumbers?: readonly UnmarkedNumbers[]
 	/** Rule 才有、而且有作者撰寫的性質時才有（W-03g2，D361）：每個性質檢查到哪裡。 */
 	properties?: readonly PropertyView[]
+	/** Rule 才有，而且有主張、讀取的人附上索引時才有（17 §9.4，`state-model-views.ts`）：每一條主張說的是什麼。 */
+	claims?: readonly ClaimView[]
+	/** 名詞才有，讀取的人附上索引時才有：存下來，但不知道一開始的值（17 §9.4〔推得：D563〕）；`data.initial` 是 `null` 時是「沒有值」，不是這個。 */
+	initialUnknown?: true
 	/** Rule 才有：它的公式、Predicate、性質、效果和決策表用到的 Unicode 資料的版本（D500）；沒有用到時沒有。 */
 	dataVersions?: DataVersions
 	/**
@@ -343,10 +349,10 @@ export async function readNodeContentByKey(source: SemanticSource, key: string, 
 	return { ...found, view: found.view, diagnostics: [...skipped, ...found.diagnostics] }
 }
 
-/** 操作的讀取檢視（見檔頭）：名詞的 `key` 讀不到（不存在、讀不懂）時只有 `id`。 */
-async function operationReadView(source: SemanticSource, data: JsonObject): Promise<JsonObject> {
+/** 名詞的 ID 換成 `{ id, key }`；`key` 讀不到（不存在、讀不懂）時只有 `id`。 */
+function nounRefs(source: SemanticSource): (value: unknown) => Promise<JsonValue> {
 	const keys = new Map<string, string | undefined>()
-	const ref = async (value: unknown): Promise<JsonValue> => {
+	return async (value) => {
 		if (typeof value !== 'string' || !isUuidV7(value)) return value as JsonValue
 		if (!keys.has(value)) {
 			const stored = await source.collection('noun').read(value).catch((error: unknown) => {
@@ -358,6 +364,16 @@ async function operationReadView(source: SemanticSource, data: JsonObject): Prom
 		const key = keys.get(value)
 		return key === undefined ? { id: value } : { id: value, key }
 	}
+}
+
+/** 名詞、Lifecycle 的 `per`（17 §9.1）：`nounId` 寫 `{ id, key }`，其他照存放的。 */
+async function perReadView(source: SemanticSource, per: JsonValue): Promise<JsonValue> {
+	return isRecord(per) && Object.hasOwn(per, 'nounId') ? { ...per, nounId: await nounRefs(source)(per.nounId) } as JsonObject : per
+}
+
+/** 操作的讀取檢視（見檔頭）。 */
+async function operationReadView(source: SemanticSource, data: JsonObject): Promise<JsonObject> {
+	const ref = nounRefs(source)
 	const list = async (value: unknown): Promise<JsonValue> => Array.isArray(value) ? Promise.all(value.map(ref)) : value as JsonValue
 	const out: Record<string, JsonValue> = { ...data }
 	if (Object.hasOwn(data, 'params')) out.params = await list(data.params)
@@ -486,9 +502,13 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 				pending.push(...typeReferences(stored.data.type).map(reference => reference.target))
 			}
 			data.type = nounTypeKeyView(read.data.type, noun => resources.find(resource => resource.id === noun)?.data.type)
-			typed = nounView(new ExpressionWorld(resources), id)
+			const world = new ExpressionWorld(resources)
+			typed = nounView(world, id)
+			// 一開始的值（17 §9.1）和例子列的一格同一種寫法。
+			if (Object.hasOwn(read.data, INITIAL_FIELD)) data.initial = storedToKeyValue(read.data.initial, exampleColumnInfo({ noun: id }, world, () => undefined)) as JsonValue
 		}
-		// 操作（D463）：`params`、`changes`、`returns` 寫 `{ id, key }`，`whenUnavailable` 寫結果的 `key`。
+		if (kind === 'noun' && read.data.per !== undefined) data.per = await perReadView(source, read.data.per)
+		// 操作（D463）：`params`、`changes`、`returns` 寫 `{ id, key }`，`whenUnavailable`、`whenExists` 寫結果的 `key`。
 		if (kind === 'operation') Object.assign(data, await operationReadView(source, data as JsonObject))
 		// 由定義算出的名詞（D468，`defined-by-key-view.ts`）：`definedBy` 寫回會解析回同一個 ID 時寫名稱（輸出寫 `<表>.<輸出>`）。
 		if (kind === 'noun' && Object.hasOwn(read.data, DEFINED_BY_FIELD)) data.definedBy = await definedByReadView(source, id, read, skipped)
@@ -531,7 +551,8 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 		const views = model && options.lifecycleViews !== undefined && options.lifecycleViews.length > 0 && lifecycle.check.status !== 'invalid'
 			? keyedLifecycleViews(model, options.lifecycleViews)
 			: undefined
-		return { view: { node: { kind: LIFECYCLE_RESOURCE_KIND, id, deleted: lifecycle.deleted, data: model ? lifecycleKeyView(model.doc) : lifecycle.data }, resource: refOf(LIFECYCLE_RESOURCE_KIND, lifecycle), diagnostics: invalid, lifecycle: check, ...(views ? { lifecycleViews: views } : {}) }, diagnostics: skipped }
+		const data = model ? lifecycleKeyView(model.doc) : lifecycle.data
+		return { view: { node: { kind: LIFECYCLE_RESOURCE_KIND, id, deleted: lifecycle.deleted, data: data.per === undefined ? data : { ...data, per: await perReadView(source, data.per) } }, resource: refOf(LIFECYCLE_RESOURCE_KIND, lifecycle), diagnostics: invalid, lifecycle: check, ...(views ? { lifecycleViews: views } : {}) }, diagnostics: skipped }
 	}
 	return { diagnostics: skipped }
 }

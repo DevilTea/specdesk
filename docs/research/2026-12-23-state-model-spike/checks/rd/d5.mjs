@@ -1,0 +1,7 @@
+import {n,f,op,int,en,dur,eq,not,all,any,T,Nat,Int,Inst,Dur,list,enumT,Bool,noun,rule,operation,A,ok,bad,happens,st,eff,cond,must,claim,ask,env,ex,bool,absent,is,lc,txt} from './h.mjs'
+// C4：版本數上限 500，存版本時忘了檢查；操作的 invariant 照 §5.4 怎麼降級
+const ver=[noun('versions',list({id:T},{identity:'id'}),{initial:[]}),noun('versionLimit',{type:'integer',min:'1'},{initial:'500'}),noun('newVersion',T),operation('saveVersion',[],[ok('saved',['versions'],{choices:[{noun:'newVersion',fresh:true}]})]),eff('saveVersion','saved',{versions:{edit:{add:[{record:{id:n('newVersion')}}]}}})]
+ask('版本數不超過 500（忘了檢查上限）','不成立（存第 501 版）',[...ver,claim({kind:'invariant',assert:op('lte',{op:'count',list:'versions',as:'v'},n('versionLimit'))})],{sizes:[1,3,6]})
+// 外部失敗的 effect 用 if 限定
+const job=(fix)=>[noun('attempts',Nat,{initial:'0'}),noun('maxAttempts',{type:'integer',min:'1'},{initial:'3'}),operation('send',[],[bad('usedUp'),env('failed',['attempts']),ok('sent',[])]),cond('send','usedUp','left',op('lt',n('attempts'),n('maxAttempts'))),eff('send','failed',{attempts:fix?{op:'if',condition:op('lt',n('attempts'),n('maxAttempts')),then:op('add',n('attempts'),int(1)),else:n('attempts')}:op('add',n('attempts'),int(1))}),claim({kind:'invariant',assert:op('lte',n('attempts'),n('maxAttempts'))})]
+ask('重試次數不超過上限（沒有 Lifecycle）','沒有查完（owner 的決定）',job(0),{oracle:false});ask('同上，effect 用 if 只在還有次數時加','成立',job(1),{oracle:false})

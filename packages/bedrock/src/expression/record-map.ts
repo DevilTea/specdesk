@@ -13,6 +13,7 @@ import { closeInputs, closePath, closeResult, closeSource, closeText, ITEM, open
 import { defaultInput } from './proof'
 import { isListType, isOpenSet, isRecordType, listsIn, mayLack, onlyIfOf, walkRecord } from './records'
 import { NUMBER } from './shape'
+import { UNKNOWN_VALUE } from './unknown'
 
 export type Lowered = LoweredDefinition & { readonly compiled: CompiledExpression }
 
@@ -46,6 +47,18 @@ function startsWith(path: SourcePath, prefix: SourcePath): boolean {
 /** 展開之後的 list 名詞（`record` 名詞裡的清單，和每一筆裡的清單接成的一份）的每一筆在作者寫的輸入裡的位置。 */
 type Places = ReadonlyMap<string, readonly SourcePath[]>
 
+const flattened = new WeakMap<object, Map<string, readonly string[]>>()
+/** {@link flatten} 的名稱；同一個位置的只算一次。 */
+function namesOf(base: string, type: FieldType, keys: readonly string[]): readonly string[] {
+	const name = nameOf(base, keys)
+	const known = flattened.get(type) ?? new Map<string, readonly string[]>()
+	flattened.set(type, known)
+	const names = known.get(name) ?? flatten(base, type, keys)
+		.map(flat => flat.name)
+	known.set(name, names)
+	return names
+}
+
 export interface LoweredInputs {
 	readonly inputs: unknown
 	readonly issues: readonly ExpressionDiagnostic[]
@@ -59,6 +72,8 @@ interface Sink {
 	readonly missing: (name: string) => void
 	/** 裡面的一份清單；沒有給時 `value` 是 undefined。 */
 	readonly list: (name: string, type: InnerListType, value: readonly unknown[] | undefined, path: SourcePath) => void
+	/** 裡面的一份清單不知道。 */
+	readonly unknown: (name: string, type: InnerListType) => void
 }
 
 /**
@@ -72,6 +87,8 @@ export function lowerInputs(compiled: CompiledExpression, raw: unknown, needed: 
 function lowerRecords(compiled: Pick<CompiledExpression, 'definition' | 'limits'>, raw: unknown, needed: Iterable<string>): LoweredInputs {
 	const issues: ExpressionDiagnostic[] = []
 	const places = new Map<string, SourcePath[]>()
+	/** 不知道的清單（{@link UNKNOWN_VALUE}）；每一筆裡面的清單接成一份，有一份不知道就整份不知道。 */
+	const unknown = new Set<string>()
 	if (!isObject(raw))
 		return { inputs: raw, issues, places }
 	const inputs: Record<string, unknown> = {}
@@ -113,8 +130,8 @@ function lowerRecords(compiled: Pick<CompiledExpression, 'definition' | 'limits'
 		}
 	}
 	function absent(type: FieldType, base: string, keys: readonly string[], path: SourcePath, sink: Sink): void {
-		flatten(base, type, keys)
-			.forEach(flat => sink.missing(flat.name))
+		namesOf(base, type, keys)
+			.forEach(name => sink.missing(name))
 		if (isListType(type))
 			return sink.list(nameOf(base, keys), type, undefined, path)
 		if (isRecordType(type)) {
@@ -122,8 +139,23 @@ function lowerRecords(compiled: Pick<CompiledExpression, 'definition' | 'limits'
 				.forEach(([at, list]) => sink.list(nameOf(base, at), list, undefined, path))
 		}
 	}
+	/** 整個不知道：展開成的每一個值都不知道。 */
+	function unknownAt(type: FieldType, base: string, keys: readonly string[], sink: Sink): void {
+		namesOf(base, type, keys)
+			.forEach(name => sink.write(name, UNKNOWN_VALUE))
+		const lists = isListType(type) ? [[keys, type] as const] : isRecordType(type) ? listsIn(type.fields, keys) : []
+		lists.forEach(([at, list]) => sink.unknown(nameOf(base, at), list))
+	}
+	/** 這份清單和它的每一筆裡面的清單。 */
+	function unknownList(target: string, type: DeepReadonly<ExpressionListType>): void {
+		unknown.add(target)
+		for (const [keys, inner] of listsIn(type.fields as Readonly<Record<string, FieldType>>))
+			unknownList(nameOf(target, keys), inner)
+	}
 	function given(value: unknown, type: FieldType, base: string, keys: readonly string[], path: SourcePath, sink: Sink): void {
 		const name = nameOf(base, keys)
+		if (value === UNKNOWN_VALUE)
+			return unknownAt(type, base, keys, sink)
 		if (isListType(type)) {
 			if (!Array.isArray(value))
 				return void issues.push(diagnostic('INPUT_INVALID', path, 'Expected a list'))
@@ -158,8 +190,9 @@ function lowerRecords(compiled: Pick<CompiledExpression, 'definition' | 'limits'
 			const at: SourcePath = [...path, index]
 			fields(entry, { type: 'record', fields: type.fields }, '', [], at, {
 				// 名稱從欄位開始；清單的代號是它的名稱，也一樣。
-				write: (name, cell) => void (row[name.slice(1)] = name.endsWith(LIST) ? (cell as string).slice(1) : cell),
+				write: (name, cell) => void (row[name.slice(1)] = name.endsWith(LIST) && cell !== UNKNOWN_VALUE ? (cell as string).slice(1) : cell),
 				missing: () => {},
+				unknown: (name, inner) => unknownList(`${target}${name}`, inner),
 				list: (name, inner, items = [], where) => {
 					sameIdentity(inner, items, where)
 					pool(`${target}${name}`, inner, items, where, before + index)
@@ -212,6 +245,7 @@ function lowerRecords(compiled: Pick<CompiledExpression, 'definition' | 'limits'
 	const top: Sink = {
 		write: (name, item) => void (inputs[name] = item),
 		missing: name => void (inputs[name] = null),
+		unknown: unknownList,
 		list: (name, type, items = [], path) => {
 			places.set(name, items.map((_, index): SourcePath => [...path, index]))
 			prepare(name, type)
@@ -239,8 +273,12 @@ function lowerRecords(compiled: Pick<CompiledExpression, 'definition' | 'limits'
 			.some(field => isRecordType(field) || isListType(field) || field.onlyIf !== undefined)
 		if (!plain)
 			prepare(name, type)
+		if (value === UNKNOWN_VALUE)
+			unknownList(name, type)
 		inputs[name] = plain || !Array.isArray(value) || value.length > limits.maxListItems ? value : rows(name, type, value, [name])
 	}
+	for (const name of unknown)
+		inputs[name] = UNKNOWN_VALUE
 	return { inputs, issues, places }
 }
 
@@ -311,6 +349,7 @@ function liftRecords(definition: DeepReadonly<CompiledExpression['definition']>,
 	/** 接成一份的清單，每一筆和它在那一份裡的位置，照屬於外面的第幾筆分開；同一份只分一次。 */
 	type Placed = readonly [number, ExpressionInputRecord]
 	const pools = new Map<string, ReadonlyMap<number, readonly Placed[]>>()
+	const isUnknown = (value: unknown): boolean => value === UNKNOWN_VALUE
 	const pooled = (name: string, owner: number): readonly Placed[] => {
 		const groups = pools.get(name) ?? groupedByOwner([...((inputs[name] ?? []) as readonly ExpressionInputRecord[]).entries()], ([, row]) => Number(row[OWNER]))
 		pools.set(name, groups)
@@ -338,12 +377,16 @@ function liftRecords(definition: DeepReadonly<CompiledExpression['definition']>,
 			const at = [...keys, key]
 			const name = nameOf(base, at)
 			if (isRecordType(field)) {
-				if (needed(field) || (read(`${name}${MARK}`) ?? null) !== null)
+				if (isUnknown(read(`${name}${MARK}`)))
+					result[key] = UNKNOWN_VALUE as never
+				else if (needed(field) || (read(`${name}${MARK}`) ?? null) !== null)
 					result[key] = record(field, base, at, read, lists)
 				return
 			}
 			if (isListType(field)) {
 				const mark = read(`${name}${LIST}`)
+				if (isUnknown(mark))
+					return void (result[key] = UNKNOWN_VALUE as never)
 				const items = mark === null || (field.onlyIf && !mark && !needed(field)) ? undefined : lists(name, field, at)
 				if (items || mark || needed(field))
 					result[key] = items ?? []
@@ -371,8 +414,12 @@ function liftRecords(definition: DeepReadonly<CompiledExpression['definition']>,
 						return Object.hasOwn(row, key) ? [[key, row[key]!]] : []
 					if (read(`${key}${isListType(field) ? LIST : MARK}`) === null && mayLack(field))
 						return []
+					if (isUnknown(read(`${key}${isListType(field) ? LIST : MARK}`)))
+						return [[key, UNKNOWN_VALUE as never]]
 					const inner = (list: InnerListType, keys: readonly string[]): readonly ExpressionInputRecord[] => {
 						const target = nameOf(name, keys)
+						if (isUnknown(inputs[target]))
+							return UNKNOWN_VALUE as never
 						return rows(list, pooled(target, index), target)
 					}
 					return [[key, isListType(field) ? inner(field, [key]) : record(field, key, [], read, (_, list, keys) => inner(list, [key, ...keys]))]]
@@ -382,7 +429,7 @@ function liftRecords(definition: DeepReadonly<CompiledExpression['definition']>,
 	for (const [name, { type }] of Object.entries(definition.nouns)) {
 		if (type.type === 'list') {
 			if (Object.hasOwn(inputs, name))
-				result[name] = rows(type, (inputs[name] as readonly ExpressionInputRecord[]).entries(), name)
+				result[name] = isUnknown(inputs[name]) ? inputs[name]! : rows(type, (inputs[name] as readonly ExpressionInputRecord[]).entries(), name)
 			continue
 		}
 		if (!isRecordType(type)) {
@@ -395,9 +442,9 @@ function liftRecords(definition: DeepReadonly<CompiledExpression['definition']>,
 			.map(([keys]) => nameOf(name, keys))].some(target => Object.hasOwn(inputs, target))) {
 			continue
 		}
-		result[name] = type.optional && inputs[`${name}${MARK}`] === null
-			? null
-			: record(type, name, [], target => inputs[target] as ExpressionInputScalar | null | undefined, (target, list) => Object.hasOwn(inputs, target) ? rows(list, (inputs[target] as readonly ExpressionInputRecord[]).entries(), target) : undefined)
+		result[name] = type.optional && (inputs[`${name}${MARK}`] === null || isUnknown(inputs[`${name}${MARK}`]))
+			? inputs[`${name}${MARK}`]!
+			: record(type, name, [], target => inputs[target] as ExpressionInputScalar | null | undefined, (target, list) => isUnknown(inputs[target]) ? UNKNOWN_VALUE as never : Object.hasOwn(inputs, target) ? rows(list, (inputs[target] as readonly ExpressionInputRecord[]).entries(), target) : undefined)
 	}
 	return result
 }
@@ -456,11 +503,21 @@ type RecordOutput = Extract<ExpressionOutputValue, { type: 'record' }>
 export function listOutputs(compiled: CompiledExpression, given: unknown): (name: string) => ListOutput {
 	const opened = compiled.lowered?.opened
 	const definition = opened?.definition ?? compiled.definition
-	const raw = opened ? openInputs(compiled.definition, given) : given
+	// 大多數的結果沒有清單，要用到時才換。
+	let raw: unknown
 	const known = new Map<string, ListOutput>()
-	const items = (type: DeepReadonly<ExpressionListType>, value: unknown): ListOutput => ({ type: 'list', items: (value as readonly unknown[]).map(row => record(type.fields, row)) })
+	const items = (type: DeepReadonly<ExpressionListType>, value: unknown): ListOutput => {
+		// 三值的求值：這份清單或它的值不知道（recorded.ts 接住）。
+		if (value === UNKNOWN_VALUE)
+			throw UNKNOWN_VALUE
+		return { type: 'list', items: (value as readonly unknown[]).map(row => record(type.fields, row)) }
+	}
 	function record(fields: RecordType['fields'], value: unknown): Extract<ExpressionOutputValue, { type: 'record' }> {
 		const row = value as Readonly<Record<string, unknown>>
+		if (Object.values(row)
+			.includes(UNKNOWN_VALUE)) {
+			throw UNKNOWN_VALUE
+		}
 		return { type: 'record', fields: Object.fromEntries(Object.entries(fields)
 			.filter(([key]) => Object.hasOwn(row, key))
 			.map(([key, field]) => [key, isListType(field) ? items(field, row[key]) : isRecordType(field) ? record(field.fields, row[key]) : shownOutput(fieldScalar(definition, field), row[key])])) }
@@ -468,6 +525,7 @@ export function listOutputs(compiled: CompiledExpression, given: unknown): (name
 	return (name) => {
 		const [noun, ...keys] = splitName(name)
 		const { type } = definition.nouns[noun]!
+		raw ??= opened ? openInputs(compiled.definition, given) : given
 		const found = known.get(name) ?? items(
 			(type.type === 'list' ? type : (walkRecord(type as FieldType, keys) as { type: InnerListType }).type),
 			keys.reduce((value: unknown, key) => (value as Readonly<Record<string, unknown>>)[key], (raw as Readonly<Record<string, unknown>>)[noun]),

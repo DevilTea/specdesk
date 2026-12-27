@@ -98,6 +98,7 @@ runtime.send('run')
 - `routes` 把直接成員的公開 signal 對應到非空的目的地陣列。預設是必要投遞。標了 `optional: true` 的目的地不可用時會略過，但選用投遞不會掩蓋無效的引用、衝突或不終止。
 - `emits` 轉發一個指名的成員 signal，或用 `{ final: true }` 宣告完成 signal。signal 保留出現的次數。初始快照不送出 signal。
 - 有 `finalMembers` 時，它列出不重複、有完成契約的直接成員。內部的 macrostep 完整跑完之後，列出的成員全部是 final，composition 才是 final。沒有這份清單就沒有 composition 的 final 契約。
+- composition 是 final 之後，不再接受任何公開事件，沒有列進 `finalMembers` 的成員還有可用的事件也一樣。完成 signal（`{ final: true }`）在這個 macrostep 的路由全部跑完之後才判斷和送出，所以只會送一次。
 
 macrostep 是一個根事件引起的全部行為。它的 microstep 是同步的批次：每個批次都在同一份批次開始前的快照上判斷可用性，略過不可用的選用目的地；同一個成員剩下不只一個事件時，整批拒絕。子 composition 先跑完自己的 macrostep，它的公開 signal 才會到達父層。signal 路由到下一個批次。沒有隱含的優先順序，也不會去除重複。不終止的連鎖、可達的必要投遞失敗和可達的衝突，都在 definition 驗證時拒絕，不會藏在 `can()` 後面。
 

@@ -1,0 +1,6 @@
+import { n,f,op,int,bool,eq,not,all,T,Nat,Int,Bool,list,noun,rule,operation,A,ok,bad,st,eff,cond,must,claim,run } from './b.mjs'
+console.log('== 19 有保證的操作只在「有網路」時做得到，網路隨時會變')
+const net=(d)=>[{kind:'lifecycle',data:{key:'payment',initial:'refundOwed',states:{refundOwed:{on:{refund:'refunded'}},refunded:{type:'final'}}}},noun('online',Bool,{outside:'free'}),operation('sendRefund',[],[bad('notOwed'),bad('offline'),ok('refunded',[],{events:[{lifecycleId:'payment',event:'refund',whenUnavailable:'notOwed'}]})]),cond('sendRefund','offline','isOnline',n('online')),...d,claim({kind:'eventually',when:st('payment','refundOwed'),assert:st('payment','refunded')})]
+run('退款最後會做',net([must('sendRefund')]));run('退款最後會做，加一直試總有一次成功',net([must('sendRefund'),must('sendRefund',{outcome:'refunded'})]))
+console.log('== 20 有保證的操作算出超出範圍的值')
+run('庫存最後一定會扣到（扣完是 −1，型別最少 0）',[noun('left',Nat,{initial:'0'}),noun('owed',Bool,{initial:true}),operation('take',[],[bad('nothing'),ok('taken',['left','owed'])]),cond('take','nothing','isOwed',n('owed')),rule({anchors:[A('take','effect','taken')],expression:{effects:[{outcome:'taken',set:{left:op('sub',n('left'),int(1)),owed:bool(false)}}]}}),must('take'),claim({kind:'eventually',when:all(n('owed'),op('gte',n('left'),int(0))),assert:not(n('owed'))})])

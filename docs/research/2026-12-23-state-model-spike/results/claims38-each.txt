@@ -1,0 +1,147 @@
+漏 approvalsGiven	A1	invariant	沒有查完	沒有寫屬於誰：先寫 approvalsGiven	第 2 段	0	8ms		
+漏 approvalsGiven	A2	invariant	成立		第 1 段	122	205ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 approvalsGiven	A3	absence	沒有查完	沒有寫屬於誰：approvalsGiven	第 2 段	22	17ms		
+漏 approvalsGiven	A4	recoverability	成立		第 1 段	121	188ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 approvalsGiven	A5	reachability	沒有查完	沒有寫屬於誰：approvalsGiven	第 2 段	11	15ms		
+漏 approvalsGiven	A6	eventually	成立		第 1 段	121	136ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 approvalsGiven	A7	absence	成立		第 1 段	121	212ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 approvalsGiven	A8	absence	成立		第 1 段	123	218ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 approvalsGiven	A9	absence	成立		第 1 段	121	121ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 approvalsGiven	A10	invariant	成立		第 1 段	128	194ms	先當成不知道：approvalsRequired、approvalsGiven、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 approvalsGiven	A11	eventually	沒有查完	沒有寫屬於誰：approvalsGiven	第 2 段	11	34ms		
+漏 approvalsGiven	A12	invariant	成立		第 1 段	112	98ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid；openBlockingThreads 最多到 2；approvalsGiven 最多到 3	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 hasChanges	A1	invariant	成立		第 1 段	97	85ms	設定 approvalsRequired＝1；先當成不知道：hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 hasChanges	A2	invariant	成立		第 1 段	122	131ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 hasChanges	A3	absence	沒有查完	沒有寫屬於誰：hasChanges	第 2 段	22	42ms		
+漏 hasChanges	A4	recoverability	成立		第 1 段	121	83ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 hasChanges	A5	reachability	沒有查完	沒有寫屬於誰：hasChanges	第 2 段	11	7ms		
+漏 hasChanges	A6	eventually	成立		第 1 段	121	123ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 hasChanges	A7	absence	成立		第 1 段	121	104ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 hasChanges	A8	absence	成立		第 1 段	123	62ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 hasChanges	A9	absence	成立		第 1 段	121	80ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 hasChanges	A10	invariant	沒有查完	沒有寫屬於誰：先寫 hasChanges	第 2 段	0	1ms		
+漏 hasChanges	A11	eventually	沒有查完	沒有寫屬於誰：hasChanges	第 2 段	11	12ms		
+漏 hasChanges	A12	invariant	成立		第 1 段	112	46ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid；openBlockingThreads 最多到 2；approvalsGiven 最多到 3	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 changesOutsideWorkspace	A1	invariant	成立		第 1 段	97	72ms	設定 approvalsRequired＝1；先當成不知道：hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 changesOutsideWorkspace	A2	invariant	成立		第 1 段	122	111ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 changesOutsideWorkspace	A3	absence	沒有查完	沒有寫屬於誰：changesOutsideWorkspace	第 2 段	22	13ms		
+漏 changesOutsideWorkspace	A4	recoverability	成立		第 1 段	121	78ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 changesOutsideWorkspace	A5	reachability	沒有查完	沒有寫屬於誰：changesOutsideWorkspace	第 2 段	11	6ms		
+漏 changesOutsideWorkspace	A6	eventually	成立		第 1 段	121	83ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 changesOutsideWorkspace	A7	absence	成立		第 1 段	121	116ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 changesOutsideWorkspace	A8	absence	成立		第 1 段	123	88ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 changesOutsideWorkspace	A9	absence	成立		第 1 段	121	79ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 changesOutsideWorkspace	A10	invariant	成立		第 1 段	128	111ms	先當成不知道：approvalsRequired、approvalsGiven、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 changesOutsideWorkspace	A11	eventually	沒有查完	沒有寫屬於誰：changesOutsideWorkspace	第 2 段	11	16ms		
+漏 changesOutsideWorkspace	A12	invariant	成立		第 1 段	112	113ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid；openBlockingThreads 最多到 2；approvalsGiven 最多到 3	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 openBlockingThreads	A1	invariant	成立		第 1 段	97	77ms	設定 approvalsRequired＝1；先當成不知道：hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 openBlockingThreads	A2	invariant	成立		第 1 段	122	95ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 openBlockingThreads	A3	absence	沒有查完	沒有寫屬於誰：openBlockingThreads	第 2 段	22	15ms		
+漏 openBlockingThreads	A4	recoverability	成立		第 1 段	121	75ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 openBlockingThreads	A5	reachability	沒有查完	沒有寫屬於誰：openBlockingThreads	第 2 段	11	7ms		
+漏 openBlockingThreads	A6	eventually	成立		第 1 段	121	65ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 openBlockingThreads	A7	absence	成立		第 1 段	121	117ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 openBlockingThreads	A8	absence	成立		第 1 段	123	112ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 openBlockingThreads	A9	absence	成立		第 1 段	121	62ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 openBlockingThreads	A10	invariant	成立		第 1 段	128	149ms	先當成不知道：approvalsRequired、approvalsGiven、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 openBlockingThreads	A11	eventually	沒有查完	沒有寫屬於誰：openBlockingThreads	第 2 段	11	23ms		
+漏 openBlockingThreads	A12	invariant	沒有查完	沒有寫屬於誰：先寫 openBlockingThreads	第 2 段	0	5ms		
+漏 unconfirmedImpacts	A1	invariant	成立		第 1 段	97	110ms	設定 approvalsRequired＝1；先當成不知道：hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 unconfirmedImpacts	A2	invariant	成立		第 1 段	122	92ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 unconfirmedImpacts	A3	absence	沒有查完	沒有寫屬於誰：unconfirmedImpacts	第 2 段	22	9ms		
+漏 unconfirmedImpacts	A4	recoverability	成立		第 1 段	121	90ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 unconfirmedImpacts	A5	reachability	沒有查完	沒有寫屬於誰：unconfirmedImpacts	第 2 段	11	13ms		
+漏 unconfirmedImpacts	A6	eventually	成立		第 1 段	121	140ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 unconfirmedImpacts	A7	absence	成立		第 1 段	121	101ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 unconfirmedImpacts	A8	absence	成立		第 1 段	123	74ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 unconfirmedImpacts	A9	absence	成立		第 1 段	121	120ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 unconfirmedImpacts	A10	invariant	成立		第 1 段	128	127ms	先當成不知道：approvalsRequired、approvalsGiven、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 unconfirmedImpacts	A11	eventually	沒有查完	沒有寫屬於誰：unconfirmedImpacts	第 2 段	11	7ms		
+漏 unconfirmedImpacts	A12	invariant	沒有查完	沒有寫屬於誰：先寫 unconfirmedImpacts	第 2 段	0	1ms		
+漏 permissionSelected	B1	absence	沒有查完	沒有寫屬於誰：permissionSelected	第 2 段	6	33ms		
+漏 permissionSelected	B2	invariant	沒有查完	有不確定的反例	第 3 段	43995	11706ms	newMax 只試了 1、2、364、365、366、3649、3650；tokenLifetimeDays 只試了 1、2、364、365、366；每一種主體最多 2 個	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 permissionSelected	B3	absence	成立		第 3 段	140	78ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2；每一種主體最多 2 個	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 permissionSelected	B4	invariant	成立		第 3 段	127	91ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2；每一種主體最多 2 個	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 permissionSelected	B5	reachability	沒有查完	試過的範圍裡走不到	第 3 段	967	553ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2；每一種主體最多 2 個	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 permissionSelected	B6	invariant	沒有查完	沒有寫屬於誰：permissionSelected	第 2 段	12	10ms		
+漏 permissionSelected	B7	invariant	沒有查完	沒有寫屬於誰：permissionSelected	第 2 段	12	10ms		
+漏 permissionSelected	B8	recoverability	成立		第 3 段	127	66ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2；每一種主體最多 2 個	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 revokeLog	B1	absence	成立		第 3 段	1447	937ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2；每一種主體最多 2 個	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體；tokenType、ownerHoldsPermission 沒有寫屬於誰，別的主體讀到的當成不知道
+漏 revokeLog	B2	invariant	沒有查完	有不確定的反例	第 3 段	45362	11353ms	newMax 只試了 1、2、364、365、366、3649、3650；tokenLifetimeDays 只試了 1、2、364、365、366；每一種主體最多 2 個	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 revokeLog	B3	absence	成立		第 3 段	140	52ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2；每一種主體最多 2 個	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 revokeLog	B4	invariant	沒有查完	沒有寫屬於誰：先寫 revokeLog	第 2 段	0	1ms		
+漏 revokeLog	B5	reachability	沒有查完	試過的範圍裡走不到	第 3 段	967	423ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2；每一種主體最多 2 個	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 revokeLog	B6	invariant	成立		第 3 段	1493	884ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2；每一種主體最多 2 個	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體；tokenType、ownerHoldsPermission 沒有寫屬於誰，別的主體讀到的當成不知道
+漏 revokeLog	B7	invariant	成立		第 3 段	1533	731ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2；每一種主體最多 2 個	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體；tokenType、ownerHoldsPermission 沒有寫屬於誰，別的主體讀到的當成不知道
+漏 revokeLog	B8	recoverability	沒有查完	試過的範圍裡沒有路	第 3 段	967	387ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2；每一種主體最多 2 個	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 maxLifetimeDays	B1	absence	成立		第 3 段	1447	624ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2；每一種主體最多 2 個	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體；tokenType、ownerHoldsPermission 沒有寫屬於誰，別的主體讀到的當成不知道
+漏 maxLifetimeDays	B2	invariant	沒有查完	沒有寫屬於誰：先寫 maxLifetimeDays	第 2 段	0	0ms		
+漏 maxLifetimeDays	B3	absence	成立		第 3 段	140	45ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2；每一種主體最多 2 個	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 maxLifetimeDays	B4	invariant	成立		第 3 段	127	58ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2；每一種主體最多 2 個	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 maxLifetimeDays	B5	reachability	成立		第 2 段	17	6ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 maxLifetimeDays	B6	invariant	成立		第 3 段	1493	764ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2；每一種主體最多 2 個	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體；tokenType、ownerHoldsPermission 沒有寫屬於誰，別的主體讀到的當成不知道
+漏 maxLifetimeDays	B7	invariant	成立		第 3 段	1533	675ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2；每一種主體最多 2 個	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體；tokenType、ownerHoldsPermission 沒有寫屬於誰，別的主體讀到的當成不知道
+漏 maxLifetimeDays	B8	recoverability	成立		第 3 段	127	37ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2；每一種主體最多 2 個	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 tokenLifetimeDays	B1	absence	沒有查完	有推不出來的一步	第 3 段	6057	4423ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2；每一種主體最多 2 個	tokenLifetimeDays、tokenType、ownerHoldsPermission 沒有寫屬於誰，別的主體讀到的當成不知道
+漏 tokenLifetimeDays	B2	invariant	沒有查完	有不確定的反例	第 3 段	3974	1729ms	newMax 只試了 1、2、364、365、366、3649、3650；tokenLifetimeDays 只試了 1、2、364、365、366；每一種主體最多 2 個	tokenLifetimeDays 沒有寫屬於誰，別的主體讀到的當成不知道
+漏 tokenLifetimeDays	B3	absence	沒有查完	有推不出來的一步	第 3 段	318	116ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2；每一種主體最多 2 個	tokenLifetimeDays 沒有寫屬於誰，別的主體讀到的當成不知道
+漏 tokenLifetimeDays	B4	invariant	沒有查完	有推不出來的一步	第 3 段	289	230ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2；每一種主體最多 2 個	tokenLifetimeDays 沒有寫屬於誰，別的主體讀到的當成不知道
+漏 tokenLifetimeDays	B5	reachability	成立		第 2 段	17	21ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2	tokenLifetimeDays 沒有寫屬於誰，別的主體讀到的當成不知道
+漏 tokenLifetimeDays	B6	invariant	沒有查完	有推不出來的一步	第 3 段	6231	4632ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2；每一種主體最多 2 個	tokenLifetimeDays、tokenType、ownerHoldsPermission 沒有寫屬於誰，別的主體讀到的當成不知道
+漏 tokenLifetimeDays	B7	invariant	沒有查完	有推不出來的一步	第 3 段	6399	4460ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2；每一種主體最多 2 個	tokenLifetimeDays、tokenType、ownerHoldsPermission 沒有寫屬於誰，別的主體讀到的當成不知道
+漏 tokenLifetimeDays	B8	recoverability	沒有查完	試過的範圍裡沒有路	第 3 段	289	123ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2；每一種主體最多 2 個	tokenLifetimeDays 沒有寫屬於誰，別的主體讀到的當成不知道
+漏 topics	C1	invariant	沒有查完	沒有寫屬於誰：先寫 topics	第 2 段	0	1ms		
+漏 topics	C2	recoverability	沒有查完	沒有寫屬於誰：先寫 topics	第 2 段	0	1ms		
+漏 topics	C3	recoverability	成立		第 1 段	12	17ms	rules 最多 2 筆	
+漏 topics	C4	absence	沒有查完	沒有寫屬於誰：先寫 topics	第 2 段	0	0ms		
+漏 abandoned	C1	invariant	沒有查完	沒有寫屬於誰：先寫 abandoned	第 2 段	0	0ms		
+漏 abandoned	C2	recoverability	成立		第 1 段	206	111ms	先當成不知道：abandoned；topics 最多 2 筆	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 abandoned	C3	recoverability	成立		第 1 段	12	14ms	rules 最多 2 筆	
+漏 abandoned	C4	absence	成立		第 1 段	70	21ms	先當成不知道：abandoned；topics 最多 2 筆	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 rules	C1	invariant	成立		第 1 段	19	8ms	topics 最多 2 筆	
+漏 rules	C2	recoverability	成立		第 1 段	206	66ms	先當成不知道：abandoned；topics 最多 2 筆	
+漏 rules	C3	recoverability	沒有查完	沒有寫屬於誰：先寫 rules	第 2 段	0	0ms		
+漏 rules	C4	absence	成立		第 1 段	70	58ms	先當成不知道：abandoned；topics 最多 2 筆	
+漏 featureDeleted	C1	invariant	成立		第 1 段	19	22ms	topics 最多 2 筆	
+漏 featureDeleted	C2	recoverability	成立		第 1 段	206	198ms	先當成不知道：abandoned；topics 最多 2 筆	
+漏 featureDeleted	C3	recoverability	成立		第 1 段	12	11ms	rules 最多 2 筆	
+漏 featureDeleted	C4	absence	成立		第 1 段	70	62ms	先當成不知道：abandoned；topics 最多 2 筆	
+漏 nodeDigest	D1	absence	沒有查完	沒有寫屬於誰：先寫 nodeDigest	第 2 段	0	0ms		
+漏 nodeDigest	D2	absence	沒有查完	沒有寫屬於誰：先寫 nodeDigest	第 2 段	0	0ms		
+漏 nodeDigest	D3	invariant	成立		第 1 段	2	10ms	先當成不知道：findingPresent	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 boundDigest	D1	absence	沒有查完	沒有寫屬於誰：先寫 boundDigest	第 2 段	0	0ms		
+漏 boundDigest	D2	absence	沒有查完	沒有寫屬於誰：先寫 boundDigest	第 2 段	0	1ms		
+漏 boundDigest	D3	invariant	成立		第 1 段	2	4ms	先當成不知道：findingPresent	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 waived	D1	absence	沒有查完	沒有寫屬於誰：先寫 waived	第 2 段	0	0ms		
+漏 waived	D2	absence	沒有查完	沒有寫屬於誰：先寫 waived	第 2 段	0	1ms		
+漏 waived	D3	invariant	沒有查完	沒有寫屬於誰：先寫 waived	第 2 段	0	0ms		
+漏 currentVersion	E1	invariant	成立		第 1 段	27	14ms	先當成不知道：packageLoads	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 currentVersion	E2	absence	沒有查完	沒有寫屬於誰：先寫 currentVersion	第 2 段	0	0ms		
+漏 currentVersion	E3	eventually	不成立		第 2 段	153	32ms		
+漏 currentVersion	E4	recoverability	成立		第 2 段	63	19ms		
+漏 draftVersion	E1	invariant	沒有查完	沒有寫屬於誰：先寫 draftVersion	第 2 段	0	1ms		
+漏 draftVersion	E2	absence	沒有查完	沒有寫屬於誰：先寫 draftVersion	第 2 段	0	1ms		
+漏 draftVersion	E3	eventually	沒有查完	沒有寫屬於誰：先寫 draftVersion	第 2 段	0	0ms		
+漏 draftVersion	E4	recoverability	沒有查完	沒有寫屬於誰：先寫 draftVersion	第 2 段	0	1ms		
+漏 capturedVersion	E1	invariant	沒有查完	沒有寫屬於誰：先寫 capturedVersion	第 2 段	0	1ms		
+漏 capturedVersion	E2	absence	沒有查完	沒有寫屬於誰：capturedVersion	第 2 段	25	12ms		
+漏 capturedVersion	E3	eventually	沒有查完	沒有寫屬於誰：先寫 capturedVersion	第 2 段	0	1ms		
+漏 capturedVersion	E4	recoverability	沒有查完	沒有寫屬於誰：先寫 capturedVersion	第 2 段	0	0ms		
+漏 categories	F1	invariant	沒有查完	沒有寫屬於誰：先寫 categories	第 2 段	0	1ms		
+漏 categories	F2	invariant	沒有查完	沒有寫屬於誰：categories	第 2 段	183	943ms		
+漏 categories	F3	recoverability	沒有查完	沒有寫屬於誰：categories	第 2 段	4	6ms		
+漏 approvals	F1	invariant	沒有查完	沒有寫屬於誰：先寫 approvals	第 2 段	0	1ms		
+漏 approvals	F2	invariant	沒有查完	沒有寫屬於誰：先寫 approvals	第 2 段	0	1ms		
+漏 approvals	F3	recoverability	沒有查完	沒有寫屬於誰：approvals	第 2 段	4	15ms		
+漏 merged	F1	invariant	沒有查完	沒有寫屬於誰：先寫 merged	第 2 段	0	0ms		
+漏 merged	F2	invariant	沒有查完	沒有寫屬於誰：merged	第 2 段	183	634ms		
+漏 merged	F3	recoverability	沒有查完	沒有寫屬於誰：先寫 merged	第 2 段	0	1ms		
+漏 tokenExpiresAt	G1	invariant	沒有查完	沒有寫屬於誰：先寫 tokenExpiresAt	第 2 段	0	0ms		
+漏 tokenExpiresAt	G2	invariant	沒有查完	沒有寫屬於誰：先寫 tokenExpiresAt	第 2 段	0	0ms		
+漏 tokenExpiresAt	G3	reachability	沒有查完	沒有寫屬於誰：先寫 tokenExpiresAt	第 2 段	0	0ms		
+漏 tokenExpiresAt	G4	invariant	沒有查完	沒有寫屬於誰：先寫 tokenExpiresAt	第 2 段	0	1ms		
+漏 createdAt	G1	invariant	成立		第 1 段	48	26ms	時間每 262800 分鐘一格；時間每 131400 分鐘一格；expiresAt 只試了 現在，加減規格裡的期間，和前後一格；先當成不知道：maxLifetime	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 createdAt	G2	invariant	沒有查完	沒有寫屬於誰：先寫 createdAt	第 2 段	0	0ms		
+漏 createdAt	G3	reachability	沒有查完	試過的範圍裡走不到	第 2 段	19	21ms	時間每 262800 分鐘一格；expiresAt 只試了 現在，加減規格裡的期間，和前後一格；設定 maxLifetime＝P365D	有操作改到的 名詞 沒有寫屬於誰，不知道有沒有碰到別種主體
+漏 createdAt	G4	invariant	沒有查完	沒有寫屬於誰：先寫 createdAt	第 2 段	0	0ms		
+{"7":{"沒有查完":16,"成立":1},"31":{"沒有查完":57,"成立":71,"不成立":1}}

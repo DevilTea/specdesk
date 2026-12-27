@@ -4,6 +4,7 @@ import type { DerivedIndex, IndexedResource, ValidationDiagnostic, ValidationLev
 import { storedPredicateIssues, storedPredicateReferences, type ExpressionReference } from './expression-format'
 import { LIFECYCLE_MEMBER_PATH_SEPARATOR, LIFECYCLE_STATE_KEY_SEPARATOR, memberPathProblem } from './lifecycle'
 import { lifecycleModelOf, publicEventPointer } from './lifecycle-model'
+import { NOT_SUPPORTED_YET } from './noun-state'
 import { operationOutcomes } from './operation'
 import { tableDecidesOutcome } from './operation-table'
 
@@ -81,6 +82,8 @@ export type LifecycleAnchor = Readonly<{ lifecycleId: string; operationId?: neve
 /** 錨在操作上的錨點的種類（11 §7.3「錨在操作上」〔共識：D463〕）：`data` 拆成 `condition` 和 `effect`；`choice` 是系統自己挑的值要符合什麼（D464、D490 (2)、D524）。 */
 export const OPERATION_ANCHOR_KINDS = Object.freeze(['condition', 'permission', 'effect', 'invariant', 'choice'] as const)
 export type OperationAnchorKind = typeof OPERATION_ANCHOR_KINDS[number]
+/** 「系統保證會去做」的錨點（17 §3）；還沒有做到檢查，寫了就拒絕（17 §9.1〔共識：D563〕）。 */
+const MUST_RUN_KIND = 'mustRun'
 
 /**
  * 錨在操作上的錨點（D463 (2)、D489 (1)）：`{ operationId, kind, outcome?, predicate? }`。`outcome` 存結果的元素 ID；`predicate` 和 invariant 錨點
@@ -170,6 +173,11 @@ export function validateAnchorsField(holder: Readonly<Record<string, unknown>>, 
 			continue
 		}
 		const before = issues.length
+		// 系統保證（17 §3）：還沒有做到檢查，欄位不看。
+		if (item.kind === MUST_RUN_KIND && Object.hasOwn(item, 'operationId')) {
+			add(NOT_SUPPORTED_YET, 'kind', 'An anchor with kind: "mustRun" cannot be written yet: this version of specdesk does not use it, and it does not store a guarantee nobody looks at. Remove the anchor, and say in the statement that the system does this on its own (17 §9.1).')
+			continue
+		}
 		for (const key of Object.keys(item)) {
 			if (!(FIELDS as readonly string[]).includes(key)) add('semantic.unknown_field', key, `${key} is not a field of an anchor; it has lifecycleId, kind and either event or state (with member, the member path), and an invariant anchor may link a predicate; an anchor on an operation has operationId, kind, outcome and predicate; an anchor on a noun has nounId, kind: "shape" and fields (11 §7.3, D489).`)
 		}

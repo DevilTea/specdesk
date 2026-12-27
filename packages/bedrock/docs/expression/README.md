@@ -57,6 +57,53 @@ diagnostic code 是 UPPER_SNAKE，不加 namespace（D311），型別是 `Expres
 
 `evaluateExpression(handle, inputs, { formulas?, predicates?, comparisons?, branches?, reads?, sourceOnly? })`：數值輸入是十進位字串，依數學上的值判斷是否在型別的格點上（scale 2 的 `"1.250"` 和 `"1.25"` 相同；money 的幣別和單位由名詞的型別決定），list 是物件陣列。輸入錯誤時整體失敗；個別公式求不出值（`DIVISION_BY_ZERO`、`VALUE_ABSENT`、`RESULT_OUT_OF_RANGE`、`collect` 並列的 `ORDER_TIED`、`EVALUATION_LIMIT`）時（清單公式的 `limit` 是負的、結果放不進宣告的型別，都是 `RESULT_OUT_OF_RANGE`）那一項是 `failed`，其他照算。結果的數值寫成宣告的 scale（例如 money scale 0 是 `"1080"`）。只要求部分公式時，只需要它們依賴的名詞。單位只是型別檢查，不影響求出的值。
 
+### 編譯一次，重複求值
+
+同一個運算式要對很多組輸入求值時，先編譯，再重複呼叫回傳的函式：
+
+```ts
+const evaluate = compileExpressionEvaluation(handle, { predicates: ['canRetry'], formulas: [] })
+evaluate({ attempts: '1', limit: '3' })
+evaluate({ attempts: '3', limit: '3' })
+```
+
+- `compileExpressionEvaluation(handle, { formulas?, predicates?, sourceOnly?, remember? })` 的函式和 `evaluateExpression(handle, inputs, request)` 的結果完全相同，包括求不出值的原因、位置和先後。
+- `compileExpressionProperty(handle, property, { remember? })` 的函式和 `evaluateExpressionProperty(handle, property, inputs)` 的結果完全相同。
+- 不記錄求值的過程：給 `comparisons`、`branches` 或 `reads` 時丟 `TypeError`，要記錄時用逐次的。
+- 回傳的函式不留輸入的值，可以跟著索引一直放著。給 `remember: true` 時，每個地方最多記住 1,024 個讀過的值（日期、比對過的樣式等），值一再重複時（例如走狀態）比較快；記住的值要到函式不用了才放掉，所以只在用完就丟的函式上打開。結果相同。
+- 求不出值的診斷連同裡面的 `path`、`absent` 都是凍結的，好幾次的結果可能共用同一份，不要改它。名稱不存在、handle 沒有驗證過時，每一次呼叫都回同樣的診斷。
+- 輸入不合法，或可能用完上限時，那一次自動改用逐次的求值器重算；`maxDigits` 小於 16，或算式的小數位數超過 `maxDigits`（沒寫 `scale` 的 `mul` 一直相乘，位數會一直相加），或 `record` 展開之後的節點超過 `maxNodes` 的定義，每一次都用逐次的。結果相同，只是沒有比較快。
+- 編譯一次大約是逐次求值一到數次的時間，只求一次的不必編譯。編譯的時間和留下來的記憶體跟著展開之後的節點數長，節點數和小數位數都有上限（上一點）。
+
+做法在 `compiled.ts`：每個節點換成一個 closure，沒有 `eval`、`new Function`，定義的內容只當資料。數值的小數位數編譯時就知道，放得進安全整數時用 JS number 算，放不進時整步改用 bigint（`scaled.ts`），都是精確的。速度用 `pnpm --filter bedrock run benchmark:evaluation` 量（先 build）：純量、清單、金額的單次求值大約快 10 倍以上；讀寫 `record` 的只快 2 到 3 倍，時間花在輸入和結果的展開、收合，逐次的求值器也是同一份。
+
+### 有不知道的值
+
+`compileUncertainExpressionEvaluation(handle, request?)` 和 `compileUncertainExpressionProperty(handle, property)` 是三值（是、否、不知道）的版本，規則照 [RFC 17 章](../../../../docs/rfc/domains/17-state-model.md) §1.5。輸入裡不知道的值寫 `UNKNOWN_VALUE`：整個名詞、`record` 的一部分，或 list 的一筆的一個欄位（一筆不能整筆不知道）。
+
+`UNKNOWN_VALUE` 照物件本身認，不能複製，也不能傳到另一個 worker（`structuredClone`、`JSON.parse` 之後就是另一個物件）。複製過的多半會被當成不合型別；但是剛好只有 `unknown: boolean` 一個欄位的 `record`，複製過的會被當成已知的值，不會報錯。
+
+```ts
+const evaluate = compileUncertainExpressionEvaluation(handle)
+evaluate({ attempts: UNKNOWN_VALUE, limit: '3' })
+// { success: true, formulas: {}, predicates: { canRetry: { status: 'unknown' } } }
+```
+
+- 結果多一種 `{ status: 'unknown' }`，和求不出值（`failed`，例如除以零、沒有值）分開。沒有不知道的輸入時，結果和上面的版本相同。
+- 由左往右求，已經決定的不看後面（`all`、`any`、`if`、`in`、`coalesce`）。先遇到不知道的值就是不知道，後面有什麼都一樣：`any(不知道, 是)` 是不知道，`any(是, 不知道)` 是「是」。求不出值和不知道，先遇到哪一個就是哪一個。
+- 用到不知道的值就是不知道，就算代哪一個值進去結果都相同：`cnt >= 0` 的 `cnt` 不知道時，型別寫 0 以上也一樣，因為它可能根本不合型別。`isPresent` 問一個不知道的純量、`values` 列出值的集合，或任何可以沒有值的地方，也是不知道；必填的清單、`record` 和用 `of` 寫的集合一定有值，不知道時 `isPresent` 回「是」。
+- `eq(清單, 同一份清單)` 回「是」，清單不知道也一樣：兩邊是同一份，怎麼代入都相同。
+- 逐筆的運算（`forall`、`exists`、`count`、`sum`、`collect` 等）只要有一筆不知道，整個就不知道，不管其他筆是什麼、有沒有求不出值。那一筆沒有讀到不知道的欄位就不算。
+- 清單的一筆裡面的清單，有一筆的不知道，就當成每一筆的都不知道。例如「每張訂單：已關閉，或有明細」，關閉的那張明細不知道，其他的都看得到，照上面的規則應該是「是」，現在回不知道。只會多出不知道，不會把不知道的說成知道；裡面的清單知道、只有它的欄位不知道時不受影響。
+- 沿 ref 走時，ref 不知道，或指不到而對方有不知道的識別值，是不知道。
+- 清單公式、`record` 公式的結果有一個值不知道時，整個公式不知道。
+- 性質的 `outcome` 多一種 `unknown`；第二組輸入算得出來時照樣寫在 `followUp`，不知道的地方是 `UNKNOWN_VALUE`。`followUp` 算出來的值不知道、可能不合型別時，就算 `holds` 沒有讀到它也是 `unknown`；照抄一個同型別的輸入時不會。
+- 知道的部分照樣檢查，不合法時是 `success: false`。有不知道的值又可能用完上限時，整個是 `success: false` 的 `EVALUATION_LIMIT`；`maxDigits` 太小或小數位數太多、沒有編譯的定義也一樣。展開之後的節點超過 `maxNodes` 時照樣編譯，因為沒有別的求值器可以用。
+
+RFC 17 章的決策表的一列（照 `inputs` 的順序看格子，§1.5）還沒有三值的版本，留到接上狀態模型的時候；這裡只有公式、Predicate 和性質。
+
+逐次的求值器不認得 `UNKNOWN_VALUE`，當成不合型別的值（`INPUT_INVALID`）。
+
 ## 比較的位置和比較兩邊的值
 
 邊界覆蓋要知道每個比較在哪裡、兩邊的值是多少：
@@ -81,6 +128,8 @@ diagnostic code 是 UPPER_SNAKE，不加 namespace（D311），型別是 `Expres
 `matches`、型別的 `pattern` 和 `foldCase` 的寫法見 [wire-format.md](wire-format.md#文字的樣式)（D497）。
 
 `describeExpressionPattern(pattern, { maxLength? })` 給人看的說明：`{ valid: true, part, matching, failing }`。`part` 是樣式的結構（`ExpressionPatternPart`：固定的文字、幾種字元之一、重複、依序、選擇、命名的一段），呼叫端用自己的語言寫成句子；`matching`、`failing` 是工具產生的符合和不符合的例子，由短到長，各最多三個，`failing` 和符合的只差一個字或一次重複。不收的樣式是 `{ valid: false, message }`。同一個樣式每次的結果相同。產生文字有固定的步數上限（見下面「上限」），樣式很大時例子可能比較少，但符合的至少一個。
+
+`countExpressionPatternTexts(pattern, { maxLength?, atMost })` 數有幾段文字符合樣式、而且不超過 `maxLength` 個字元：數得出來時是 `bigint`；超過 `atMost` 時不往下數，回 `'more'`；可以一直加長、又沒有 `maxLength` 時是 `'infinite'`；樣式不收，或超過固定的步數（1,000,000）時是 `undefined`。空的文字也算一段，同一段文字有好幾種比對法時只算一次，代理對和換行字元不算。
 
 `EXPRESSION_UNICODE_VERSION` 是 `foldCase` 的 `unicode` 用的 case folding 資料的 Unicode 版本（D500）。資料是 `packages/scripts/generate-case-folding.mjs` 從 Unicode 的 `CaseFolding.txt` 產生的 `case-folding-data.ts`，不用執行環境的 ICU，所以同一份定義在不同版本的 Node 上結果相同；升級時重跑腳本。
 

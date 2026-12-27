@@ -13,6 +13,7 @@ import { anchorsOf, isOperationAnchor } from '../semantic/anchors'
 import { ruleDecisionTableReport, type DecisionTableAnalysisView, type DecisionTableFinding } from '../semantic/decision-table-check'
 import { claimGate, onlyClaims, type ClaimGate } from '../semantic/claim-plan'
 import { indexGuardAbstraction, indexLifecycleResolver, indexSemanticSource, indexWorld } from '../semantic/index-contributors'
+import { stateModelViews } from '../semantic/state-model-views'
 import { completeNodeRead, readNodeContentById, type SemanticNodeView } from '../semantic/reads'
 import { ruleDataVersions, type DataVersions } from '../semantic/text-patterns'
 import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD, SCENARIO_SECTIONS } from '../semantic/schema'
@@ -165,6 +166,10 @@ export type HandoffItemContent = Readonly<{
 	definitions?: SemanticNodeView['definitions']
 	/** Rule：作者撰寫的性質檢查到哪裡（W-03g2）。 */
 	properties?: SemanticNodeView['properties']
+	/** Rule：主張說的是什麼（17 §9.4，`state-model-views.ts`）；沒有結論。 */
+	claims?: SemanticNodeView['claims']
+	/** 名詞：存下來，但不知道一開始的值（17 §9.4）；`data.initial` 是 `null` 時是「沒有值」。 */
+	initialUnknown?: true
 	/** Rule：用到的 Unicode 資料的版本（D500）；例子列的在 `examples` 裡。 */
 	dataVersions?: DataVersions
 	replay?: SemanticNodeView['replay']
@@ -660,6 +665,7 @@ export function handoffContentReader(index: DerivedIndex, revisionOf?: (file: st
 			...(view.node.stepsText === undefined ? {} : { stepsText: view.node.stepsText }),
 			...(view.definitions === undefined ? {} : { definitions: view.definitions }),
 			...(view.properties === undefined ? {} : { properties: view.properties }),
+			...stateModelViews(index, { kind: resource.kind, id }),
 			...(view.dataVersions === undefined ? {} : { dataVersions: view.dataVersions }),
 			...(view.replay === undefined ? {} : { replay: view.replay }),
 			...(view.examples === undefined ? {} : { examples: view.examples }),
