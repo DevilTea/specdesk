@@ -20,7 +20,7 @@ import { anyOf, isPresent, notOf } from './stored-conditions'
  * **`fresh`**：和「這個結果的 `effect` 用 `edit.add` 加進去、直接拿它當識別值」的每一份清單現有的識別值都不同，也和同一個結果裡加進同一份清單的其他 `fresh` 不同。「直接」是識別值的運算式沿公式、由定義算出的
  * 名詞一路解開後正好是它（{@link resolvesTo}）。識別值是用它算出來的（`if` 的一支、加一、整份換成清單公式）時，看不出要和什麼不同：不能當成沒有事，也不能多給一個作者沒有寫的限制，所以提醒
  * （`operation.fresh_not_compared`，D 級），同一份清單另外也有直接用它的也一樣。識別值的型別和它不同、比不了的，和一份清單都沒有時，同樣提醒。
- * 型別的值會用完的（{@link runsOut}）也可以是 `fresh`（D556 (7)）：避開的照樣只有上面這些，全部用掉就是挑不到。它可能和以前挑過、後來從清單裡移除的相同，這裡看不出來，
+ * 型別的值會用完的（{@link valueSupply}）也可以是 `fresh`（D556 (7)）：避開的照樣只有上面這些，全部用掉就是挑不到。它可能和以前挑過、後來從清單裡移除的相同，這裡看不出來，
  * 所以靠它成立的主張多寫一句假設（`coverage.ts`），層級不變。D556 (1)–(6) 的規則只有走狀態時才用。
  *
  * **挑到的值什麼時候有**：選到挑它的結果時才有，只屬於這一次呼叫。condition、permission 和別的結果的 `effect`、`choice` 都不能讀它（B 級）。
@@ -163,10 +163,37 @@ export const predicateReads = (world: ExpressionWorld, predicate: string, nouns:
 const FRESH_KINDS: ReadonlySet<string> = new Set(['text', 'integer', 'enum', 'boolean', 'ref'])
 const canBeFresh = (type: StoredNounType | undefined): boolean => type !== undefined && FRESH_KINDS.has(type.type) && !type.optional
 
-/** 這個型別的值會不會用完（17 §1.1）：enum、`boolean`、上下限都有寫的整數；ref 看它指的識別欄位。 */
-export function runsOut(type: StoredNounType | StoredFieldType | undefined, lists: ListLookup): boolean {
+/** 一個字元有幾種：每個 Unicode 碼位，不含代理對和換行（文字是一行，D467 (1)）。 */
+const CHARACTERS = 0x110000n - 0x800n - 7n
+/** 有限但是超過這麼多個值的，當成用不完（D564 (4)）。 */
+const ENDLESS = 2n ** 64n
+
+/** 這個型別的值用不用得完（17 §1.1〔共識：D556、D564 (4)〕）；ref 看它指的識別欄位。
+ *
+ * - `runsOut`：enum、`boolean`、上下限都有寫的整數，和不超過 2 的 64 次方個值的文字。
+ * - `treatedAsEndless`：值有限、但是更多的文字，當成用不完，證據要列假設。
+ * - `endless`：用不完的。
+ * - `unknown`：有樣式、`maxLength` 又看不出夠少的文字。符合樣式的有幾個還沒有工具算；只看一次呼叫的檢查照用不完的做，不多列假設。
+ */
+export function valueSupply(type: StoredNounType | StoredFieldType | undefined, lists: ListLookup): 'runsOut' | 'treatedAsEndless' | 'endless' | 'unknown' {
 	const own = fieldValueType(type as StoredFieldType | undefined, lists)
-	return own?.type === 'enum' || own?.type === 'boolean' || (own?.type === 'integer' && own.min !== undefined && own.max !== undefined)
+	if (own?.type === 'enum' || own?.type === 'boolean') return 'runsOut'
+	if (own?.type === 'integer') return own.min !== undefined && own.max !== undefined ? 'runsOut' : 'endless'
+	if (own?.type !== 'text') return 'endless'
+	// 樣式只會讓值變少，所以光是 `maxLength` 就夠少時，有沒有樣式都一樣。
+	if (own.maxLength !== undefined && fewTexts(own.maxLength)) return 'runsOut'
+	if (own.pattern !== undefined) return 'unknown'
+	return own.maxLength === undefined ? 'endless' : 'treatedAsEndless'
+}
+
+/** 這麼長以內的文字（包括空的）是不是不超過 {@link ENDLESS} 個。 */
+function fewTexts(maxLength: number): boolean {
+	let total = 1n
+	for (let length = 1, texts = CHARACTERS; length <= maxLength; length += 1, texts *= CHARACTERS) {
+		total += texts
+		if (total > ENDLESS) return false
+	}
+	return true
 }
 
 /** {@link choiceFindings} 的一筆。 */
