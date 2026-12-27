@@ -45,6 +45,12 @@ function not(condition: (state: string) => TransitionTruth) {
 	}
 }
 
+type Absence = Extract<TransitionClaim<string>, { kind: 'absence' }>
+/** `never` 沒有讀剛做的事的 `absence`：開始看的那一刻也用同一個。 */
+function watch(claim: Omit<Absence, 'kind' | 'neverAtStart'>): Absence {
+	return { kind: 'absence', neverAtStart: claim.never, ...claim }
+}
+
 function check(drawn: Drawn, claim: TransitionClaim<string>, options?: TransitionCheckOptions): TransitionResult<string, string> {
 	return checkTransitions(draw(drawn), claim, options)
 }
@@ -136,6 +142,18 @@ describe('invariant', () => {
 			.toBe('holds subject')
 	})
 
+	it('does not say the subject never exists when moves were left out (D570 (8))', () => {
+		const drawn: Drawn = { starts: ['a'], moves: ['a>b', 'b>...?full'] }
+		const nobody = { applies: () => false }
+		for (const claim of [{ kind: 'invariant', assert: () => true }, { kind: 'reachability', assert: () => true }, { kind: 'recoverability', assert: () => true }, watch({ after: () => true, never: () => false })] satisfies TransitionClaim<string>[]) {
+			expect(line(check(drawn, { ...claim, ...nobody })), claim.kind)
+				.toBe('undecided [full]')
+		}
+		// 限定是什麼，只有呼叫端知道有沒有關係。
+		expect(line(check({ ...drawn, moves: ['a>b'] }, { kind: 'invariant', assert: () => true, ...nobody }, { limits: ['few values'] })))
+			.toBe('holds subject')
+	})
+
 	it('reports the moves the scope left out without giving up', () => {
 		const result = check({ starts: ['a'], moves: ['a>b', 'b>...?full'] }, { kind: 'invariant', assert: () => true }, { limits: ['few values'] })
 		expect([line(result), result.omitted])
@@ -165,6 +183,9 @@ describe('reachability', () => {
 			.toBe('undecided [few values]')
 		expect(line(check({ starts: ['a'], moves: ['a>?range'] }, claim)))
 			.toBe('undecided [range] lost a a>?range')
+		// 原因要列全：不知道的條件解決了，還是不能說走不到。
+		expect(line(check({ starts: ['a'], moves: ['a>?range', 'a>...?full'] }, { ...claim, assert: at('a?external') }, { limits: ['few values'] })))
+			.toBe('undecided [external,few values,full,range] unknown a')
 		expect(line(check(chain, { ...claim, applies: () => false })))
 			.toBe('fails subject')
 	})
@@ -203,6 +224,18 @@ describe('recoverability', () => {
 			.toBe('undecided [external] found a a>b')
 	})
 
+	it('is unsure of a premise that is only possibly reached (D570 (4))', () => {
+		const drawn: Drawn = { starts: ['a'], moves: ['a>b?maybe', 'b>a'] }
+		expect(line(check(drawn, { ...home, when: at('b') })))
+			.toBe('holds unsure')
+		expect(line(check({ ...drawn, moves: [...drawn.moves, 'a>c', 'c>b'] }, { ...home, when: at('b') })))
+			.toBe('holds')
+		expect(line(check(drawn, watch({ after: at('b'), never: () => false }))))
+			.toBe('holds unsure')
+		expect(line(check(drawn, watch({ after: at('a', 'b'), never: () => false }))))
+			.toBe('holds')
+	})
+
 	it('does not say there is no way when a move was left out, or the way is unknown', () => {
 		const drawn: Drawn = { starts: ['a'], moves: ['a>b'] }
 		expect(line(check({ ...drawn, moves: ['a>b', 'b>...?full'] }, home)))
@@ -213,6 +246,8 @@ describe('recoverability', () => {
 			.toBe('undecided [external] unknown a a>b')
 		expect(line(check({ ...drawn, moves: ['a>b', 'b>?range'] }, home)))
 			.toBe('undecided [range] unknown a a>b')
+		expect(line(check({ ...drawn, moves: ['a>b', 'b>a?maybe', 'b>...?full'] }, home)))
+			.toBe('undecided [full,maybe] unknown a a>b')
 	})
 
 	it('does not fail on a dead end that is only possibly reached', () => {
@@ -237,11 +272,11 @@ describe('recoverability', () => {
 describe('absence', () => {
 	it('starts watching after `after`, and counts the starting moment', () => {
 		const drawn: Drawn = { starts: ['a'], moves: ['a>x', 'x>b', 'b>c'] }
-		expect(line(check(drawn, { kind: 'absence', after: at('b'), never: at('x') })))
+		expect(line(check(drawn, watch({ after: at('b'), never: at('x') }))))
 			.toBe('holds')
-		expect(line(check(drawn, { kind: 'absence', after: at('b'), never: at('c') })))
+		expect(line(check(drawn, watch({ after: at('b'), never: at('c') }))))
 			.toBe('fails @2 a a>x x>b b>c')
-		expect(line(check(drawn, { kind: 'absence', after: at('b'), never: at('b') })))
+		expect(line(check(drawn, watch({ after: at('b'), never: at('b') }))))
 			.toBe('fails @2 a a>x x>b')
 		expect(line(check(drawn, { kind: 'absence', after: at('b'), never: at('b'), neverAtStart: () => false })))
 			.toBe('holds')
@@ -249,36 +284,36 @@ describe('absence', () => {
 
 	it('stops at `until` before looking at `never` (D570 (5))', () => {
 		const drawn: Drawn = { starts: ['a'], moves: ['a>b', 'b>c', 'c>d'] }
-		expect(line(check(drawn, { kind: 'absence', after: at('b'), until: at('c'), never: at('c?external', 'd') })))
+		expect(line(check(drawn, watch({ after: at('b'), until: at('c'), never: at('c?external', 'd') }))))
 			.toBe('holds')
-		expect(line(check(drawn, { kind: 'absence', after: at('b'), until: at('d'), never: at('c') })))
+		expect(line(check(drawn, watch({ after: at('b'), until: at('d'), never: at('c') }))))
 			.toBe('fails @1 a a>b b>c')
-		expect(line(check(drawn, { kind: 'absence', after: at('b'), until: at('c?external'), never: at('d') })))
+		expect(line(check(drawn, watch({ after: at('b'), until: at('c?external'), never: at('d') }))))
 			.toBe('undecided [external] found @1 a a>b b>c c>d')
 	})
 
 	it('follows both ways when `after` is unknown, and does not hold', () => {
 		const drawn: Drawn = { starts: ['a'], moves: ['a>b'] }
 		const after = at('a?external', 'b?external')
-		expect(line(check(drawn, { kind: 'absence', after, never: () => false })))
+		expect(line(check(drawn, watch({ after, never: () => false }))))
 			.toBe('undecided [external] unknown a')
-		expect(line(check(drawn, { kind: 'absence', after, never: at('b') })))
+		expect(line(check(drawn, watch({ after, never: at('b') }))))
 			.toBe('undecided [external] found @0 a a>b')
 	})
 
 	it('is vacuous when `after` never happens', () => {
-		expect(line(check(chain, { kind: 'absence', after: () => false, never: () => true })))
+		expect(line(check(chain, watch({ after: () => false, never: () => true }))))
 			.toBe('holds premise')
-		expect(line(check(chain, { kind: 'absence', after: () => true, never: () => true, applies: () => false })))
+		expect(line(check(chain, watch({ after: () => true, never: () => true, applies: () => false }))))
 			.toBe('holds subject')
 	})
 
 	it('watches the same state separately before and after', () => {
 		// `x` 先經過一次還沒開始看，`b` 之後再經過一次才算。
-		expect(line(check({ starts: ['x'], moves: ['x>b', 'b>x'] }, { kind: 'absence', after: at('b'), never: at('x') })))
+		expect(line(check({ starts: ['x'], moves: ['x>b', 'b>x'] }, watch({ after: at('b'), never: at('x') }))))
 			.toBe('fails @1 x x>b b>x')
 		// 兩種模式都走過同一個狀態，狀態和步驟只算一次。
-		const { states, edges } = check({ starts: ['x'], moves: ['x>b', 'b>x'] }, { kind: 'absence', after: at('b'), never: () => false })
+		const { states, edges } = check({ starts: ['x'], moves: ['x>b', 'b>x'] }, watch({ after: at('b'), never: () => false }))
 		expect([states, edges])
 			.toEqual([2, 2])
 	})
@@ -286,28 +321,54 @@ describe('absence', () => {
 	it('says from which moment it was watching', () => {
 		const drawn: Drawn = { starts: ['a'], moves: ['a>b', 'b>c'] }
 		// 停過之後要重新開始。
-		expect(line(check({ starts: ['a'], moves: ['a>b', 'b>c', 'c>d', 'd>e'] }, { kind: 'absence', after: at('a', 'c'), until: at('b'), never: at('e') })))
+		expect(line(check({ starts: ['a'], moves: ['a>b', 'b>c', 'c>d', 'd>e'] }, watch({ after: at('a', 'c'), until: at('b'), never: at('e') }))))
 			.toBe('fails @2 a a>b b>c c>d d>e')
 		// 最後一刻自己也是開始，但是反例是之前就在看的。
 		expect(line(check(drawn, { kind: 'absence', after: at('a', 'c'), never: at('c'), neverAtStart: () => false })))
 			.toBe('fails @0 a a>b b>c')
 		// 之前只是可能在看，最後一刻才確定。
-		expect(line(check(drawn, { kind: 'absence', after: at('a?external', 'c'), never: at('c') })))
+		expect(line(check(drawn, watch({ after: at('a?external', 'c'), never: at('c') }))))
 			.toBe('fails @2 a a>b b>c')
 		// 最後一刻可能剛開始，之前那一次看到的不是反例。
 		expect(line(check(drawn, { kind: 'absence', after: at('a', 'c?external'), never: () => false, neverAtStart: at('c') })))
 			.toBe('undecided [external] found @2 a a>b b>c')
 		// 途中看過可能的反例，最後一刻自己開始、當下就成立。
-		expect(line(check(drawn, { kind: 'absence', after: at('a?external', 'c'), never: at('b', 'c') })))
+		expect(line(check(drawn, watch({ after: at('a?external', 'c'), never: at('b', 'c') }))))
 			.toBe('fails @2 a a>b b>c')
 		// 主體還不存在的時刻不算開始。
-		expect(line(check(drawn, { kind: 'absence', applies: state => state !== 'a', after: at('a', 'b'), never: at('c') })))
+		expect(line(check(drawn, watch({ applies: state => state !== 'a', after: at('a', 'b'), never: at('c') }))))
 			.toBe('fails @1 a a>b b>c')
 	})
 
 	it('reports an unknown `never` while watching', () => {
-		expect(line(check({ starts: ['a'], moves: ['a>b'] }, { kind: 'absence', after: at('a'), never: at('b?external') })))
+		expect(line(check({ starts: ['a'], moves: ['a>b'] }, watch({ after: at('a'), never: at('b?external') }))))
 			.toBe('undecided [external] unknown a a>b')
+	})
+})
+
+// 車庫：門開著才放得進車，`make` 沒開門時回 `closed`，說不出是對哪一輛做的。狀態是「門開了沒、車存在了沒、剛做的事」。
+describe('a moment that cannot tell whom it was done to (D570 (6))', () => {
+	interface Garage { readonly open: boolean, readonly car: boolean, readonly last: string }
+	const garage = () => createTransitionGraph<Garage, string>({
+		starts: [{ state: { open: false, car: false, last: '' } }],
+		next: state => ({ steps: [
+			{ label: 'open', to: { ...state, open: true, last: 'open' } },
+			state.open ? { label: 'made', to: { ...state, car: true, last: 'made' } } : { label: 'closed', to: { ...state, last: 'closed' } },
+		] }),
+		key: state => JSON.stringify(state),
+	})
+	const closed = (state: Garage): TransitionTruth => state.last !== 'closed' ? false : state.car ? true : { unknown: ['subject_unclear'] }
+	const applies = (state: Garage) => state.car || state.last === 'closed'
+
+	it('is looked at by absence', () => {
+		const opened = (state: Garage) => state.last === 'open'
+		expect(checkTransitions(garage(), { kind: 'absence', applies, after: closed, never: opened, neverAtStart: () => false }))
+			.toMatchObject({ status: 'undecided', reasons: ['subject_unclear'] })
+	})
+
+	it('is looked at by recoverability', () => {
+		expect(checkTransitions(garage(), { kind: 'recoverability', applies, when: closed, assert: () => false }))
+			.toMatchObject({ status: 'undecided', reasons: ['subject_unclear'], possible: { ends: 'found', trace: { steps: [{ label: 'closed' }] } } })
 	})
 })
 
@@ -320,7 +381,7 @@ describe('budget', () => {
 			expect([result.status, result.status === 'undecided' && result.exhausted])
 				.toEqual(['undecided', 'states'])
 		}
-		const { status } = checkTransitions(endless({ maxStates: 10 }), { kind: 'absence', after: () => true, never: () => false })
+		const { status } = checkTransitions(endless({ maxStates: 10 }), { kind: 'absence', after: () => true, never: () => false, neverAtStart: () => false })
 		expect(status)
 			.toBe('undecided')
 	})
@@ -343,10 +404,54 @@ describe('budget', () => {
 	})
 
 	it('stops when the caller says so, and keeps what was lost before that', () => {
-		let left = 2
+		let left = 3
 		const drawn: Drawn = { starts: ['a'], moves: ['a>?range', 'a>?choice', 'a>b', 'b>c', 'c>d'], budget: { stop: () => left-- > 0 ? undefined : 'cpu' } }
 		expect(line(check(drawn, { kind: 'recoverability', assert: at('a') })))
 			.toBe('undecided [choice,range] (cpu) lost a a>?range')
+	})
+
+	it('says what else stands in the way when it runs out', () => {
+		const drawn: Drawn = { starts: ['a'], moves: ['a>...?full', 'a>b', 'b>c'], budget: { maxStates: 2 } }
+		for (const kind of ['reachability', 'recoverability'] as const) {
+			expect(line(check(drawn, { kind, assert: () => false }, { limits: ['few values'] })))
+				.toBe('undecided [few values,full] (states)')
+		}
+	})
+
+	it('stops inside one state with very many steps, and keeps the ones it saw', () => {
+		let made = 0
+		const wide = () => createTransitionGraph<number, number>({ starts: [{ state: 0 }], next: () => ({ steps: (function* () {
+			for (made = 1; made <= 200_000; made++)
+				yield { label: made, to: made }
+		})() }), key: String }, { maxStates: 10 })
+		const claim: TransitionClaim<number> = { kind: 'invariant', assert: () => true }
+		const graph = wide()
+		expect(checkTransitions(graph, claim))
+			.toMatchObject({ status: 'undecided', exhausted: 'states', states: 10, edges: 9 })
+		expect(made)
+			.toBe(10)
+		// 只看到一半的狀態，之後也不會被當成看完了。
+		expect(checkTransitions(graph, claim))
+			.toMatchObject({ status: 'undecided', exhausted: 'states' })
+		expect(checkTransitions(wide(), { ...claim, assert: state => state < 9 }))
+			.toMatchObject({ status: 'fails', trace: { steps: [{ label: 9 }] } })
+	})
+
+	it('asks to stop while only conditions are left to compute', () => {
+		let late = false
+		const graph = createTransitionGraph<number, string>({ starts: [{ state: 0 }], next: state => ({ steps: state < 1000 ? [{ label: '+', to: state + 1 }] : [] }), key: String }, { stop: () => late ? 'cpu' : undefined })
+		checkTransitions(graph, { kind: 'invariant', assert: () => true })
+		for (const kind of ['invariant', 'recoverability'] as const) {
+			late = false
+			const assert = vi.fn((state: number) => {
+				late = state === 5
+				return true
+			})
+			expect(checkTransitions(graph, { kind, assert }))
+				.toMatchObject({ status: 'undecided', exhausted: 'cpu', reasons: [] })
+			expect(assert)
+				.toHaveBeenCalledTimes(6)
+		}
 	})
 })
 
@@ -372,10 +477,82 @@ describe('graph', () => {
 			.toMatchObject({ status: 'holds', states: 5001, trace: { steps: { length: 5000 } } })
 	})
 
+	it('counts only what this claim looked at, whatever was asked before', () => {
+		const graph = draw({ starts: ['a'], moves: ['a>b', 'b>c', 'b>...?full'] })
+		const claim: TransitionClaim<string> = { kind: 'reachability', assert: at('b') }
+		const alone = checkTransitions(graph, claim)
+		checkTransitions(graph, { kind: 'invariant', assert: () => true })
+		expect(alone)
+			.toMatchObject({ states: 2, edges: 1, omitted: [] })
+		expect(checkTransitions(graph, claim))
+			.toEqual(alone)
+	})
+
+	it('notices when a state it gave out is changed', () => {
+		interface Count { n: number }
+		const system = (next: (state: Count) => Count) => createTransitionGraph<Count, string>({ starts: [{ state: { n: 0 } }], next: state => ({ steps: state.n < 3 ? [{ label: 'inc', to: next(state) }] : [] }), key: state => String(state.n) })
+		const change = (state: Count) => {
+			state.n++
+			return state
+		}
+		const claim: TransitionClaim<Count> = { kind: 'invariant', assert: state => state.n < 3 }
+		expect(() => checkTransitions(system(change), claim))
+			.toThrow('next changed a state')
+		const kept = () => system(state => ({ n: state.n + 1 }))
+		expect(() => checkTransitions(kept(), { ...claim, assert: state => change(state).n < 9 }))
+			.toThrow('assert changed a state')
+		expect(() => checkTransitions(kept(), { ...claim, applies: state => change(state).n < 9 }))
+			.toThrow('applies changed a state')
+	})
+
+	it('rejects a claim it does not understand instead of guessing', () => {
+		const graph = draw(chain)
+		const ask = (claim: unknown) => () => checkTransitions(graph, claim as TransitionClaim<string>)
+		expect(ask({ kind: 'eventually', assert: () => true }))
+			.toThrow(new TypeError('Unknown claim kind: eventually'))
+		for (const answer of [undefined, null, 1, { unknown: [] }, { unknown: undefined }, { unknown: 'external' }]) {
+			expect(ask({ kind: 'invariant', assert: () => answer }))
+				.toThrow(new TypeError('`assert` must answer true, false or { unknown: [reason, …] }'))
+		}
+		expect(ask({ kind: 'invariant', assert: () => true, applies: () => ({ unknown: ['external'] }) }))
+			.toThrow(new TypeError('`applies` must answer true or false'))
+		// 訊息說得出是哪一個條件。
+		const conditions: Record<string, Record<string, unknown>> = {
+			recoverability: { when: () => true, assert: () => true },
+			absence: { after: () => true, until: () => false, never: () => false, neverAtStart: () => false },
+		}
+		for (const [kind, given] of Object.entries(conditions)) {
+			for (const name of Object.keys(given)) {
+				expect(ask({ kind, ...given, [name]: () => undefined }))
+					.toThrow(`\`${name}\` must answer`)
+			}
+		}
+		expect(ask({ kind: 'absence', after: () => true, never: () => false }))
+			.toThrow(new TypeError('The claim needs `neverAtStart`'))
+	})
+
+	it('rejects a budget that makes no sense', () => {
+		for (const maxStates of [Number.NaN, -1, 0, 1.5, Number.POSITIVE_INFINITY]) {
+			expect(() => draw({ ...chain, budget: { maxStates } }), String(maxStates))
+				.toThrow(new RangeError('Invalid transition budget: maxStates.'))
+		}
+		expect(line(check({ starts: ['a'], moves: [], budget: { maxStates: 1 } }, { kind: 'invariant', assert: at('a') })))
+			.toBe('holds')
+	})
+
+	it('does not ask a condition at a moment the claim does not apply to', () => {
+		const asked = vi.fn((_state: string) => true)
+		for (const claim of [{ kind: 'invariant', assert: asked }, { kind: 'recoverability', when: asked, assert: asked }, { kind: 'absence', after: asked, until: asked, never: asked, neverAtStart: asked }] satisfies TransitionClaim<string>[])
+			check(chain, { ...claim, applies: () => false })
+		expect(asked)
+			.not
+			.toHaveBeenCalled()
+	})
+
 	it('rejects input it could only guess about', () => {
 		const claim: TransitionClaim<string> = { kind: 'invariant', assert: () => true }
 		expect(() => draw({ starts: [], moves: [] }))
-			.toThrow(RangeError)
+			.toThrow(new RangeError('A transition system needs at least one start'))
 		expect(() => createTransitionGraph<string, string>({ starts: [{ state: 'a', doubts: [] as unknown as TransitionReasons }], next: () => ({ steps: [] }), key: String }))
 			.toThrow('at least one reason')
 		expect(() => checkTransitions(createTransitionGraph<string, string>({ starts: [{ state: 'a' }], next: () => ({ steps: [{ label: 'x', lost: true } as unknown as TransitionStep<string, string>] }), key: String }), claim))

@@ -3,7 +3,7 @@ import { checkTransitions, createTransitionGraph } from 'bedrock/transitions'
 
 const system: TransitionSystem<number, string> = { starts: [{ state: 0 }], next: state => ({ steps: [{ label: 'up', to: state + 1 }] }), key: String }
 const graph = createTransitionGraph(system, { maxStates: 10, stop: () => undefined })
-const claim: TransitionClaim<number> = { kind: 'absence', after: state => state === 1, never: () => ({ unknown: ['external'] }) }
+const claim: TransitionClaim<number> = { kind: 'absence', after: state => state === 1, never: () => ({ unknown: ['external'] }), neverAtStart: () => false }
 const result: TransitionResult<number, string> = checkTransitions(graph, claim, { limits: ['few values'] })
 if (result.status === 'undecided')
 	void [result.reasons, result.exhausted, result.possible?.trace.steps[0]?.label]
@@ -19,3 +19,5 @@ void doubtful
 void checkTransitions(graph, { kind: 'eventually', assert: () => true })
 // @ts-expect-error An absence claim says what must never happen.
 void checkTransitions(graph, { kind: 'absence', after: () => true })
+// @ts-expect-error What must never happen at the starting moment cannot be left out.
+void checkTransitions(graph, { kind: 'absence', after: () => true, never: () => false })

@@ -52,7 +52,7 @@ async function main() {
 			.filter(file => file.endsWith('.js'))
 			.map(file => readFileSync(join(assets, file), 'utf8'))
 			.join('\n')
-		assert(code.includes('The budget is used up'))
+		assert(code.includes('A transition system needs at least one start'))
 		// transitions 的使用端不會載入其他模組的程式。
 		assert(!code.includes('UNREACHABLE_SNAPSHOT'))
 		assert(!code.includes('VERIFICATION_LIMIT'))

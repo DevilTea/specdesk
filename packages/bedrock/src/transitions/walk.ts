@@ -1,6 +1,6 @@
 import type { TransitionGraph } from './graph'
 import type { TransitionLoss, TransitionTrace, TransitionTraceStep } from './types'
-import { CERTAIN, Exhausted, LOST } from './graph'
+import { CERTAIN, LOST } from './graph'
 import { Integers } from './integers'
 
 /** `visit` 回傳它就停下來。 */
@@ -26,6 +26,8 @@ export class Walk<State, Label> {
 	/** 前 `certain` 個是第一段走到的。 */
 	certain = 0
 	exhausted: string | undefined
+	/** `order` 的前幾個看過它的邊。 */
+	private looked = 0
 	private readonly from = new Integers()
 	private readonly via = new Integers()
 	private readonly lost = new Map<number, { readonly node: number, readonly certain: boolean }>()
@@ -35,13 +37,20 @@ export class Walk<State, Label> {
 
 	/**
 	 * `visit` 看一個時刻：`arrived` 是走到時的模式，回傳離開時的模式，或 {@link STOP}。走到的當下就看，用完預算之前看到的都算數。
+	 *
+	 * 看一個時刻之前、展開之前各問一次要不要停：圖先前就展開過時，算條件一樣要時間；一次走到很多狀態之後，展開它們也是。
 	 */
 	run(visit: (state: number, arrived: number, certain: boolean, node: number) => number): void {
 		const leaving = new Integers()
 		const later: [node: number, from: number, doubt: number][] = []
 		let stopped = false
+		const spent = () => {
+			this.exhausted = this.graph.stopped()
+			stopped = this.exhausted !== undefined
+			return stopped
+		}
 		const arrive = (node: number, from: number, doubt: number, certain: boolean) => {
-			if (stopped || this.from.get(node) !== 0)
+			if (stopped || this.from.get(node) !== 0 || spent())
 				return
 			this.from.set(node, from)
 			this.via.set(node, doubt)
@@ -54,14 +63,11 @@ export class Walk<State, Label> {
 			else
 				leaving.set(node, mode)
 		}
-		let at = 0
 		const drain = (certain: boolean) => {
-			for (; at < this.order.length; at++) {
-				if (stopped)
-					return
-				const node = this.order.get(at)
+			while (!stopped && this.looked < this.order.length && !spent()) {
+				const node = this.order.get(this.looked++)
 				const state = this.stateOf(node)
-				this.graph.open(state)
+				const whole = this.graph.open(state)
 				const end = this.graph.end(state)
 				for (let edge = this.graph.begin(state); edge < end; edge++) {
 					const target = this.graph.target(edge)
@@ -79,32 +85,29 @@ export class Walk<State, Label> {
 					else
 						arrive(next, node + FIRST, doubt, certain)
 				}
+				if (!whole && !stopped) {
+					stopped = true
+					this.exhausted = 'states'
+				}
 			}
 		}
-		try {
-			for (const { state, doubt } of this.graph.starts) {
-				if (doubt === CERTAIN)
-					arrive(state * this.modes, ROOT, doubt, true)
-				else
-					later.push([state * this.modes, ROOT, doubt])
-			}
-			drain(true)
-			for (const [node, from, doubt] of later)
-				arrive(node, from, doubt, false)
-			drain(false)
+		for (const { state, doubt } of this.graph.starts) {
+			if (doubt === CERTAIN)
+				arrive(state * this.modes, ROOT, doubt, true)
+			else
+				later.push([state * this.modes, ROOT, doubt])
 		}
-		catch (error) {
-			if (!(error instanceof Exhausted))
-				throw error
-			this.exhausted = error.what
-		}
+		drain(true)
+		for (const [node, from, doubt] of later)
+			arrive(node, from, doubt, false)
+		drain(false)
 	}
 
 	stateOf(node: number): number {
 		return Math.floor(node / this.modes)
 	}
 
-	/** 走過幾個不同的狀態、展開過的有幾條邊，和範圍沒有列出來的走法的原因。 */
+	/** 這一次走過幾個不同的狀態、看過它們的幾條邊，和範圍沒有列出來的走法的原因。別的主張先展開過、這次沒有看的不算。 */
 	totals(): { states: number, edges: number, omitted: string[] } {
 		const seen = new Set<number>()
 		const omitted = new Set<string>()
@@ -114,7 +117,10 @@ export class Walk<State, Label> {
 			if (seen.has(state))
 				continue
 			seen.add(state)
-			edges += Math.max(0, this.graph.end(state) - this.graph.begin(state))
+			// 看過邊的都排在前面，所以同一個狀態第一次出現時，就知道有沒有看過。
+			if (index >= this.looked)
+				continue
+			edges += this.graph.end(state) - this.graph.begin(state)
 			this.graph.doubts(this.graph.omission(state))
 				?.forEach(reason => omitted.add(reason))
 		}

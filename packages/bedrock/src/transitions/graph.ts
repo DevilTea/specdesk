@@ -6,12 +6,6 @@ export const LOST = -1
 /** 確定做得到的邊的原因號碼。 */
 export const CERTAIN = 0
 
-export class Exhausted extends Error {
-	constructor(readonly what: string) {
-		super(`The budget is used up: ${what}`)
-	}
-}
-
 /**
  * 用到才展開的狀態圖，每個狀態只問一次 `next`。同一份可以問好幾條主張。
  *
@@ -29,13 +23,18 @@ export class TransitionGraph<State, Label> {
 	private readonly reasons: (TransitionReasons | undefined)[] = [undefined]
 	private readonly reasonIndexes = new Map<string, number>()
 	private readonly omissions = new Integers()
-	private exhausted: Exhausted | undefined
+	/** 狀態數用完時，只展開到一半的狀態。看到的邊留著，但是不能當成全部。 */
+	private readonly cut = new Set<number>()
+	private readonly maxStates: number
 
 	constructor(private readonly system: TransitionSystem<State, Label>, private readonly budget: TransitionBudget = {}) {
+		if (budget.maxStates !== undefined && (!Number.isSafeInteger(budget.maxStates) || budget.maxStates < 1))
+			throw new RangeError('Invalid transition budget: maxStates.')
+		this.maxStates = budget.maxStates ?? Number.POSITIVE_INFINITY
 		const starts = Array.from(system.starts, ({ state, doubts }) => ({ state, doubt: this.doubtOf(doubts) }))
 		if (starts.length === 0)
 			throw new RangeError('A transition system needs at least one start')
-		this.starts = starts.map(({ state, doubt }) => ({ state: this.indexOf(state), doubt }))
+		this.starts = starts.map(({ state, doubt }) => ({ state: this.indexOf(state, Number.POSITIVE_INFINITY)!, doubt }))
 	}
 
 	state(index: number): State {
@@ -47,19 +46,31 @@ export class TransitionGraph<State, Label> {
 		return this.reasons[doubt]
 	}
 
-	/** 展開一個狀態，展開過的什麼都不做。用完預算時丟出 {@link Exhausted}，之後再要沒展開過的也一樣。 */
-	open(index: number): void {
+	/** 展開一個狀態，展開過的什麼都不做。狀態數不夠、沒有展開完時是 false：看到的邊照樣拿得到。 */
+	open(index: number): boolean {
 		if (this.last.get(index) === 0)
 			this.expand(index)
+		return !this.cut.has(index)
 	}
 
-	/** 展開過的狀態的邊是 `begin` 到 `end`（不含）。 */
+	/** 呼叫端要不要停下來，和為什麼。 */
+	stopped(): string | undefined {
+		return this.budget.stop?.()
+	}
+
+	/** {@link open} 過的狀態的邊是 `begin` 到 `end`（不含）。 */
 	begin(index: number): number {
 		return this.first.get(index)
 	}
 
 	end(index: number): number {
 		return this.last.get(index) - 1
+	}
+
+	/** 狀態被改過時 `key` 會不同；那時後面的結論都不能信，所以丟錯。 */
+	verify(index: number, by: string): void {
+		if (this.indexes.get(this.system.key(this.state(index))) !== index)
+			throw new TypeError(`${by} changed a state it was given`)
 	}
 
 	target(edge: number): number {
@@ -76,15 +87,16 @@ export class TransitionGraph<State, Label> {
 	}
 
 	private expand(index: number): void {
-		this.exhausted ??= this.spent()
-		if (this.exhausted)
-			throw this.exhausted
 		const { steps, omitted } = this.system.next(this.state(index))
 		const start = this.targets.length
 		const seen = new Set<string>()
 		for (const step of steps) {
-			const target = step.lost ? LOST : this.indexOf(step.to)
 			const doubt = this.doubtOf(step.doubts)
+			const target = step.lost ? LOST : this.indexOf(step.to, this.maxStates)
+			if (target === undefined) {
+				this.cut.add(index)
+				break
+			}
 			if (target === LOST && doubt === CERTAIN)
 				throw new TypeError('A step that loses the state needs doubts')
 			const edge = `${target} ${doubt}`
@@ -94,22 +106,17 @@ export class TransitionGraph<State, Label> {
 			this.targets.push(target)
 			this.why.push(doubt)
 		}
+		this.verify(index, 'next')
 		this.omissions.set(index, this.doubtOf(omitted))
 		this.first.set(index, start)
 		this.last.set(index, this.targets.length + 1)
 	}
 
-	private spent(): Exhausted | undefined {
-		if (this.known.length > (this.budget.maxStates ?? Number.POSITIVE_INFINITY))
-			return new Exhausted('states')
-		const stopped = this.budget.stop?.()
-		return stopped === undefined ? undefined : new Exhausted(stopped)
-	}
-
-	private indexOf(state: State): number {
+	/** 沒看過的狀態給新的號碼；已經有 `limit` 個時不給，是 undefined。 */
+	private indexOf(state: State, limit: number): number | undefined {
 		const key = this.system.key(state)
 		let index = this.indexes.get(key)
-		if (index === undefined) {
+		if (index === undefined && this.known.length < limit) {
 			index = this.known.length
 			this.indexes.set(key, index)
 			this.known.push(state)

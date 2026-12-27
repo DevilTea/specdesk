@@ -1,3 +1,4 @@
+import type { TransitionGraph } from './graph'
 import type { TransitionClaim, TransitionReasons, TransitionResult, TransitionStep, TransitionTruth } from './types'
 import { describe, expect, it } from 'vitest'
 import { checkTransitions } from './check'
@@ -66,9 +67,8 @@ function world(dice: Random): World {
 	}
 }
 
-function run(given: World, kind: Kind): TransitionResult<number, number> {
-	const ask = (name: keyof World['truths']) => (state: number): TransitionTruth => given.truths[name][state] ?? { unknown: [`${name} ${state}`] }
-	const graph = createTransitionGraph<number, number>({
+function graphOf(given: World): TransitionGraph<number, number> {
+	return createTransitionGraph<number, number>({
 		starts: given.starts.map(({ state, certain }) => ({ state, ...(certain ? {} : { doubts: [`start ${state}`] as const }) })),
 		next: state => ({
 			steps: given.edges[state]!.map(({ to, certain }, label): TransitionStep<number, number> => {
@@ -79,6 +79,10 @@ function run(given: World, kind: Kind): TransitionResult<number, number> {
 		}),
 		key: String,
 	})
+}
+
+function run(given: World, kind: Kind, graph = graphOf(given)): TransitionResult<number, number> {
+	const ask = (name: keyof World['truths']) => (state: number): TransitionTruth => given.truths[name][state] ?? { unknown: [`${name} ${state}`] }
 	const applies = (state: number) => given.applies[state]!
 	return checkTransitions(graph, kind === 'absence'
 		? { kind, applies, after: ask('after'), until: ask('until'), never: ask('never'), neverAtStart: ask('neverAtStart') }
@@ -111,10 +115,12 @@ function defined(given: World, kind: Kind): string {
 	const sure = certainly.filter(state => applies[state])
 	const maybe = possibly.filter(state => applies[state])
 	const vacuous = maybe.length === 0 ? ' subject' : ''
+	// 主體沒有存在過，又有沒列出來的走法：分不出是做不到還是試得不夠（D570 (8)）。
+	const untold = maybe.length === 0 && omitted
 	if (kind === 'invariant') {
 		if (sure.some(state => truths.assert[state] === false))
 			return 'fails'
-		return !lost && maybe.every(state => truths.assert[state] === true) ? `holds${vacuous}` : 'undecided'
+		return !lost && !untold && maybe.every(state => truths.assert[state] === true) ? `holds${vacuous}` : 'undecided'
 	}
 	if (kind === 'reachability') {
 		if (sure.some(state => truths.assert[state] === true))
@@ -127,9 +133,9 @@ function defined(given: World, kind: Kind): string {
 		if (!omitted && sure.some(state => truths.when[state] === true && !maybeWay(state)))
 			return 'fails'
 		const asked = maybe.filter(state => truths.when[state] !== false)
-		if (lost || !asked.every(way))
+		if (lost || untold || !asked.every(way))
 			return 'undecided'
-		return `holds${vacuous || (asked.length === 0 ? ' premise' : asked.some(state => truths.when[state] === true) ? '' : ' unsure')}`
+		return `holds${vacuous || (asked.length === 0 ? ' premise' : sure.some(state => truths.when[state] === true) ? '' : ' unsure')}`
 	}
 	// 從開始看的那一刻往後，`until` 成立的時刻不算；`later` 不含開始的那一刻自己（繞回來才算）。
 	const later = (begin: number, through: (edge: Edge) => boolean, stop: (state: number) => boolean) => {
@@ -149,7 +155,7 @@ function defined(given: World, kind: Kind): string {
 		// 走到的下一刻 `until` 不知道的，也在 `watched` 裡：它只擋掉確定停了的。
 		return truths.after[begin] === true && truths.neverAtStart[begin] === false && watched.every(state => truths.until[state] === false && truths.never[state] === false)
 	})
-	return lost || !settled ? 'undecided' : `holds${vacuous || (begins.length === 0 ? ' premise' : '')}`
+	return lost || untold || !settled ? 'undecided' : `holds${vacuous || (begins.length === 0 ? ' premise' : sure.some(state => truths.after[state] === true) ? '' : ' unsure')}`
 }
 
 /** 走法和開始看的時刻都真的是反例（或走得到的例子），而且在 `fails`、`holds` 時整條都確定。 */
@@ -257,6 +263,17 @@ describe('random small systems', () => {
 		for (const status of ['holds', 'fails', 'undecided']) {
 			expect(counts[status], status)
 				.toBeGreaterThan(ROUNDS / 20)
+		}
+	}, TIMEOUT)
+
+	it('gives the same result whatever else was asked of the graph', () => {
+		for (let seed = 0; seed < ROUNDS / 4; seed++) {
+			const given = world(random(seed))
+			const graph = graphOf(given)
+			for (const kind of [...KINDS, ...KINDS]) {
+				expect(run(given, kind, graph), `seed ${seed}`)
+					.toEqual(run(given, kind))
+			}
 		}
 	}, TIMEOUT)
 
