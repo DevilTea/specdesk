@@ -357,9 +357,9 @@ const swapEnum = b => { let n = 0; const to = JSON.parse(JSON.stringify(b), (k, 
 // 每一個運算式同時做出 JSON 和一個 JavaScript 的函式（true、false，不知道是 null）；引用只換 JSON，函式照舊，所以引用讀錯就會不一樣。
 function genRefs(seed) {
   s0 = seed * 7919 + 13; for (let i = 0; i < 5; i++) rnd()
-  const b = [], lc = P(0.55), comp = lc && P(0.6), sys = lc ? { per: { lifecycleId: 'c' } } : { per: 'system' }, useL = P(0.5), useM = P(0.6), cap = { L: 1 + ri(2), M: 1 + ri(2) }, IDS = ['i1', 'i2', 'i3'].slice(0, 2 + ri(2))
+  const b = [], lc = P(0.55), comp = lc && P(0.6), sys = lc ? { per: { lifecycleId: 'c' } } : { per: 'system' }, useL = P(0.5), useM = P(0.6), cap = { L: 1 + ri(2), M: 1 + ri(3) }, IDS = ['i1', 'i2', 'i3'].slice(0, 2 + ri(2))
   const Bo = { type: 'boolean' }, IdT = { type: 'enum', values: IDS }, Kt = { type: 'enum', values: ['X', 'Y'] }, noun = (key, type, x = {}) => b.push({ kind: 'noun', data: { key, type, ...x } }), en = v => lit('enum', v)
-  const e0 = { b0: P(0.5), b1: P(0.5), o: P(0.6) ? '' : pick(['X', 'Y']), L: useL && P(0.4) ? [{ id: 'i1', k: P(0.5) }] : [], M: useM && P(0.4) ? [{ k: P(0.5), t: pick(['X', 'Y']) }] : [], p: 's0', q: 's0' }
+  const e0 = { b0: P(0.5), b1: P(0.5), o: P(0.6) ? '' : pick(['X', 'Y']), L: useL && P(0.4) ? [{ id: 'i1', k: P(0.5) }] : [], M: useM && P(0.5) ? Array(1 + ri(2)).fill({ k: P(0.5), t: pick(['X', 'Y']) }) : [], p: 's0', q: 's0' }
   for (const l of ['L', 'M']) cap[l] = Math.max(cap[l], e0[l].length + 1) // 筆數至少比起始清單多一筆（§5.1）
   for (const k of ['b0', 'b1']) noun(k, Bo, { initial: e0[k], ...sys })
   noun('o', { ...Kt, optional: true }, { initial: e0.o || null, ...sys }); noun('v', Bo); noun('id', IdT); noun('t', Kt)
@@ -419,7 +419,7 @@ function genRefs(seed) {
     if (guard) b.push({ kind: 'rule', data: table ? { anchors: [{ operationId: key, kind: 'condition' }], decisionTable: { key: `d${i}`, inputs: [g], rules: [{ when: { [g]: true }, then: { result: 'ok' } }, { when: { [g]: false }, then: { result: 'no' } }] } } : { anchors: [{ operationId: key, kind: 'condition', outcome: 'no', predicate: g }], expression: {} } })
   }
   const h = { happens: ops.map(q => q.key) }, kind = pick(['invariant', 'invariant', 'absence', 'absence', 'absence', 'reachability', 'recoverability', 'eventually']), part = {}
-  if (kind === 'absence') { part.after = expr(h, 1); if (P(0.8)) part.until = expr(h, 1); part.never = expr(h, 1) } else { part.assert = expr(h); if (['recoverability', 'eventually'].includes(kind) && P(0.7)) part.when = expr(h, 1) }
+  if (kind === 'absence') { part.after = expr(h, 1); if (P(0.8)) part.until = P(0.2) ? both('any', expr(h, 0), mk(o('eq', N('o'), en('X')), e => e.o === '' ? null : e.o === 'X', ['o'])) : expr(h, 1); part.never = expr(h, 1) } else { part.assert = expr(h); if (['recoverability', 'eventually'].includes(kind) && P(0.7)) part.when = expr(h, 1) }
   b.push({ kind: 'rule', data: { expression: { predicates: Object.fromEntries(Object.entries(preds).map(([k, x]) => [k, { predicate: x }])) } } })
   b.push({ kind: 'rule', data: { expression: { claims: { c: { kind, ...Object.fromEntries(Object.entries(part).map(([k, z]) => [k, z.x])) } } } } })
   // 哪些相關（§6）
@@ -556,7 +556,7 @@ for (let i = 0; i < count && Date.now() - t00 < budgetMs; i++) {
   // 放兩個主體時，一個就有的確定反例還在
   if (sure(a) && kind !== 'reachability' && r1.subjects === 1 && i % 2 === 0) { const z = truth(b, 'c', {}, { ...r1, runs: undefined, subjects: 2, maxStates: 500 }); if (z.verdictIfGiven !== 'fails' && z.complete) rep(seed, `一個主體是 ${a.verdictIfGiven}，兩個是 ${z.verdictIfGiven}（${kind}）`, a.cex) }
   if (sure(a)) {
-    if (i % 3 === 0) { const z = truth(b, 'c', {}, { ...r1, runs: undefined, size: { items: 2, log: 2 }, maxStates: 500 }); if (z.verdictIfGiven === (kind === 'reachability' ? 'fails' : 'holds')) rep(seed, `N=1 是 ${a.verdict}，N=2 是 ${z.verdict}（${kind}）`, a.cex) }
+    if (i % 3 === 0) { const z = truth(b, 'c', {}, { ...r1, runs: undefined, size: own?.size ? Object.fromEntries(Object.entries(own.size).map(([k, n]) => [k, n + 1])) : { items: 2, log: 2 }, maxStates: 500 }); if (z.verdictIfGiven === (kind === 'reachability' ? 'fails' : 'holds')) rep(seed, `N=1 是 ${a.verdict}，N=2 是 ${z.verdict}（${kind}）`, a.cex) }
     if (timed && i % 3 === 1) { const z = truth(b, 'c', {}, { ...r1, runs: undefined, tickSeconds: 1800 }); if (z.verdictIfGiven === (kind === 'reachability' ? 'fails' : 'holds')) rep(seed, `一小時一格 ${a.verdict}，半小時一格 ${z.verdict}（${kind}）`, a.cex) }
   }
   // 說成立時：隨便走，每次碰到以前走過的節點就當成圈，重放都要不過

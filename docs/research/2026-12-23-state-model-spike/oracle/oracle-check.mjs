@@ -3244,6 +3244,10 @@ const If = (condition, then, other) => ({ op: 'if', condition, then, else: other
   const log = noun('log', list(undefined, { k: B }), { initial: [], ...sys }), wr = [op('wr', [], ok(['log'])), eff('wr', { log: add({ k: L(true) }) })]
   tn('引用 裡面的門檻碰不到', [log, ...wr, P(['few', o('lte', count('log'), L(5))]), claim({ kind: 'invariant', assert: R('few') })], 'unfinished', { size: 2 })
   tn('引用 裡面的門檻碰得到', [log, ...wr, P(['few', o('lte', count('log'), L(5))]), claim({ kind: 'invariant', assert: R('few') })], { v: 'fails', len: 6 }, { size: 6 })
+  // 主體個數的門檻也一樣：開過幾個，放 2 個時數不到 3
+  const many = [lc('c', 's0', { s0: { open: 's1' }, s1: {} }), noun('n', int(0), { initial: '0', ...sys }), op('open', [], ok(['n'], { events: [{ lifecycleId: 'c', event: 'open', whenUnavailable: 'no' }] }), no()), eff('open', { n: o('add', N('n'), L(1)) }), P(['few', o('lte', N('n'), L(3))])]
+  tn('引用 裡面的門檻，主體不夠多', [...many, claim({ kind: 'invariant', assert: R('few') })], 'unfinished', { subjects: 2 })
+  tn('引用 裡面的門檻，主體夠多', [...many, claim({ kind: 'invariant', assert: R('few') })], { v: 'fails', len: 4 }, { subjects: 4 })
   // 決策表的輸入是 Predicate，那個 Predicate 又引用別的
   const table = [f, g, ...gon, op('go', [], ok(['f']), no()), eff('go', { f: L(true) }), P(['open', N('g')], ['pass', R('open')]), rule({ anchors: [{ operationId: 'go', kind: 'condition' }], decisionTable: { key: 'd', inputs: ['pass'], rules: [{ when: { pass: true }, then: { result: 'ok' } }, { when: { pass: false }, then: { result: 'no' } }] } })]
   tn('引用 決策表的輸入', [...table, claim({ kind: 'invariant', assert: any(not(N('f')), N('g')) })], 'holds')
@@ -3253,6 +3257,41 @@ const If = (condition, then, other) => ({ op: 'if', condition, then, else: other
   tn('引用 until 先停了', [f, g, ...on, ...off, ...gon, P(['stop', N('g')], ['start', N('f')]), by('off', 'stop'), claim({ kind: 'absence', after: R('start'), until: R('stop'), never: not(R('start')) })], 'holds')
   tn('引用 recoverability', [f, ...on, ...off, P(['up', N('f')]), claim({ kind: 'recoverability', when: R('up'), assert: not(R('up')) })], 'holds')
   tn('引用 recoverability 關不掉', [f, ...on, P(['up', N('f')]), claim({ kind: 'recoverability', when: R('up'), assert: not(R('up')) })], 'fails')
+}
+
+// ═══ 清單的欄位是 boolean（17 章 §7）═══
+{
+  const sys = { per: 'system' }, V = value => ({ literal: { type: 'enum', value } }), id = E('A', 'B'), w = noun('w', id), v = noun('v', B)
+  const L0 = (rows, x = {}) => noun('ls', list('id', { id, k: B, ...x }), { initial: rows, ...sys }), at = eq(F('id'), N('w')), k = F('k')
+  const inv = assert => claim({ kind: 'invariant', assert }), reach = assert => claim({ kind: 'reachability', assert }), r2 = { size: 2 }
+  const put = [w, v, op('put', ['w', 'v'], ok(['ls']), no()), eff('put', { ls: add({ id: N('w'), k: N('v') }) }), cond('put', not(has('ls', 'id', N('w'))))], mark = [op('mark', ['w', 'v'], ok(['ls'])), eff('mark', { ls: change({ k: N('v') }, at) })]
+  // 欄位直接當條件、eq、neq、和名詞比，都是同一件事
+  for (const [n, yes] of [['直接讀', k], ['eq true', eq(k, L(true))], ['neq false', o('neq', k, L(false))], ['not eq false', not(eq(k, L(false)))]]) {
+    tn(`欄位 boolean ${n}：傳進來的值`, [L0([]), ...put, inv(not(some('ls', yes)))], { v: 'fails', len: 1 }, r2)
+    tn(`欄位 boolean ${n}：起始值`, [L0([{ id: 'A', k: false }]), w, inv(not(some('ls', yes)))], 'holds')
+    tn(`欄位 boolean ${n}：改成 true`, [L0([{ id: 'A', k: false }]), w, v, ...mark, reach(some('ls', yes))], { v: 'holds', len: 1 }, r2)
+    tn(`欄位 boolean ${n}：count`, [L0([{ id: 'A', k: true }, { id: 'B', k: false }]), w, inv(eq(count('ls', yes), L(1)))], 'holds', r2)
+    tn(`欄位 boolean ${n}：remove`, [L0([{ id: 'A', k: true }, { id: 'B', k: false }]), w, op('rm', [], ok(['ls'])), eff('rm', { ls: remove(yes) }), inv(has('ls', 'id', V('B')))], 'holds', r2)
+    tn(`欄位 boolean ${n}：remove 掉的`, [L0([{ id: 'A', k: true }, { id: 'B', k: false }]), w, op('rm', [], ok(['ls'])), eff('rm', { ls: remove(yes) }), inv(has('ls', 'id', V('A')))], { v: 'fails', len: 1 }, r2)
+  }
+  // 只改 where 選到的那一筆，另一筆不變；同一個操作裡讀的是改之前的
+  const two = L0([{ id: 'A', k: false }, { id: 'B', k: false }]), flip = [op('flip', ['w'], ok(['ls'])), eff('flip', { ls: change({ k: { op: 'if', condition: k, then: L(false), else: L(true) } }, at) })]
+  tn('欄位 boolean 一次只改一筆', [two, w, ...flip, reach({ op: 'forall', list: 'ls', as: 'r', holds: k })], { v: 'holds', len: 2 }, r2)
+  tn('欄位 boolean 翻兩次回來', [two, w, ...flip, claim({ kind: 'recoverability', assert: not(some('ls', k)) })], 'holds', r2)
+  tn('欄位 boolean 沒有 where 全部一起改', [two, w, op('all', [], ok(['ls'])), eff('all', { ls: change({ k: L(true) }) }), inv(any({ op: 'forall', list: 'ls', as: 'r', holds: k }, { op: 'forall', list: 'ls', as: 'r', holds: not(k) }))], 'holds', r2)
+  // 兩個 boolean 欄位各自獨立，和名詞比
+  const g = noun('g', B, { initial: true, ...sys })
+  tn('欄位 boolean 兩個欄位不混', [L0([{ id: 'A', k: true, q: false }], { q: B }), w, inv(all(some('ls', k), not(some('ls', F('q')))))], 'holds')
+  tn('欄位 boolean 和名詞比', [g, L0([{ id: 'A', k: false }]), w, op('off', [], ok(['g'])), eff('off', { g: L(false) }), inv(some('ls', o('neq', k, N('g'))))], { v: 'fails', len: 1 })
+  // 選填的 boolean 欄位：沒有值拿去比是不知道，isPresent 才問得出來（§1.5）
+  const some1 = x => [L0([{ id: 'A', k: null }], { k: opt(B) }), w, inv(x)]
+  tn('欄位 boolean 沒有值：比是不知道', some1(not(some('ls', eq(k, L(true))))), 'unfinished')
+  tn('欄位 boolean 沒有值：先問有沒有', some1(not(some('ls', all(o('isPresent', k), eq(k, L(true)))))), 'holds')
+  tn('欄位 boolean false 不是沒有值', [L0([{ id: 'A', k: false }], { k: opt(B) }), w, inv(some('ls', o('isPresent', k)))], 'holds')
+  // boolean 當識別欄位：最多兩筆，第三次一定重複
+  const bid = [noun('bs', list('id', { id: B }), { initial: [], ...sys }), v, op('put', ['v'], ok(['bs']), no()), eff('put', { bs: add({ id: N('v') }) }), cond('put', not(has('bs', 'id', N('v'))))]
+  tn('欄位 boolean 當識別欄位', [...bid, inv(o('lte', count('bs'), L(2)))], 'holds', { size: 3 })
+  tn('欄位 boolean 當識別欄位，兩個都在', [...bid, reach(eq(count('bs'), L(2)))], { v: 'holds', len: 2 }, { size: 3 })
 }
 
 // ═══ 別的主體因為筆數被擋下來過時，不能說它不會走到不知道（17 章 §5.1、§5.3）═══

@@ -197,7 +197,7 @@ const T7 = [...['boolean', 'integer', 'integer min', 'integer max', 'integer min
   ...['invariant', 'reachability', 'absence', 'eventually', 'recoverability', ...PARTS, 'for', 'for 兩個以上', 'for 指出主體'].map(t => `主張 ${t}`), ...['when', 'assert', 'after', 'never'].map(t => `讀狀態（主張 ${t}）`), ...['when', 'assert', 'after', 'never', 'until'].map(t => `happens（主張 ${t}）`), 'happens outcome', 'happens with',
   ...['什麼都不加', 'within', 'outcome', 'within 加 outcome'].map(t => `mustRun ${t}`), 'mustRun each 參數', 'mustRun each 主體']
 // 驗算這邊補好、還沒和引擎比過的（第 1–5 項）
-const NEW = ['eq、neq 比 boolean', '引用另一個 Predicate', '合成的 Lifecycle', ...['條件', '主張 when', '主張 assert', '主張 after', '主張 never'].map(t => `讀 member 的狀態（${t}）`), ...['pattern', 'maxLength', 'unit'].flatMap(t => [`型別的 ${t}`, `欄位的 ${t}`])]
+const NEW = ['eq、neq 比 boolean', '引用另一個 Predicate', '欄位 boolean', '合成的 Lifecycle', ...['條件', '主張 when', '主張 assert', '主張 after', '主張 never'].map(t => `讀 member 的狀態（${t}）`), ...['pattern', 'maxLength', 'unit'].flatMap(t => [`型別的 ${t}`, `欄位的 ${t}`])]
 const BLOCK = { '照 §7 的表': new Set(T7), '加上第 1–5 項': new Set([...T7, ...NEW]) }
 // 每一條主張被哪幾種寫法擋住；only：只被這一種擋住
 export function blocked(rows) {
