@@ -114,7 +114,7 @@
 | [p2-widget-core-check.md](research/p2-widget-core-check.md) | 第 2 階段設計：widget-core 0.4.1 實際格式的查證，對照 D407 第 (2) 點的傾向（2026-12-17，研究紀錄） |
 | [p2-ds-manifest.md](research/p2-ds-manifest.md) | 第 2 階段設計：Design System 套件 manifest 和 JSON Schema（D116，2026-12-17 由 D448 定案） |
 | [modeling-extension.md](research/modeling-extension.md) | 建模擴充的整體設計：操作、時間、集合、定義的組合、ref 和量詞、畫面和 i18n 的對齊、非功能需求，以及問題的分級（2026-12-18，研究紀錄；owner 的決定見 D463–D473） |
-| [state-model.md](research/state-model.md) | 狀態模型的設計過程、量測和獨立驗算（2026-12-27，研究紀錄；語意在 [17](domains/17-state-model.md)，決定見 D501–D503、D553–D564、D566、D567、D569–D573） |
+| [state-model.md](research/state-model.md) | 狀態模型的設計過程、量測和獨立驗算（2026-12-27，研究紀錄；語意在 [17](domains/17-state-model.md)，決定見 D501–D503、D553–D564、D566、D567、D569–D574） |
 
 ## 建議的討論順序
 
