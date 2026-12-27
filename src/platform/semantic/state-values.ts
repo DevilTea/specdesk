@@ -3,7 +3,7 @@ import { isRecord } from '../../domain/validation'
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { compareDecimals, isDecimalString, NO_VALUE, type StoredInput } from './decision-table'
 import type { LifecycleDomainResolver } from './decision-table-check'
-import { conditionDefined, definedSource } from './definedness'
+import { alwaysHolds, conditionDefined, definedSource } from './definedness'
 import { definitionGraph } from './definition-graph'
 import { nounsReadBy, statesReadBy } from './examples-check'
 import { closureOf, formulaValueType, prepareEvaluation, prepareStateCondition, type PreparedEvaluation, type StateVariable } from './expression-compile'
@@ -11,7 +11,7 @@ import { walkPredicate, type ExpressionReference } from './expression-format'
 import { worldOutputs, type ExpressionWorld } from './expression-world'
 import { lifecycleElementIdOfName } from './lifecycle-elements'
 import type { LifecycleStateRef } from './lifecycle-model'
-import { outputFacts, sameMember } from './output-facts'
+import { outputFacts, sameMember, undecidedIn } from './output-facts'
 import { outputName } from './output-reads'
 import { allOf, anyOf, FALSE, notOf, TRUE } from './stored-conditions'
 
@@ -25,7 +25,9 @@ import { allOf, anyOf, FALSE, notOf, TRUE } from './stored-conditions'
  *   剩下的條件讀的是名詞，照 D405 在整條路徑上不變。
  * - `unknown`：寫不出來（例如決策表同時用狀態和名詞算出一個數），或在這個狀態求不出值。用的一方要說沒有查完，不能猜；只有 guard 抽象在來源還讀操作的參數時可以投影掉（11 §7.4），那只會放寬。
  *
- * `doubt`：正式求值時，前面的部分求不出值就整條求不出，不會看到後面決定結果的那一部分；這裡沒有求前面的，又證不出它一定有值時寫出原因。它只會讓「成立」「不成立」變成求不出。
+ * `doubt`：正式求值可能求不出值的原因。它只會讓「成立」「不成立」變成求不出：
+ * - 前面的部分求不出值就整條求不出，不會看到後面決定結果的那一部分；這裡沒有求前面的，又證不出它一定有值。
+ * - 讀到的決策表輸出在這個狀態沒有答案，或不一定有：不管它排在哪裡、用不用得到，整個都求不出（`output-facts.ts` 的 `undecidedIn`），和一般的運算式不同。
  */
 export type SourceAtState = Readonly<({ status: 'value'; value: StoredInput } | { status: 'condition'; condition: unknown }) & { doubt?: string } | { status: 'unknown'; reason: string }>
 
@@ -35,6 +37,9 @@ const startOf = ({ kind, target }: StatefulSource) => ({ kind: kind === 'noun' |
 
 /** 在這個狀態一定求不出值（例如除以零）。和「寫不出來」（undefined）不同：前面都成立（`any` 是都不成立）時，整條也求不出。 */
 const FAILS = Symbol('has no value in this state')
+/** 沒有值（D498 (1)）。 */
+const isAbsent = (value: unknown) => isRecord(value) && value.absent === true
+const isLiteral = (value: unknown) => isRecord(value) && isRecord(value.literal)
 /** 代進狀態之後可以往裡面看的運算；其他的（逐筆的運算、沿 ref 讀）不看。 */
 const OPERATIONS: readonly unknown[] = Object.freeze(['add', 'sub', 'mul', 'div', 'round', 'min', 'max'])
 
@@ -132,8 +137,9 @@ export async function sourceAtState(world: ExpressionWorld, source: StatefulSour
 	const answered = async (defined: unknown, what: string): Promise<typeof FAILS | undefined> => {
 		if (defined === TRUE) return undefined
 		const before = blocked
-		const holds = await reduced(defined)
+		const left = await reduced(defined)
 		blocked = before
+		const holds = left === undefined || left === FAILS || left === TRUE || left === FALSE ? left : alwaysHolds(world, left) ? TRUE : alwaysHolds(world, notOf(left)) ? FALSE : left
 		if (holds === FALSE) {
 			block(`${what} has no value there`)
 			return FAILS
@@ -166,20 +172,49 @@ export async function sourceAtState(world: ExpressionWorld, source: StatefulSour
 			return result
 		}
 		if (OPERATIONS.includes(value.op)) {
-			const parts: unknown[] = []
-			for (const item of Array.isArray(value.args) ? value.args : [value.arg]) {
-				const part = await settled(item)
-				if (part === undefined || part === FAILS) return part
-				parts.push(part)
-			}
+			const parts = await operands(Array.isArray(value.args) ? value.args : [value.arg])
+			if (!Array.isArray(parts)) return parts
 			return Array.isArray(value.args) ? { ...value, args: parts } : { ...value, arg: parts[0] }
 		}
+		// 第一個有值的：確定沒有值的跳過，遇到確定有值的就不看後面的。
+		if (value.op === 'coalesce' && Array.isArray(value.args)) {
+			const parts: unknown[] = []
+			for (const item of value.args) {
+				const part = await settled(item)
+				if (part === FAILS && parts.length > 0) return block('a later part of a coalesce has no value that can be worked out there')
+				if (part === undefined || part === FAILS) return part
+				if (!isAbsent(part)) parts.push(part)
+				if (isLiteral(part)) break
+			}
+			return parts.length === 0 ? { absent: true } : parts.length === 1 ? parts[0] : { ...value, args: parts }
+		}
 		return block('it combines the state with other values in a way that is not worked out state by state')
+	}
+	/** 拿來算、拿來比的幾個值，都要有值。 */
+	const operands = async (values: readonly unknown[]): Promise<readonly unknown[] | typeof FAILS | undefined> => {
+		const parts: unknown[] = []
+		for (const item of values) {
+			const part = await settled(item)
+			if (isAbsent(part)) {
+				block('a value it uses is missing there')
+				return FAILS
+			}
+			if (part === undefined || part === FAILS) return part
+			parts.push(part)
+		}
+		return parts
 	}
 
 	/** 狀態代進條件之後剩下什麼；寫不出來時是 undefined（原因在 `blocked`），求不出值時是 {@link FAILS}。 */
 	const reduced = async (condition: unknown): Promise<unknown> => {
-		if (!isRecord(condition) || !readsState(condition)) return condition
+		if (!isRecord(condition)) return condition
+		// 和狀態無關的：照樣是剩下的條件；一定求不出值的（例如除以 0）除外。
+		if (!readsState(condition)) {
+			const before = doubt
+			const fails = await answered(conditionDefined(world, condition), 'a value it compares')
+			doubt = before
+			return fails ?? condition
+		}
 		if (isRecord(condition.state)) {
 			const member = Array.isArray(condition.state.member) ? condition.state.member as readonly string[] : undefined
 			const state = states.find(item => sameMember(item.member, member))?.state
@@ -226,14 +261,21 @@ export async function sourceAtState(world: ExpressionWorld, source: StatefulSour
 			}
 		}
 		// 其他的比較：狀態代進兩邊的值；只剩字面值時直接求值，還看名詞的是剩下的條件。
-		if (COMPARISONS.includes(condition.op) && Array.isArray(condition.args) && condition.args.length === 2) {
-			const parts: unknown[] = []
-			for (const item of condition.args) {
-				const part = await settled(item)
+		if ((COMPARISONS.includes(condition.op) || condition.op === 'in' || condition.op === 'isPresent') && Array.isArray(condition.args)) {
+			let args: readonly unknown[]
+			if (condition.op === 'isPresent') {
+				const part = await settled(condition.args[0])
 				if (part === undefined || part === FAILS) return part
-				parts.push(part)
+				if (isAbsent(part) || isLiteral(part)) return isLiteral(part) ? TRUE : FALSE
+				args = [part]
 			}
-			const left = { ...condition, args: parts }
+			else {
+				const listed = condition.op === 'in' && Array.isArray(condition.args[1])
+				const parts = await operands(listed ? [condition.args[0], ...condition.args[1] as readonly unknown[]] : condition.args)
+				if (!Array.isArray(parts)) return parts
+				args = listed ? [parts[0], parts.slice(1)] : parts
+			}
+			const left = { ...condition, args }
 			const nouns = nounsInCondition(world, left)
 			// 還看名詞的比較也可能在這個狀態一定求不出（例如除數是只看狀態的零）；不一定的由它自己求值時看。
 			if (nouns !== undefined && nouns.size > 0) {
@@ -304,6 +346,11 @@ export async function sourceAtState(world: ExpressionWorld, source: StatefulSour
 		return failed || options.length === 0 ? block(`${nameOf(from)} has no single answer that can be worked out there`) : options
 	}
 
+	// 讀到的輸出沒有答案（見 {@link SourceAtState} 的 `doubt`）。
+	const read = { [source.kind]: source.target }
+	const unanswered = await undecidedIn(world, referencesIn(source.kind === 'predicate' ? read : { op: 'isPresent', args: [read] }), lifecycles, { impossible: true })
+	if (unanswered && await reduced(unanswered.predicate) !== FALSE) doubt = unanswered.why
+	blocked = undefined
 	const doubts = () => doubt === undefined ? {} : { doubt }
 	if (source.kind === 'predicate') {
 		const holds = await truthOf(source)

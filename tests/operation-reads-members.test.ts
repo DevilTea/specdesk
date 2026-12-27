@@ -267,66 +267,97 @@ describe('an example row (D355, D493)', () => {
 			return list.filter(item => item.file === `semantic/scenarios/${ids['tmp:s']}.json` && item.code.startsWith('example.')).map(item => item.code)
 		}
 		const hurried = score(branch(all(seal('intact'), urgent), int('5'), int('0')))
-
-		it('contradicts the row where the state alone already decides against it', async () => {
-			// 壞了的時候 score 一定是 0，封條也不是好的：不管參數是什麼都寄不出去。
-			expect(await row(all(seal('intact'), high), [hurried])).toEqual(['example.mismatch'])
-			expect(await row(all(high, seal('intact')), [hurried])).toEqual(['example.mismatch'])
-			expect(await row(high, [hurried])).toEqual(['example.mismatch'])
-			expect(await row(not(any(seal('broken'), high)), [hurried])).toEqual(['example.mismatch'])
-			// 狀態沒有決定時照參數的規則：不限。
-			expect(await row(high, [hurried], ['send'])).toEqual([])
-			expect(await row(any(high, seal('broken')), [hurried])).toEqual([])
-		})
-
-		it('works the state out inside nested values', async () => {
-			expect(await row({ op: 'gte', args: [{ op: 'add', args: [{ formula: 'score' }, int('1')] }, int('3')] }, [hurried])).toEqual(['example.mismatch'])
-			expect(await row({ op: 'gte', args: [{ op: 'add', args: [{ formula: 'score' }, int('2')] }, int('2')] }, [hurried])).toEqual([])
-			expect(await row({ op: 'eq', args: [{ formula: 'score' }, int('5')] }, [hurried])).toEqual(['example.mismatch'])
-			const nested = score(branch(seal('intact'), branch(urgent, int('5'), int('3')), branch(seal('broken'), int('1'), branch(urgent, int('5'), int('3')))))
-			expect(await row(high, [nested])).toEqual(['example.mismatch'])
-			expect(await row(high, [nested], ['send'])).toEqual([])
-		})
-
+		const level = score(branch(seal('intact'), int('2'), int('0')))
+		const NOTE = noun('note', { type: 'integer', min: '0', max: '9', optional: true })
+		const noted = { op: 'gte', args: [{ noun: 'note' }, int('1')] }
+		const present = (value: unknown) => ({ op: 'isPresent', args: [value] })
+		const plus = (value: unknown, more: string, least: string) => ({ op: 'gte', args: [{ op: 'add', args: [value, int(more)] }, int(least)] })
+		const divided = (by: unknown, from: unknown = int('6')) => ({ op: 'gte', args: [{ op: 'div', args: [from, by], scale: 0, rounding: 'floor' }, int('1')] })
+		const picked = branch(urgent, int('6'), int('3'))
+		const SCORE = { formula: 'score' }
+		const nested = score(branch(seal('intact'), branch(urgent, int('5'), int('3')), branch(seal('broken'), int('1'), branch(urgent, int('5'), int('3')))))
+		const optional = (expression: unknown) => rule('d', { expression: { formulas: { score: { type: { type: 'integer', min: '0', max: '9', optional: true }, expression } } } })
+		const some = optional(branch(all(seal('intact'), urgent), int('5'), { absent: true }))
 		const GRADED = gradedBy('urgent', true)
+		const table = (rules: readonly unknown[], extra: Readonly<Record<string, unknown>> = {}, inputs: readonly unknown[] = [{ lifecycleId: 'tmp:parcel', member: ['seal'] }, 'urgent']) => rule('t', { decisionTable: { key: 'gradedTable', inputs, outputs: [{ key: 'points', type: { type: 'integer', min: '0', max: '9' } }], hitPolicy: 'unique', rules, ...extra } })
+		const good = { key: 'good', when: { seal: 'intact', urgent: true }, then: { points: '5' } }
+		const calm = { key: 'calm', when: { seal: 'intact', urgent: false }, then: { points: '0' } }
+		const damaged = (key: string, points: string) => ({ key, when: { seal: 'broken' }, then: { points } })
+		const [MISMATCH, UNANSWERED, SILENT] = [['example.mismatch'], ['example.not_evaluable'], []] as const
 
-		it('says a value that cannot be worked out was not checked instead of passing in silence (D523)', async () => {
-			expect(await row(graded, [GRADED])).toEqual(['example.not_evaluable'])
-			// 不必知道它就決定了的照樣判斷，先後都是。
-			expect(await row(all(graded, seal('intact')), [GRADED])).toEqual(['example.mismatch'])
-			expect(await row(all(seal('intact'), graded), [GRADED])).toEqual(['example.mismatch'])
-			expect(await row(any(graded, seal('broken')), [GRADED])).toEqual([])
-		})
-
-		it('keeps the order of evaluation where an earlier part has no value', async () => {
-			const NOTE = noun('note', { type: 'integer', min: '0', max: '9', optional: true })
-			const divided = (by: unknown, from: unknown = int('6')) => ({ op: 'gte', args: [{ op: 'div', args: [from, by], scale: 0, rounding: 'floor' }, int('1')] })
-			const level = score(branch(seal('intact'), int('2'), int('0')))
-			const slow = is({ noun: 'urgent' }, false)
+		// 說明、條件、另外的規格、結果；最後是走的路徑，沒寫時是封條先壞了才寄。
+		const cases: readonly (readonly [string, unknown, readonly SemanticOperation[], readonly string[], (readonly string[])?])[] = [
+			// 壞了的時候 score 一定是 0，封條也不是好的：不管參數是什麼都寄不出去。
+			['the state decides against a part of all', all(seal('intact'), high), [hurried], MISMATCH],
+			['the same with the parts swapped', all(high, seal('intact')), [hurried], MISMATCH],
+			['the state decides the value of the formula', high, [hurried], MISMATCH],
+			['the state decides a part of any under not', not(any(seal('broken'), high)), [hurried], MISMATCH],
+			// 狀態沒有決定時照參數的規則：不限。
+			['the param still decides', high, [hurried], SILENT, ['send']],
+			['the state decides for the condition', any(high, seal('broken')), [hurried], SILENT],
+			['a value inside add', plus(SCORE, '1', '3'), [hurried], MISMATCH],
+			['a value inside add that is enough', plus(SCORE, '2', '2'), [hurried], SILENT],
+			['a value compared with eq', { op: 'eq', args: [SCORE, int('5')] }, [hurried], MISMATCH],
+			['a value looked up with in', { op: 'in', args: [SCORE, [int('5'), int('6')]] }, [hurried], MISMATCH],
+			['a value looked up with in where the param decides', { op: 'in', args: [SCORE, [int('5'), int('6')]] }, [hurried], SILENT, ['send']],
+			['a value looked up with in that is the first option', { op: 'in', args: [SCORE, [int('0'), int('6')]] }, [hurried], SILENT],
+			['an option that follows the state', { op: 'in', args: [int('5'), [SCORE, int('6')]] }, [hurried], MISMATCH],
+			['an option that follows the state and matches', { op: 'in', args: [int('0'), [SCORE, int('6')]] }, [hurried], SILENT],
+			['an if inside an if', high, [nested], MISMATCH],
+			['an if inside an if where the param decides', high, [nested], SILENT, ['send']],
+			// 可以沒有值的公式：壞了的時候沒有值。
+			['isPresent of a formula the state leaves without a value', present(SCORE), [some], MISMATCH],
+			['isPresent where the param decides', present(SCORE), [some], SILENT, ['send']],
+			['a missing value that is compared', high, [some], UNANSWERED],
+			['coalesce over a missing value', { op: 'gte', args: [{ op: 'coalesce', args: [SCORE, int('1')] }, int('2')] }, [some], MISMATCH],
+			['coalesce over a missing value that is enough', { op: 'gte', args: [{ op: 'coalesce', args: [SCORE, int('3')] }, int('2')] }, [some], SILENT],
+			// 決策表算出的數同時看狀態和參數，代不出來：不能安靜通過（D523）；不必知道它就決定了的照樣判斷，先後都是。
+			['an output that cannot be worked out', graded, [GRADED], UNANSWERED],
+			['an output that does not matter in all', all(graded, seal('intact')), [GRADED], MISMATCH],
+			['the same output after the part that decides', all(seal('intact'), graded), [GRADED], MISMATCH],
+			['an output that does not matter in any', any(graded, seal('broken')), [GRADED], SILENT],
 			// 壞了的時候除以零：排在前面時整條求不出值，排在後面時不會求到它。
-			expect(await row(all(divided({ formula: 'score' }), seal('intact'), urgent), [level])).toEqual(['example.not_evaluable'])
-			expect(await row(all(seal('intact'), divided({ formula: 'score' }), urgent), [level])).toEqual(['example.mismatch'])
-			expect(await row(not(all(divided({ formula: 'score' }), seal('intact'), urgent)), [level])).toEqual(['example.not_evaluable'])
-			expect(await row(all(divided({ formula: 'score' }), urgent), [level])).toEqual(['example.not_evaluable'])
-			// 被除數要看名詞也一樣：除數在這個狀態是零。
-			expect(await row(not(all(divided({ formula: 'score' }, { noun: 'approvals' }), seal('intact'), urgent)), [level])).toEqual(['example.not_evaluable'])
-			// 代不出來的也看得出一定求不出值。
-			expect(await row(not(all(divided({ formula: 'score' }, { output: 'gradedTable.points' }), seal('intact'))), [level, GRADED])).toEqual(['example.not_evaluable'])
-			const picked = { op: 'if', condition: urgent, then: int('6'), else: int('3') }
-			expect(await row(divided({ formula: 'score' }, picked), [level])).toEqual(['example.not_evaluable'])
-			expect(await row(divided({ formula: 'score' }, picked), [level], ['send'])).toEqual([])
-			// 前面的可能沒有值：不能說整條一定不成立（反過來是一定成立）。
-			const noted = { op: 'gte', args: [{ noun: 'note' }, int('1')] }
-			expect(await row(not(all(noted, seal('intact'), urgent)), [NOTE])).toEqual(['example.not_evaluable'])
-			// 看參數又看狀態的比較自己可能沒有值時，由它前面問過的條件看，不算不確定。
-			const mixed = { op: 'gte', args: [{ op: 'add', args: [{ noun: 'note' }, { formula: 'score' }] }, int('1')] }
-			expect(await row(all({ op: 'isPresent', args: [{ noun: 'note' }] }, mixed, urgent), [NOTE, level])).toEqual([])
-			// 先問過有沒有值的一定求得出。
-			expect(await row(all({ op: 'isPresent', args: [{ noun: 'note' }] }, noted, seal('intact'), urgent), [NOTE])).toEqual(['example.mismatch'])
-			expect(await row(all(slow, seal('intact')), [])).toEqual(['example.mismatch'])
+			['an earlier part divides by zero', all(divided(SCORE), seal('intact'), urgent), [level], UNANSWERED],
+			['a later part divides by zero', all(seal('intact'), divided(SCORE), urgent), [level], MISMATCH],
+			['an earlier part divides by zero under not', not(all(divided(SCORE), seal('intact'), urgent)), [level], UNANSWERED],
+			['a part divides by zero and the param decides the rest', all(divided(SCORE), urgent), [level], UNANSWERED],
+			// 被除數要看名詞、參數或代不出來的輸出也一樣：除數在這個狀態是零。
+			['a noun divided by zero', not(all(divided(SCORE, { noun: 'approvals' }), seal('intact'), urgent)), [level], UNANSWERED],
+			['an output divided by zero', not(all(divided(SCORE, { output: 'gradedTable.points' }), seal('intact'))), [level, GRADED], UNANSWERED],
+			['a value of the param divided by zero', divided(SCORE, picked), [level], UNANSWERED],
+			['a value of the param divided by two', divided(SCORE, picked), [level], SILENT, ['send']],
+			// 和狀態無關、本來就求不出值的部分：除以常數 0，和值一定超出範圍的公式。
+			['a part that never has a value whatever the state', any(divided(int('0'), { noun: 'approvals' }), all(seal('broken'), urgent)), [], UNANSWERED],
+			['a part that reads a formula that never has a value', any(all(plus(SCORE, '0', '1'), urgent), all(seal('broken'), urgent)), [score({ op: 'add', args: [{ noun: 'approvals' }, int('10')] })], UNANSWERED],
+			['a mixed value with a formula that never has a value', any({ op: 'gte', args: [{ op: 'add', args: [SCORE, branch(seal('intact'), int('1'), int('2'))] }, int('1')] }, urgent), [score({ op: 'add', args: [{ noun: 'approvals' }, int('10')] })], UNANSWERED],
+			// 前面的可能沒有值：不能說整條一定不成立（反過來是一定成立）。先問過有沒有值的一定求得出。
+			['an earlier part may have no value', not(all(noted, seal('intact'), urgent)), [NOTE], UNANSWERED],
+			['an earlier part that was asked for first', all(present({ noun: 'note' }), noted, seal('intact'), urgent), [NOTE], MISMATCH],
+			['a mixed value that was asked for first', all(present({ noun: 'note' }), { op: 'gte', args: [{ op: 'add', args: [{ noun: 'note' }, SCORE] }, int('1')] }, urgent), [NOTE, level], SILENT],
+			['an earlier part that always has a value', all(is({ noun: 'urgent' }, false), seal('intact')), [], MISMATCH],
 			// 壞了的時候公式的值超出宣告的範圍，求不出值：不能拿那個值來比。
-			expect(await row(high, [score(branch(all(seal('intact'), urgent), int('5'), int('12')))])).toEqual(['example.not_evaluable'])
-		})
+			['a formula out of its range', high, [score(branch(all(seal('intact'), urgent), int('5'), int('12')))], UNANSWERED],
+			// 讀到的輸出沒有答案時整條求不出，不看它排在哪裡、用不用得到（`output-facts.ts` 的 `undecidedIn`）：和一般的運算式不同。
+			...([
+				['a table with a gap in the state', [table([good])]],
+				['a table that contradicts itself in the state', [table([good, calm, damaged('high', '5'), damaged('low', '0')])]],
+				['a table that declares the state impossible', [table([good, calm], { infeasible: [{ why: '壞了不會來問', when: { seal: 'broken' } }] })]],
+				['a table with a gap that only the param decides', [table([{ key: 'good', when: { urgent: true }, then: { points: '5' } }], {}, ['urgent'])]],
+			] as const).flatMap(([title, extra]) => ([
+				['before the part that decides', all(graded, seal('intact'))],
+				['after the part that decides', all(seal('intact'), graded)],
+				['in any', any(graded, seal('broken'))],
+				['in any after the part that decides', any(seal('broken'), graded)],
+				['under not', not(all(graded, seal('intact')))],
+			] as const).map(([place, predicate]) => [`${title}, ${place}`, predicate, extra, UNANSWERED] as const)),
+			// 沒有答案的不是這個狀態：不受影響。
+			['a table that declares only another state impossible', any(seal('intact'), graded), [table([good, calm], { infeasible: [{ why: '壞了不會來問', when: { seal: 'broken' } }] })], SILENT, ['send']],
+		]
+		for (const [title, predicate, extra, expected, events] of cases) {
+			it(`${title}: ${expected[0] ?? 'nothing to report'}`, async () => {
+				expect((await row(predicate, extra, events)).filter(code => code !== 'example.infeasible')).toEqual(expected)
+			}, 60_000)
+		}
 	})
 
 	it('leaves a value of the state and the params open too', async () => {
@@ -465,6 +496,10 @@ describe('the guard abstraction (D405, D463 (4))', () => {
 	})
 
 	it('says the check did not finish when the value in a state cannot be worked out', async () => {
+		// 公式看狀態選核准數或 0：狀態代進去就算得出來，壞了之後一定不到 2，走得到。
+		const score = rule('d', { expression: { predicates: { intact: { predicate: seal('intact') } }, formulas: { score: { type: { type: 'integer', min: '0', max: '9' }, expression: { op: 'if', condition: { predicate: 'intact' }, then: { noun: 'approvals' }, else: int('0') } } } } })
+		const formula = await analyze([APPROVALS, score, SEND, INSPECT, condition('ok', 'sendParcel', 'refused', { op: 'gte', args: [{ formula: 'score' }, int('2')] }), condition('bad', 'inspectParcel', 'skipped', { op: 'lt', args: [{ formula: 'score' }, int('2')] })])
+		expect([formula.result.applied, formula.codes]).toEqual([true, []])
 		const { result, codes, messages } = await analyze([APPROVALS, gradedBy('approvals', { gte: '2' }), SEND, INSPECT, condition('ok', 'sendParcel', 'refused', graded), condition('bad', 'inspectParcel', 'skipped', not(graded))])
 		expect([result.applied, codes]).toEqual([false, ['lifecycle.guard_check_incomplete']])
 		expect(messages.join('\n')).toContain('changes with the state of this Lifecycle')

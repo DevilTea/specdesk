@@ -146,6 +146,8 @@ function generate(r: Rng): Spec {
 	const integers: Node[] = [{ noun: amount }]
 	const inState = (): Node => ({ state: stateColumn, in: r.chance(.7) ? [r.pick(seal.states)] : [...new Set([r.pick(seal.states), r.pick(seal.states)])] })
 	const predicates: string[] = []
+	/** 決策表算出的輸出；表常有缺口，有的還看參數。 */
+	const answers: Node[] = []
 	const condition = (depth: number): Node => {
 		const kind = r.n(depth > 0 ? 10 : 6)
 		if (kind < 2) return inState()
@@ -174,12 +176,12 @@ function generate(r: Rng): Spec {
 		integers.push({ formula: id })
 		return id
 	}
-	const table = (columns: readonly Node[], results: number, extra: (ids: Readonly<{ outputs: readonly string[] }>) => Record<string, unknown> = () => ({}), unusedLast = false, outcomes?: readonly [string, string], given?: Table['rules']): Readonly<{ table: Table; outputs: readonly string[] }> => {
+	const table = (columns: readonly Node[], results: number, extra: (ids: Readonly<{ outputs: readonly string[] }>) => Record<string, unknown> = () => ({}), unusedLast = false, outcomes?: readonly [string, string], given?: Table['rules'], answered = .8): Readonly<{ table: Table; outputs: readonly string[] }> => {
 		const inputs = columns.map(source => ({ id: uid(), source }))
 		const ids = Array.from({ length: results }, uid)
 		const cells = columns.map((source, at) => unusedLast && at === columns.length - 1 ? [undefined] : source.lifecycleId === undefined ? [true, false, undefined] : [...seal.states, undefined])
 		const rules: Table['rules'][number][] = given ? [...given] : Array.from({ length: 1 + r.n(3) }, () => ({ when: cells.map(options => r.pick<Value | string | undefined>(options)), then: ids.map(() => r.chance(.5)) }))
-		if (!given && r.chance(.8)) rules.push({ when: columns.map(() => undefined), then: ids.map(() => r.chance(.5)) })
+		if (!given && r.chance(answered)) rules.push({ when: columns.map(() => undefined), then: ids.map(() => r.chance(.5)) })
 		rule({ decisionTable: { id: uid(), key: `t${count}`, inputs, outputs: ids.map((id, at) => ({ id, key: `o${at}`, type: outcomes ? { outcome: true } : BOOL })), hitPolicy: 'first', rules: rules.map((item, at) => ({ id: uid(), key: `r${at}`, when: Object.fromEntries(item.when.flatMap((cell, column) => cell === undefined ? [] : [[inputs[column]!.id, cell]])), then: Object.fromEntries(item.then.map((value, output) => [ids[output]!, outcomes ? outcomes[value ? 1 : 0] : value])) })), ...extra({ outputs: ids }).table as object }, ...extra({ outputs: ids }).rule as object })
 		return { table: { inputs: columns, rules }, outputs: ids }
 	}
@@ -191,10 +193,11 @@ function generate(r: Rng): Spec {
 	const hurried = formula({ op: 'if', condition: { op: 'all', args: [inState(), { op: 'eq', args: [{ noun: urgent }, bool(true)] }] }, then: int(1 + r.n(2)), else: int(r.n(2)) })
 	if (r.chance(.5)) predicate(condition(1))
 	if (r.chance(.3)) formula({ op: 'if', condition: condition(0), then: { noun: amount }, else: { op: 'if', condition: { op: 'eq', args: [{ noun: urgent }, bool(true)] }, then: int(r.n(3)), else: int(r.n(3)) } })
-	if (r.chance(.5)) {
-		const made = table(r.chance(.5) ? [stateColumn] : [stateColumn, r.pick<Node>([{ predicate: predicates[0]! }, { noun: flag }])], 1)
+	if (r.chance(.7)) {
+		const made = table(r.chance(.5) ? [stateColumn] : [stateColumn, r.pick<Node>([{ predicate: predicates[0]! }, { noun: flag }, { noun: urgent }])], 1, undefined, false, undefined, undefined, .4)
 		outputs.set(made.outputs[0]!, { table: made.table, at: 0 })
 		booleans.push({ output: made.outputs[0]! })
+		answers.push({ output: made.outputs[0]! })
 	}
 	if (r.chance(.4)) {
 		const target = r.pick(predicates)
@@ -230,7 +233,8 @@ function generate(r: Rng): Spec {
 		// 狀態和別的值一起決定的條件要常出現：狀態代進去之後剩下那個值；參數每次呼叫各自取值。
 		// 沒有參數時換成好幾個地方共用的 Predicate（決策表的 guard 也有它的欄，見 `guard`）。
 		const other = params.length > 0 ? { op: 'eq', args: [{ noun: urgent }, bool(true)] } : { predicate: enough }
-		const mixed = (value: boolean) => [{ op: 'all', args: [r.chance(.5) ? inState() : { op: r.pick(['gte', 'lt', 'eq', 'neq']), args: [{ formula: r.chance(.5) ? level : hurried }, int(r.n(3))] }, value ? other : { op: 'not', args: [other] }] }]
+		// 有時再加上決策表的輸出：它沒有答案時整條求不出。
+		const mixed = (value: boolean) => [{ op: r.chance(.8) ? 'all' : 'any', args: [...(answers.length > 0 && r.chance(.6) ? [{ op: 'eq', args: [r.pick(answers), bool(r.chance(.5))] }] : []), r.chance(.5) ? inState() : { op: r.pick(['gte', 'lt', 'eq', 'neq']), args: [{ formula: r.chance(.5) ? level : hurried }, int(r.n(3))] }, value ? other : { op: 'not', args: [other] }] }]
 		const conditions = mirror ? r.chance(.6) ? mixed(false) : [{ op: 'not', args: [mirror.conditions[0]] }] : r.chance(.6) ? mixed(true) : Array.from({ length: 1 + r.n(2) }, () => condition(2))
 		for (const node of conditions) {
 			const predicateId = uid()
@@ -275,7 +279,26 @@ function indexOf(spec: Spec) {
 const combinations = (names: readonly string[], values: ReadonlyMap<string, readonly Value[]>): readonly ReadonlyMap<string, Value>[] => names.reduce<readonly ReadonlyMap<string, Value>[]>((all, name) => all.flatMap(item => values.get(name)!.map(value => new Map([...item, [name, value]]))), [new Map()])
 
 /** 觸發事件的一個操作在這一刻會不會觸發它；`moment` 已經帶了參數。條件照順序看。決定結果的表沒有答案時不知道（表的缺口另外報，推出的 guard 當成都可能）。 */
-const triggered = (spec: Spec, trigger: Trigger, moment: Moment): Value | undefined => trigger.table ? decide(spec, trigger.table, moment)?.[0] ?? OPEN : evaluate(spec, { op: 'all', args: trigger.conditions }, moment)
+const triggered = (spec: Spec, trigger: Trigger, moment: Moment): Value | undefined => {
+	if (trigger.table) return decide(spec, trigger.table, moment)?.[0] ?? OPEN
+	const values = trigger.conditions.map(condition => whole(spec, condition, moment))
+	return values.includes(undefined) ? undefined : values.includes(false) ? false : values.includes(OPEN) ? OPEN : true
+}
+
+/** 一整個條件的值：沿定義讀到的決策表輸出有一個沒有答案，整個就求不出，不看順序和用不用得到（11 §7.4 的求值規則）。 */
+function whole(spec: Pick<Spec, 'definitions' | 'outputs'>, condition: Node, moment: Moment): Value | undefined {
+	const read = new Set<string>()
+	const visit = (node: unknown): void => {
+		if (typeof node !== 'object' || node === null) return
+		for (const [key, value] of Object.entries(node)) {
+			if (typeof value !== 'string') visit(value)
+			else if (key === 'output') read.add(value)
+			else if (key === 'noun' || key === 'predicate' || key === 'formula') visit(spec.definitions.get(value))
+		}
+	}
+	visit(condition)
+	return [...read].some(output => evaluate(spec, { output }, moment) === undefined) ? undefined : evaluate(spec, condition, moment)
+}
 
 /** 照規格的意思走遍每一組名詞值的事件序列（最多 `depth` 步）：走得到的狀態和路徑。 */
 function walk(spec: Spec, depth: number): Readonly<{ states: ReadonlySet<string>; paths: ReadonlyMap<string, readonly string[]> }> {
@@ -336,7 +359,7 @@ describe('the guard abstraction of small random specs', () => {
 
 	it('never contradicts an example row that can happen, and never lets one the state rules out pass in silence', async () => {
 		const random = rng(SEED + 1)
-		const seen = { steps: 0, mismatches: 0, unanswered: 0, ruledOut: 0, wrong: [] as string[] }
+		const seen = { steps: 0, mismatches: 0, unanswered: 0, withoutAnswer: 0, ruledOut: 0, wrong: [] as string[] }
 		for (let at = 0; at < CASES; at++) {
 			const spec = generate(random)
 			const index = await indexOf(spec)
@@ -375,16 +398,19 @@ describe('the guard abstraction of small random specs', () => {
 						const fixed = event.triggers.every(trigger => trigger.params.length === 0) && !results.includes(OPEN)
 						seen.steps++
 						if (ruledOut) seen.ruledOut++
+						if (results.every(value => value === undefined)) seen.withoutAnswer++
 						if (found.includes('example.mismatch')) seen.mismatches++
 						else if (found.length > 0) seen.unanswered++
 						const where = `case ${at}, ${path.map(item => item.key).join(' ')}, step ${step}, row ${order}`
 						if (happens && found.includes('example.mismatch')) seen.wrong.push(`contradicted: ${where}`)
+						// 求不出值的不能說成不成立；好幾條條件時，先不成立的那一條就決定了，不比。
+						if (found.includes('example.mismatch') && results.every(value => value === undefined) && event.triggers.every(trigger => trigger.conditions.length === 1)) seen.wrong.push(`unanswered but contradicted: ${where}`)
 						if ((ruledOut || (fixed && !happens)) && found.length === 0) seen.wrong.push(`silent: ${where}`)
 					}
 				}
 			}
 		}
 		expect(seen.wrong.slice(0, 10)).toEqual([])
-		if (process.env.GUARD_RANDOM_SEED === undefined) expect([seen.steps > CASES * 20, seen.mismatches > CASES * 5, seen.ruledOut > CASES * 5]).toEqual([true, true, true])
+		if (process.env.GUARD_RANDOM_SEED === undefined) expect([seen.steps > CASES * 20, seen.mismatches > CASES * 5, seen.ruledOut > CASES * 5, seen.withoutAnswer > CASES]).toEqual([true, true, true, true])
 	}, Number(process.env.GUARD_RANDOM_TIMEOUT ?? 120_000))
 })
