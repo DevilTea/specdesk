@@ -4091,6 +4091,52 @@ const If = (condition, then, other) => ({ op: 'if', condition, then, else: other
   tn('限定 接力加兩次，放得夠大', relay, 'fails', { max: { n: 13 } })
 }
 
+// ═══ D573：清單少了一筆，存下來的 ref 可能指不到（17 章 §1.5）═══
+{
+  const lit = (type, value) => ({ literal: { type, value } }), sys = { per: 'system' }, inv = assert => claim({ kind: 'invariant', assert }), reach = assert => claim({ kind: 'reachability', assert }), Id = E('A', 'B', 'C'), R = opt({ type: 'ref', list: 'people' })
+  const people = noun('people', list('id', { id: Id, k: B }), { initial: [{ id: 'A', k: false }, { id: 'B', k: false }], ...sys }), done = noun('done', B, { initial: false, ...sys }), on = noun('on', B, { initial: true, ...sys }), chosen = (v, t = R) => noun('chosen', t, { initial: v, ...sys })
+  const isB = eq(F('id'), lit('enum', 'B')), drop = { edit: { remove: { as: 'r', where: isB } } }, go = (set, ps = []) => [op('go', ps, ok(['people', 'done', 'on'])), eff('go', { ...(set ? { people: set } : {}), done: L(true), on: L(true) })]
+  const both = (name, b, sure, x = {}) => { const r = { size: 3, ...x }; tn(`D573 ${name}：確定做得到`, [...b, reach(N('done'))], sure ? { v: 'holds', len: 1 } : 'unfinished', r); tn(`D573 ${name}：on 一直是 true`, [...b, inv(N('on'))], sure ? 'holds' : 'unfinished', r) }
+  // (1) 沒有寫 effect
+  both('沒寫 effect，存著一筆', [people, done, on, chosen('A'), ...go()], false)
+  both('沒寫 effect，是空的', [people, done, on, chosen(null), ...go()], true)
+  both('沒寫 effect，沒有人存', [people, done, on, ...go()], true, { only: undefined })
+  // 寫了就看得出來
+  both('移除別的', [people, done, on, chosen('A'), ...go(drop)], true); both('移除指到的那一筆', [people, done, on, chosen('B'), ...go(drop)], false)
+  both('只改別的欄位', [people, done, on, chosen('B'), ...go(change({ k: L(true) }))], true)
+  both('只有新增', [people, done, on, chosen('B'), ...go(add({ id: lit('enum', 'C'), k: L(true) }))], true)
+  // 同一步把 ref 清空：做完是空的
+  both('沒寫 effect，同一步清空', [people, done, on, chosen('A'), op('go', [], ok(['people', 'done', 'on', 'chosen'])), eff('go', { done: L(true), on: L(true), chosen: { absent: true } })], true)
+  // 存的是哪一筆不知道（mess 沒寫 effect）：移除一筆也看不出來
+  const mess = [noun('m', B, { initial: false, ...sys }), op('mess', [], ok(['chosen', 'm'])), eff('mess', { m: L(true) })]
+  tn('D573 不知道存的是哪一筆，移除', [people, done, on, chosen(null), ...mess, op('go', [], ok(['people', 'done']), no()), cond('go', N('m')), eff('go', { people: drop, done: L(true) }), reach(N('done'))], 'unfinished', { size: 3 })
+  tn('D573 不知道存的是哪一筆，只有新增', [people, done, on, chosen(null), ...mess, op('go', [], ok(['people', 'done']), no()), cond('go', N('m')), eff('go', { people: add({ id: lit('enum', 'C'), k: L(true) }), done: L(true) }), reach(N('done'))], { v: 'holds', len: 2 }, { size: 3 })
+  // 這一次一筆都沒有移除（沒有 C）：看不出存的是哪一筆也沒關係
+  tn('D573 不知道存的是哪一筆，這次沒有移除', [people, done, on, chosen(null), ...mess, op('go', [], ok(['people', 'done']), no()), cond('go', N('m')), eff('go', { people: remove(eq(F('id'), lit('enum', 'C'))), done: L(true) }), reach(N('done'))], { v: 'holds', len: 2 }, { size: 3 })
+  // 清單的欄位存的 ref
+  const seats = v => noun('seats', list(null, { who: { type: 'ref', list: 'people' } }), { initial: v, ...sys })
+  both('沒寫 effect，清單的欄位存著', [people, done, on, seats([{ who: 'A' }]), ...go()], false); both('沒寫 effect，清單是空的', [people, done, on, seats([]), ...go()], true)
+  // (2) ref 屬於某一種主體：沒有全部放進來時，別的可能有存
+  const car = lc('car', 'x', { x: {} }), lead = noun('lead', R, { initial: null, per: { lifecycleId: 'car' } }), p = noun('p', { type: 'ref', list: 'people' })
+  both('主體存的，移除一筆', [people, done, on, car, lead, ...go(drop)], false, { subjects: 1 }); both('主體存的，沒寫 effect', [people, done, on, car, lead, ...go()], false, { subjects: 1 }); both('主體存的，只有新增', [people, done, on, car, lead, ...go(add({ id: lit('enum', 'C'), k: L(true) }))], true, { subjects: 1 })
+  const acc = noun('acc', E('X', 'Y')), mine = noun('lead', R, { initial: null, per: { noun: 'acc' } })
+  both('名詞指出來的，全部放進來', [people, done, on, acc, mine, ...go(drop)], true, { subjects: 2 }); both('名詞指出來的，只放一個', [people, done, on, acc, mine, ...go(drop)], false, { subjects: 1 })
+  // 全部放進來，其中一個不知道存的是哪一筆
+  tn('D573 名詞指出來的，全部放進來，有一個不知道', [people, done, on, acc, mine, mess[0], op('mess', ['acc'], ok(['lead', 'm'])), eff('mess', { m: L(true) }), op('go', [], ok(['people', 'done']), no()), cond('go', N('m')), eff('go', { people: drop, done: L(true) }), reach(N('done'))], 'unfinished', { size: 3, subjects: 2 })
+  // 全部放進來，其中一個存著 B：移除 B 之後不合型別
+  tn('D573 名詞指出來的，全部放進來，有人存著', [people, done, on, acc, mine, p, op('set', ['acc', 'p'], ok(['lead'])), eff('set', { lead: N('p') }), ...go(drop), inv(N('on'))], 'unfinished', { size: 3, subjects: 2 })
+}
+
+// ═══ D570 (2)：和主張無關的名詞，好幾個 effect 算出不同（17 章 §1.4）═══
+{
+  const sys = { per: 'system' }, reach = claim({ kind: 'reachability', assert: N('done') }), done = noun('done', B, { initial: false, ...sys })
+  const two = (z, a, b) => [done, z, op('go', [], ok(['done', 'z'])), eff('go', { done: L(true), z: a }), eff('go', { z: b }), reach]
+  // 一定合型別：不影響這一步確不確定
+  tn('D570 無關的名詞兩個 effect 不同，一定合型別', two(noun('z', B, { initial: false, ...sys }), L(true), L(false)), { v: 'holds', len: 1 }, { only: undefined })
+  // 其中一個看不出一定合型別（有上限的整數加一）：另外多算一步「不知道會變成什麼」
+  tn('D570 無關的名詞兩個 effect 不同，可能不合型別', two(noun('z', { type: 'integer', min: '0', max: '5' }, { initial: 0, ...sys }), o('add', N('z'), L(1)), L(0)), 'unfinished', { only: undefined })
+}
+
 // ═══ 名字多準備 2 個有沒有差（和多準備 0、1 個比）═══
 if (!only) {
   let diff = 0

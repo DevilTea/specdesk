@@ -2780,6 +2780,37 @@ class Model extends Shape {
   openNew(o, made) {
     return this.kinds.get(made).nouns.filter(n => !(o.changes ?? []).includes(n) && !has(this.nouns.get(n), 'initial') && ['fixed', 'free'].includes(this.nouns.get(n).outside))
   }
+  // 做完之後，指到清單 n 的 ref 會不會指不到、又看不出來（§1.5，D573）。看得出來的（值知道、清單也知道）照合不合型別看，不在這裡。
+  // es：改 n 的 effect，沒有寫是 undefined。vals、insts：做完之後的值
+  maybeDangling(data, n, es, vals, insts) {
+    this.holders ??= new Map()
+    if (!this.holders.has(n)) this.holders.set(n, [...this.storedSet].filter(h => this.refLists(h).includes(n)))
+    const hs = this.holders.get(n), id = this.nounType(n).identity, kind = this.nounKind.get(n)
+    if (!hs.length || !this.storedSet.has(n)) return false
+    const was = kind ? data.subs[kind]?.find(i => i && same(i.id, insts[kind]?.id))?.v[n] ?? UNK : data.vals[n], now = kind ? insts[kind]?.v[n] : vals[n]
+    if (es?.every(e => e.x.edit && !e.x.edit.remove && !has(e.x.edit.change?.set, id))) return false // 只有新增、改別的欄位：不會少
+    if (Array.isArray(was) && Array.isArray(now) && was.every(r => !isUnk(r[id]) && now.some(s => same(s[id], r[id])))) return false // 這一次一筆都沒有少
+    const rows = isUnk(now), look = (h, w) => { // 不是確定空的，又看不出指到哪一筆；清單也不知道時，有指到就算
+      if (w === null || w === undefined) return false
+      if (isUnk(w)) return true
+      if (!Array.isArray(w)) return rows
+      return w.some(r => Object.entries(this.nounType(h).fields).some(([f, t]) => this.type(t)?.type === 'ref' && this.type(t).list === n && (isUnk(r[f]) || (rows && r[f] != null))))
+    }
+    for (const h of hs) {
+      const k = this.nounKind.get(h)
+      if (kind) { if (k === kind && look(h, insts[kind]?.v[h])) return true; continue } // 清單屬於主體：只有同一個主體存的指得到
+      if (!k) { if (look(h, vals[h])) return true; continue }
+      const put = (data.subs[k] ?? []).filter(Boolean), at = i => insts[k] && same(insts[k].id, i.id) ? insts[k] : i
+      const all = [...put, ...(insts[k] && !put.some(i => same(i.id, insts[k].id)) ? [insts[k]] : [])].map(at)
+      if (all.some(i => look(h, i.v[h]))) return true
+      if (this.kinds.get(k).made) continue // 有操作建立的，只有建立過的才在
+      const size = this.kindSize(k)
+      if (size === Infinity || size > this.limit(k)) return true // 沒有全部放進來：別的可能存著它，一律多算一步
+      // 全部放進來了：還沒碰過的照一開始的值看
+      if (this.idValues(k, data).some(v => !all.some(i => same(i.id, v)) && this.born(k, v, data.dates, data.vals).some(i => look(h, i.v[h])))) return true
+    }
+    return false
+  }
   // 做完（§1.4 第 6 點）。要建立的主體已經有了的，到不了這裡（settle）。回傳 [{ to: 資料 | null, def, over, full }]：over = 超出筆數、數字上限或主體個數，to=null
   finish(data, m, key, params, choices, picked, who) {
     if (data.top) return [{ to: this.TOP, def: false }]
@@ -2816,6 +2847,8 @@ class Model extends Shape {
       at[n] = v
       if (t.type === 'list') { if (isUnk(v)) { blur = true; full.push(n) } else if (v !== null) { at[n] = this.normList(v, t); if (v.length > this.sizeOf(n) && !(t.maxItems != null && v.length > Number(t.maxItems))) { big = true; full.push(n) } } } // 超出 maxItems 是不合型別，不是檢查的限定（§5.1）
     }
+    // 清單少了一筆，存著的 ref 可能指不到（D573）
+    if (!astray && (o.changes ?? []).some(n => this.nounType(n)?.type === 'list' && this.maybeDangling(data, n, m.effects.get(key).get(n), vals, insts))) astray = true
     if (made && insts[made]) {
       const i = insts[made]
       if (made[0] === 'N') {
