@@ -1141,6 +1141,9 @@ const S = subjects => ({ subjects })
     tn('整數門檻 經過公式', [...one(1), noun('dbl', int(), { definedBy: { formula: 'fd' } }), rule({ expression: { formulas: { fd: { expression: o('add', N('a'), N('a')) } } } }), inv(o('lte', N('dbl'), L(8)))], 'unfinished', { max: { a: 3 } })
     tn('整數門檻 往負的方向', [...one(-1), inv(o('gte', N('a'), L(-5)))], 'unfinished', { min: { a: -2 } })
     tn('整數門檻 往負的方向，看得夠大', [...one(-1), inv(o('gte', N('a'), L(-5)))], { v: 'fails', len: 6 }, { min: { a: -6 } })
+    tn('整數門檻 往負的方向，相等的那一刻放不下了', [...one(-1), inv(o('gte', N('a'), L(-3)))], 'unfinished', { min: { a: -3 } }) // 下一步 -4 才錯，被擋掉
+    // 直接設成 4 不算「加 4」：一次最多加 1，a 是 4 時還放得下 5。往下減到超出 -1 被擋過，所以要看這一條
+    tn('整數門檻 設成固定的數不算加', [a, op('inc', [], ok(['a']), no()), cond('inc', o('lt', N('a'), L(4))), eff('inc', { a: plus1('a') }), op('dec', [], ok(['a'])), eff('dec', { a: minus1('a') }), op('s4', [], ok(['a'])), eff('s4', { a: L(4) }), inv(o('lte', N('a'), L(4)))], 'holds', { max: { a: 5 }, min: { a: -1 } })
     // never、eventually、recoverability 也看；reachability 不用；沒有拿它來比的不用；沒有被擋下來過的不用
     tn('整數門檻 never', [...one(1), claim({ kind: 'absence', after: L(true), never: eq(N('a'), L(5)) })], 'unfinished', { max: { a: 3 } })
     tn('整數門檻 recoverability', [...one(1), claim({ kind: 'recoverability', assert: o('lte', N('a'), L(5)) })], 'unfinished', { max: { a: 3 } })

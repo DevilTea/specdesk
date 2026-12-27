@@ -191,7 +191,7 @@ function genNums(seed) {
   s0 = seed * 7919 + 13; for (let i = 0; i < 5; i++) rnd()
   const b = [], sys = { per: 'system' }, int = { type: 'integer' }, two = P(0.6), start = [ri(3), ri(3)], names = two ? ['a', 'b'] : ['a'], cap = [2 + ri(5), 2 + ri(5)], low = P(0.3) ? -1 - ri(3) : null
   const CM = { lt: (x, y) => x < y, lte: (x, y) => x <= y, gt: (x, y) => x > y, gte: (x, y) => x >= y, eq: (x, y) => x === y, neq: (x, y) => x !== y }
-  const compare = () => { const op = pick(Object.keys(CM)), i = two ? ri(2) : 0, k = ri(7), other = two && P(0.5), plus = other && P(0.5) ? ri(4) : 0, f = v => other ? v[1 - i] + plus : k
+  const compare = () => { const op = pick(Object.keys(CM)), i = two ? ri(2) : 0, k = ri(10) - 3, other = two && P(0.5), plus = other && P(0.5) ? ri(4) : 0, f = v => other ? v[1 - i] + plus : k
     return { x: o(op, N(names[i]), other ? (plus ? o('add', N(names[1 - i]), L(plus)) : N(names[1 - i])) : L(k)), on: other ? [0, 1] : [i], eq: v => v[i] === f(v), is: v => CM[op](v[i], f(v)) } }
   names.forEach((k, i) => b.push({ kind: 'noun', data: { key: k, type: int, initial: String(start[i]), ...sys } }))
   const ops = []
