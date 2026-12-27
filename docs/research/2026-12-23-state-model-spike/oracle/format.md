@@ -46,7 +46,7 @@
 - 錨點：
   - 條件：`{ operationId, kind: "condition" | "permission", outcome, predicate: "<Predicate 的 key>" }`。Predicate 不成立時給出 `outcome`。`predicate` 可以省略，是只有文字的條件：每一次都可能通過，也可能不通過，不通過時給出 `outcome`（semantics.md §1.5）。
   - 決策表當條件：`{ operationId, kind: "condition" }`，沒有 `outcome` 和 `predicate`，用同一條 Rule 的 `decisionTable`。
-  - `{ operationId, kind: "effect", outcome }`：用同一條 Rule 的 `expression.effects` 裡 `outcome` 相同的那幾筆。
+  - `{ operationId, kind: "effect", outcome }`：用同一條 Rule 的 `expression.effects` 裡 `outcome` 相同的那幾筆。同一個結果可以有好幾條，改到同一個名詞時照 17 章 §1.4 第 6 點合併（D570 (2)）；一個整份換掉、另一個逐筆改，或兩個都往 `ordered` 的清單新增，是 `invalid`（下面的 `effects_clash`）。改到的名詞和主張無關時，算出來不同也不影響那一步確不確定（§6：不相關的名詞，算它的 `effect` 也不算）。
   - `{ operationId, kind: "choice", outcome, predicate }`：挑的值要符合的限制。
   - `{ operationId, kind: "mustRun", within?, outcome?, each?: [參數] }`。
   - 環境事件的條件：`{ lifecycleId, event, kind: "condition", predicate? }`。同一個事件有好幾個時都要成立。`predicate` 可以省略，是只有文字的條件：可能成立，也可能不成立（semantics.md §1.3、§1.5）。有操作觸發的事件不看這種條件。
@@ -82,9 +82,15 @@
   - 後面放得更多的那幾次用完預算時，回前面那一次的原因，`complete` 是 `false`。重試的那幾次，`maxStates` 沒給時是 20000。
   - 反例裡 `cex.tickSeconds`、`cex.only` 是驗算自己決定的格子和範圍，`replay` 直接用，不用另外給。
 - `range.size` 可以是數字（每份清單都一樣），也可以是物件 `{ "<清單名詞>": 筆數 }`（各自的筆數；沒列到的用物件裡最小的值）。
-- 結果有 `unmet: [{ list, size, need }]`：操作的條件要那份清單有 `need` 筆才看得完，這次只放 `size` 筆（17 章 §5.1：不改結論，寫進限定）。有這一項時已經各多放一筆再問過，找得到反例就回反例。
-  - 有步驟被別的限定（主體個數、別份清單、別的數的上限）擋下來過，操作的條件要的筆數或數字因此走不到時，也寫在這裡：`{ list, seen, need }` 或 `{ noun, seen, need }`，沒有 `size`。`seen` 是走到過最接近的（從來沒有值時是 `null`），`need` 是條件剛好相等時的數。例如每輛車讓 `n` 加一，`n` 到 5 才能做的操作，主體只放 2 個時是 `{ noun: "n", seen: 2, need: 5 }`。一樣不改結論，也不會多放再問。
+- 檢查的限定影響到什麼，給人看的三項（17 章 §5.1：不改結論，寫進限定旁邊）。沒有就沒有這個欄位；有步驟被限定擋下來過，或主體只放了幾個（`limits` 有 `subjects`）時才有：
+  - `held: [{ operation, by }]`：做得到、但是做完會超出限定，所以沒有往下走的操作。`by` 是被哪一份清單、哪一個數（寫名詞的 key）或哪一種主體（`"主體 <那一種>"`）擋下來。
+  - `never: [操作的 key]`：和主張有關、放進來了，卻從來沒有做成過（沒有選到過任何一個成功的結果）的操作。不一定是限定造成的，條件本來就不會成立的也在裡面。只有連著加好幾次才做得成的，在這裡看得到：`refill` 設成 10，`a1`、`a2` 各加一，上限自己算是 11，`a2` 被擋下來，`held` 有 `{ operation: "a2", by: ["n"] }`，`never` 有 `a2`。
+  - `unmet`：從來沒做成的操作（和從來沒發生的環境事件），它的條件裡碰不到的門檻，一個門檻一項。`{ operation, noun, seen, need }` 或 `{ operation, list, seen, need }`：`seen` 是走到過最接近的（從來沒有值時是 `null`），`need` 是條件剛好相等時的數。清單是因為這次放的筆數不夠時寫 `{ operation, list, size, need }`，`size` 是這次放幾筆，`need` 是要放幾筆才看得完。環境事件寫 `{ lifecycle, event, … }`。例如每輛車讓 `n` 加一，`go` 要 `n` 到 5 才能做，主體只放 2 個時是 `{ operation: "go", noun: "n", seen: 2, need: 5 }`。做成過的操作不寫，就算它的條件裡有碰不到的門檻。
+  - 操作的條件要的筆數放不下時（不管做成過沒有），驗算會把那一份清單各多放一筆再問一次，找得到反例就回反例。
 - `range.tickSeconds` 是一格幾秒。時間點的候選值（§5.1）和起點（§5.2）由驗算自己照文字推，不從外面給。
+- 結果的 `vacuous` 是 `true`：前提（`when`、`after`）從來沒有**確定**成立過，只有不知道、或只在可能走得到的時刻成立的也算；或主張說的主體從來沒有建立過（17 章 §2，D570 (4)、(8)）。只在結論是成立時看。
+- 門檻（17 章 §5.1，D570 (7)、D571）：每一組 `fixed`、`free`、沒有寫 `initial` 的起始值、`for` 和存下來的值各自要碰到。「會改到它的操作」一路往上算時，除了存進它的式子和條件讀到的名詞、清單，驗算另外也算：條件讀到的 Lifecycle 狀態由哪些操作的事件改、碰到的主體由哪些操作建立。
+- 和主張有關的比較沒有加減出來的整數、只比清單的筆數和參數存進去的值時，不分組，會說錯成立（17 章 §5.1「仍然抓不到的」）。
 - `truth` 回 `holds` 時多一個 `unseen`：`[{ operationId, over: [...] }]`，系統保證會做的哪個操作，會超出哪幾份清單的筆數、哪幾個數字的上限（或試的編號用完），或哪幾種主體的個數（寫成 `"主體 L:<Lifecycle>"`、`"主體 N:<名詞>"`）；超出之後的走法沒有看（semantics.md §5.1）。沒有就是 `[]`。
 - `limits` 有 `ids`：靠「不同的編號之間當成不會重複」（17 章 §5.3，D559）。和主張有關的比較拿不同組的整數編號來比就會有，不看結論有沒有真的靠它。`for` 的編號也會問到別組的編號裡寫出來的數（包括起始資料裡的識別值）；那個數是別組的、因此走不到時，結論是沒有查完，不是確定的反例。
 - 結果有 `assumes`（名詞的陣列）：這些文字的值有限、但超過 2 的 64 次方個，當成用不完（17 章 §5.3，D564 (4)）。和主張有關的操作用 `fresh` 挑它、它指出相關的主體，或相關的保證的 `each` 列了它時就有，不看結論有沒有真的靠它。它不是限定，不放在 `limits`；有它就不能標證明。
@@ -127,6 +133,7 @@
   | `when_exists_effects` | `whenExists` 指的失敗結果列了 `changes`、`events`、`creates` 或 `choices` |
   | `when_exists_not_named` | 這個結果 `creates` 的主體不是由名詞指出來的 |
   | `when_exists_unused` | 這個結果沒有 `creates`，或那個名詞是這個結果 `fresh` 挑的 |
+  | `effects_clash` | 同一個結果的好幾條 `effect` 改同一個名詞：一個整份換掉、另一個逐筆改，或兩個都往 `ordered` 的清單新增（17 章 §1.4 第 6 點，D570 (2)） |
   | `each_created` | `mustRun` 的 `each` 列了一種主體，這個操作碰到的卻只有它新建立的那一個，又不是由參數或非 `fresh` 的值指出來的（semantics.md §3.1）。這時 `outcome` 是 `null` |
 
   「由名詞指出來」是指那份 Lifecycle 寫了 `per: { noun }`。一個結果同時有好幾種時全部列出來。

@@ -34,6 +34,7 @@ const has = (o, k) => o != null && Object.prototype.hasOwnProperty.call(o, k)
 const isUnk = v => v === UNK || (v !== null && typeof v === 'object' && v.unknown === true)
 const same = (a, b) => a === b || (typeof a === 'object' && typeof b === 'object' && JSON.stringify(a) === JSON.stringify(b))
 const uniq = xs => [...new Set(xs)]
+const sum = xs => xs.reduce((a, b) => a + b, 0)
 // 一格的長度可以是 3600 ÷ 7 秒這種除不盡的：差一點點的當成整數，差得多的是 NaN
 const whole = v => { const n = Math.round(v); return Math.abs(v - n) <= 1e-6 * Math.max(1, Math.abs(v) / 1e4) ? n : NaN }
 class BadRange extends Error {} // 呼叫的人給的範圍不能用
@@ -123,7 +124,8 @@ class Shape {
     const from = (x, al, hide, z = { slots: [], lists: [], records: [] }, depth = 0) => {
       if (depth > 50 || x === null || x === undefined || typeof x !== 'object') return z
       const go = y => from(y, al, hide, z, depth + 1)
-      if (x.op === 'if') { go(x.then); go(x.else) } else if (x.op || x.literal || x.absent) return z
+      if (x.op === 'if') { go(x.then); go(x.else) } else if (['min', 'max', 'coalesce'].includes(x.op)) (x.args ?? []).forEach(go) // 結果就是其中一個值（D572 (1)）
+      else if (x.op || x.literal || x.absent) return z
       else if (x.formula !== undefined) go(this.forms.get(x.formula))
       else if (x.predicate !== undefined) go(this.preds.get(x.predicate))
       else if (x.record) z.records.push(x.record)
@@ -218,7 +220,7 @@ class Shape {
       if (a.kind === 'condition' || a.kind === 'permission') {
         if (a.predicate !== undefined) m.exprs.push({ x: { predicate: a.predicate }, al: {}, perm: a.kind === 'permission', hide, cond: true })
         else if (a.outcome === undefined && r.decisionTable) for (const i of r.decisionTable.inputs ?? []) m.exprs.push({ x: this.inputExpr(i), al: {}, perm: false, hide, cond: true, cells: r.decisionTable.rules.map(q => q.when?.[i]).filter(c => c !== undefined) })
-      } else if (a.kind === 'choice') m.exprs.push({ x: { predicate: a.predicate }, al: {}, perm: false, hide: picked })
+      } else if (a.kind === 'choice') m.exprs.push({ x: { predicate: a.predicate }, al: {}, perm: false, hide: picked, at: a.outcome })
       else if (a.kind === 'mustRun') m.musts.push(a)
       else if (a.kind === 'effect') for (const e of r.expression?.effects ?? []) if (e.outcome === a.outcome) for (const [n, v] of Object.entries(e.set)) {
         m.sets.push({ outcome: e.outcome, noun: n, x: v })
@@ -270,19 +272,28 @@ class Shape {
     }
     const rest = m.touch.filter(k => !m.mades.has(k)), loose = rest.filter(k => !m.idBy[k])
     m.sure = (rest.length <= 1 || loose.length === 0) && !t.isVague
-    // 碰到一種（不是這次建立的）主體，又用參數去找 "system" 清單裡的一筆，這種主體卻不是用名詞指出來的
-    if (rest.some(k => k[0] === 'L')) {
-      const system = l => this.nouns.get(l)?.per === 'system'
-      for (const p of m.params) {
+    // 碰到一種（不是這次建立的）主體，又用參數去找整個系統一份的清單裡的一筆，這種主體卻看不出是哪一個：沒有寫是哪一個名詞，或寫了、這個操作沒有給（§1.3，D572 (2)）。
+    // 寫了、有給，只是這一次的值是「沒有」：m.seeks，那一次才不知道
+    if (rest.length) {
+      const picks = m.outcomes.flatMap(o => (o.choices ?? []).map(c => ({ ...c, out: o.key }))), blind = rest.some(k => !m.idBy[k])
+      // 整個系統一份：寫了 "system"，或沒有操作會改、所以不用寫 per（D572 (4)）。參數自己是清單的不算
+      const system = l => this.nouns.has(l) && !m.params.includes(l) && !picks.some(c => c.noun === l) && (this.nouns.get(l).per === 'system' || (this.nouns.get(l).per === undefined && !this.changed.has(l)))
+      m.seeks = false
+      const anew = c => c.fresh && !this.runsOut(c.noun) && !this.base(this.nounType(c.noun))?.odd // 一定和用過的都不同；用得完的只避開同一組，算不出有幾個值的也照算
+      for (const p of uniq([...m.params, ...picks.filter(c => !anew(c)).map(c => c.noun)])) { // 挑的值和參數一樣，用不完的 fresh 除外（D572 (3)）
         const uses = perm => m.exprs.some(e => { let h = false; if (e.perm === perm) this.visit(e.x, e.al, y => { if (y.noun === p) h = true }); return h })
         if (!uses(false) && uses(true)) continue // 只有 permission 讀到：那是做的人
         const t2 = this.nounType(p)
         let hit = t2.type === 'ref' && system(t2.list)
-        for (const e of m.exprs) if (!e.perm) this.visit(e.x, e.al, (y, a) => {
-          if (y.op !== 'eq') return
-          for (const [l, r] of [y.args, [y.args[1], y.args[0]]]) if (l.noun === p && r.field !== undefined && system(a[r.of]) && this.nounType(a[r.of])?.identity === r.field) hit = true
+        // 一個比較的一邊讀到參數（清單參數是它那一筆的欄位），另一邊讀到清單的識別欄位或 ref 欄位；相等、比大小都算，中間經過 if、公式、record 也算（in、contains、集合運算、決策表的輸出這裡都沒有做，和主張有關時一律沒有查完）
+        const reads = (x, al, hide, test) => { let h = false; this.visit(x, al, (y, a) => { if (test(y, a)) h = true }, hide); return h }
+        for (const e of m.exprs) if (!e.perm && (m.params.includes(p) || (e.hide?.has(p) && picks.some(c => c.noun === p && !anew(c) && (e.at ?? e.outcome) === c.out)))) this.visit(e.x, e.al, (y, a) => {
+          if (!['eq', 'neq', 'lt', 'lte', 'gt', 'gte'].includes(y.op)) return
+          const mine = z => reads(z, a, null, (w, al) => w.noun === p || (w.op && w.list === p) || (w.field !== undefined && al[w.of] === p))
+          const row = z => reads(z, a, null, (w, al) => w.field !== undefined && system(al[w.of]) && (this.nounType(al[w.of])?.identity === w.field || this.type(this.nounType(al[w.of])?.fields?.[w.field])?.type === 'ref'))
+          for (const [l, r] of [y.args, [y.args[1], y.args[0]]]) if (mine(l) && row(r)) hit = true
         })
-        if (hit) m.sure = false
+        if (hit) { m.seeks = true; if (blind) m.sure = false }
       }
     }
   }
@@ -525,6 +536,11 @@ class Shape {
     }
     for (const m of this.info.values()) for (const a of m.musts) for (const e of a.each ?? []) { // 還沒建立的列不出來（§3.1）
       if (typeof e !== 'string' && this.onlyNew(m, this.kindOfLc(e.lifecycleId))) out.push({ operation: m.key, outcome: null, problem: 'each_created' })
+    }
+    // 同一個結果的好幾個 effect：一個整份換掉、另一個逐筆改，或兩個都往有順序的清單新增（§1.4 第 6 點，D570 (2)）
+    for (const m of this.info.values()) for (const o of m.outcomes) for (const n of uniq(m.sets.filter(s => s.outcome === o.key).map(s => s.noun))) {
+      const xs = m.sets.filter(s => s.outcome === o.key && s.noun === n).map(s => s.x), t = this.nounType(n)
+      if (xs.length > 1 && t?.type === 'list' && ((xs.some(x => x?.edit) && xs.some(x => !x?.edit)) || (t.ordered && xs.filter(x => x?.edit?.add?.length).length > 1))) out.push({ operation: m.key, outcome: o.key, problem: 'effects_clash' })
     }
     for (const op of this.allOps) for (const o of op.outcomes) {
       const say = problem => out.push({ operation: op.key, outcome: o.key, problem })
@@ -808,6 +824,17 @@ class Shape {
       for (const c of product([...vars.values()])) if (test(new Map(ks.map((k, i) => [k, c[i]])))) return true
       return false
     }
+    // 好幾個逐筆改的合起來（§1.4 第 6 點）：新增的加在一起放不下、互相重複，或有人改識別值時和別的 effect 新增、改的撞在一起
+    const edits = effs.filter(v => v?.edit)
+    if (edits.length > 1 && t.type === 'list') {
+      const adds = edits.map(v => v.edit.add ?? [])
+      if (t.maxItems != null && adds.flat().length > Number(t.maxItems)) return true
+      if (t.identity) {
+        if (edits.some((v, i) => has(v.edit.change?.set, t.identity) && edits.some((w, j) => j !== i && (w.edit.add?.length || has(w.edit.change?.set, t.identity))))) return true
+        unused = true
+        for (let i = 0; i < adds.length; i++) for (let j = 0; j < i; j++) for (const x of adds[i]) for (const y of adds[j]) if (some([x, y], {}, env => { const a = val(x, {}, env)?.[t.identity], b = val(y, {}, env)?.[t.identity]; return a != null && !isUnk(a) && same(a, b) })) return true
+      }
+    }
     for (const v of effs) {
       unused = false
       if (t.type !== 'list' || !v.edit) {
@@ -959,10 +986,10 @@ class Model extends Shape {
     if (typeof z === 'number') return z
     return z[list] ?? Math.min(...Object.values(z))
   }
-  // 一次操作最多會在這份清單加幾筆（§5.1）：留下來的操作裡，改這份清單的一個 edit 的 add 最多幾筆；沒有新增的算 1
+  // 一次操作最多會在這份清單加幾筆（§5.1）：留下來的操作裡，一個結果改這份清單的 add 加起來最多幾筆（好幾個 effect 的都會加進去，D570 (2)）；沒有新增的算 1
   maxAdd(list) {
     let n = 1
-    for (const m of this.opm.values()) for (const eff of m.effects.values()) for (const { x } of eff.get(list) ?? []) n = Math.max(n, x.edit?.add?.length ?? 0)
+    for (const m of this.opm.values()) for (const eff of m.effects.values()) n = Math.max(n, sum((eff.get(list) ?? []).map(({ x }) => x.edit?.add?.length ?? 0)))
     return n
   }
   // effect 的值是不是加減出來的（沿 if 的分支和公式看）
@@ -971,6 +998,34 @@ class Model extends Shape {
     if (x.op === 'if') return this.adds(x.then, d + 1) || this.adds(x.else ?? null, d + 1)
     if (x.formula !== undefined) return this.adds(this.forms.get(x.formula) ?? null, d + 1)
     return x.op === 'add' || x.op === 'sub'
+  }
+  // 會改到這幾個名詞的操作，一路往上算（§5.1，D571 (2)）：存進它的式子、和那個操作的條件讀到的名詞、清單，會改到那些的也算。
+  // 條件讀到的狀態、觸發的事件，和碰到的主體由誰建立也算：少做一次一樣會讓它做不到
+  upstream(nouns) {
+    const key = [...nouns].sort().join('\u0000')
+    this.ups ??= new Map()
+    if (this.ups.has(key)) return this.ups.get(key)
+    const want = new Set(nouns), lcs = new Set(), kinds = new Set(), ops = new Set()
+    const see = e => this.visit(e.x, e.al, y => { if (y.noun !== undefined) want.add(y.noun); if (y.op && y.list !== undefined) want.add(y.list); if (y.state) lcs.add(y.state.lifecycleId) }, e.hide)
+    for (let was = -1, size = () => want.size + lcs.size + kinds.size + ops.size; was !== size();) {
+      was = size()
+      for (const m of this.opm.values()) {
+        if (m.outcomes.some(o => (o.changes ?? []).some(n => want.has(n)) || (o.events ?? []).some(e => lcs.has(e.lifecycleId)) || (o.creates && kinds.has(this.kindOfLc(o.creates))))) ops.add(m.key)
+        if (!ops.has(m.key)) continue
+        for (const e of m.exprs) if (e.set === undefined || want.has(e.set)) see(e)
+        for (const o of m.outcomes) for (const e of o.events ?? []) lcs.add(e.lifecycleId)
+        for (const k of m.touch) kinds.add(k)
+      }
+      for (const e of this.envs) if (lcs.has(e.lc)) for (const x of e.exprs) see({ x, al: {} })
+    }
+    this.ups.set(key, ops)
+    return ops
+  }
+  // 這個時刻因為檢查的限定被擋下來的呼叫：{ op, by：哪幾份清單、哪幾個數、哪幾種主體, would：真的做了會變成什麼（null、'lost' 是看不出來） }。
+  // 只多了一個沒有關係的主體（§5.1「別的主體有沒有關係」）的不算
+  stoppedAt(data) {
+    if (data.top) return []
+    return data.stops ??= this.calls(data).filter(c => c.lost).map(c => ({ op: c.op, by: [...c.past].filter(x => !x.startsWith('主體 ') || this.crowdKinds(this.cfg.claim).has(x.slice(3))), would: c.lost })).filter(c => c.by.length)
   }
   // 這一種主體最多幾個
   limit(kid) { return this.cfg.replay ? Infinity : this.kinds.get(kid).made ? this.cfg.subjects ?? 1 : this.cfg.counts?.[kid] ?? 1 }
@@ -1667,10 +1722,9 @@ class Model extends Shape {
         const a = c.act
         if (a === UNK) return UNK
         if (!a || a.op !== operationId) return false
-        // 只算對主張說的那一個主體做的；操作沒有碰到那種主體時，每一次都算
-        const touch = this.opm.get(operationId)?.touch ?? []
-        for (const k of Object.keys(c.about ?? {})) if (touch.includes(k) && a.who[k] !== c.about[k]) return false
+        // 只算對主張說的那一個主體做的；操作沒有碰到那種主體時，每一次都算。說不出是哪一個時不知道（D570 (6)）
         let unk = false
+        for (const k of Object.keys(c.about ?? {})) { const v = this.doneTo(a, k, c.about[k]); if (v === false) return false; if (v === UNK) unk = true }
         if (outcome !== undefined) { if (a.outcome === null) unk = true; else if (a.outcome !== outcome) return false }
         for (const [k, e] of w) {
           const v = has(a.params, k) ? a.params[k] : k === this.inc ? 0 : has(a.choices, k) ? a.choices[k] : a.outcome === null ? UNK : undefined
@@ -1683,6 +1737,16 @@ class Model extends Shape {
       }
     }
     throw new Error(`看不懂的運算式：${JSON.stringify(x)}`)
+  }
+  // 這一次是不是對種類 k 的 id 那一個做的（§2）：是、不是、說不出來。沒有碰到那種主體時每一次都算
+  doneTo(a, k, id) {
+    const m = this.opm.get(a.op)
+    if (!m?.touch.includes(k)) return true
+    const w = a.who[k]
+    if (w !== null && w !== undefined) return isUnk(w) ? UNK : same(w, id)
+    // 沒有那一個主體，或指的那一個還不存在、這次也沒有建立：參數指出是哪一個的，只對那一個不知道
+    const n = k[0] === 'N' ? k.slice(2) : null, p = n !== null && m.params.includes(n) ? a.params[n] : n !== null && has(a.choices ?? {}, n) ? a.choices[n] : null
+    return p === null || p === undefined || isUnk(p) || same(p, id) ? UNK : false
   }
   compileOp(x) {
     if (isOdd(x)) return () => UNK // 看不懂的運算，只會在和主張無關的地方（unable）
@@ -1793,7 +1857,7 @@ class Model extends Shape {
     for (const m of this.opm.values()) for (const { outcome, noun, x } of m.sets) {
       const map = m.effects.get(outcome)
       if (!map.has(noun)) map.set(noun, [])
-      map.get(noun).push({ x, f: this.compileSet(noun, x) })
+      map.get(noun).push({ x, ...this.compileSet(noun, x) })
     }
     for (const u of this.must) {
       const { a } = u
@@ -1855,47 +1919,68 @@ class Model extends Shape {
       for (const c of product(vals.map((v, j) => isUnk(v) ? guesses(inputs[j], d) : [v]))) {
         const at = new Map(inputs.map((i, j) => [i, c[j]]))
         let sure = false
+        const hit = new Set() // 確定對上的列給的結果
         for (const r of rows) {
           let s = true
           for (const [i, cell] of r.when) { const m = match(cell, at.get(i), d); if (m === false) { s = false; break } if (m === UNK) s = UNK }
           if (s !== false) out.add(r.result)
-          if (s === true) sure = true
+          if (s === true) { sure = true; hit.add(r.result) }
         }
-        if (!sure) { for (const k of all) out.add(k); if (!out.unk) out.gap = true } // 缺口：作者補的那一列可能給別的，不算確定（§1.5）
+        if (hit.size > 1) out.split = true // 矛盾：對上的列給的不同
+        if (!sure && !out.unk) out.gap = true // 缺口：作者補的那一列可能給別的，不算確定（§1.5）
       }
+      // 沒有答案（缺口、矛盾、讀到不知道的格子）：這張表的列寫出來的每一個結果都可能，已經對不上的列也算（§1.5，D570 (3)）
+      if (out.gap || out.split || out.unk) { for (const k of all) out.add(k); out.open = true }
       return out
     }
   }
   // effect 的右邊：運算式或改清單
   compileSet(noun, v) {
-    if (!v.edit) { const f = this.fn(v), g = this.groupN(noun); return c => this.enc(g, f(c)) }
+    if (!v.edit) { const f = this.fn(v), g = this.groupN(noun); return { f: c => this.enc(g, f(c)) } }
     const e = v.edit
-    const t = this.nounType(noun)
     const rm = e.remove && { as: e.remove.as, where: e.remove.where ? this.fn(e.remove.where) : null }
     const ch = e.change && { as: e.change.as, where: e.change.where ? this.fn(e.change.where) : null, set: Object.entries(e.change.set).map(([k, x]) => [k, this.fn(x)]) }
-    const add = (e.add ?? []).map(x => this.fn(x))
-    return c => {
-      const kind = this.nounKind.get(noun)
-      const rows = kind ? c.who?.[kind]?.v[noun] ?? UNK : c.d.vals[noun] // changes 改的是存下來的那個
-      if (isUnk(rows) || rows === null) return UNK
-      const test = (w, as, r) => { if (!w) return true; c.al[as] = r; const b = w(c); c.al[as] = undefined; return b === true || b === false ? b : UNK }
-      const out = []
-      for (const r of rows) {
-        if (rm) { const b = test(rm.where, rm.as, r); if (b === UNK) return UNK; if (b) continue }
-        if (ch) {
-          const b = test(ch.where, ch.as, r)
-          if (b === UNK) return UNK
-          if (b) { c.al[ch.as] = r; const n = { ...r }; for (const [k, f] of ch.set) n[k] = f(c); c.al[ch.as] = undefined; out.push(this.encRow(noun, n)); continue }
-        }
-        out.push(r)
-      }
-      for (const f of add) {
-        const r = f(c)
-        if (r === null || isUnk(r)) return UNK
-        out.push(this.encRow(noun, Object.fromEntries(Object.keys(t.fields).map(k => [k, r[k] ?? null]))))
-      }
-      return this.normList(out, t)
+    return { rm, ch, add: (e.add ?? []).map(x => this.fn(x)) }
+  }
+  // 同一個結果對同一個名詞的每一個 effect，都用操作之前的值算，再合併（§1.4 第 6 點，D570 (2)）。
+  // 回傳 { v, unk：有算出不知道的, clash：兩個 effect 對同一個地方算出不同的，或比不出來 }。一個整份換掉、另一個逐筆改的，前面就擋掉了（problems）
+  applySets(noun, es, c) {
+    if (es[0].f) {
+      const vs = es.map(e => e.f(c) ?? null), dim = v => isUnk(v) || (Array.isArray(v) && v.some(r => Object.values(r).some(isUnk))), unk = vs.some(dim)
+      const clash = vs.length > 1 && (unk || vs.some(v => !same(v, vs[0])))
+      return { v: clash ? UNK : vs[0], unk, clash }
     }
+    const t = this.nounType(noun), kind = this.nounKind.get(noun)
+    const rows = kind ? c.who?.[kind]?.v[noun] ?? UNK : c.d.vals[noun] // changes 改的是存下來的那個
+    const test = (w, as, r) => { if (!w) return true; c.al[as] = r; const b = w(c); c.al[as] = undefined; return b === true || b === false ? b : UNK }
+    const shared = (a, b) => (a.rm && b.ch) || (a.ch && b.rm) || (a.ch && b.ch && a.ch.set.some(([k]) => b.ch.set.some(([q]) => q === k)))
+    if (isUnk(rows) || rows === null) return { v: UNK, unk: true, clash: es.some((a, i) => es.some((b, j) => j < i && shared(a, b))) } // 看不出有哪幾筆：會不會改到同一個地方也看不出來
+    let whole = false, unk = false, clash = false
+    const out = []
+    for (const r of rows) {
+      const gone = es.map(e => e.rm ? test(e.rm.where, e.rm.as, r) : false)
+      const hit = es.map((e, i) => e.ch && gone[i] !== true ? test(e.ch.where, e.ch.as, r) : false) // 同一個 effect 先移除再改
+      if (gone.includes(UNK) || hit.includes(UNK)) whole = true // 看不出有哪幾筆、改了哪幾筆
+      if (hit.some((h, i) => h !== false && gone.some((g, j) => j !== i && g !== false))) whole = clash = true
+      if (gone.includes(true)) continue
+      const n = { ...r }, by = new Map()
+      es.forEach((e, i) => { if (hit[i] === false) return; c.al[e.ch.as] = r; for (const [k, f] of e.ch.set) { if (!by.has(k)) by.set(k, []); by.get(k).push(hit[i] === UNK ? UNK : f(c) ?? null) } c.al[e.ch.as] = undefined })
+      for (const [k, vs] of by) {
+        const dim = vs.some(isUnk), apart = vs.length > 1 && (dim || vs.some(v => !same(v, vs[0])))
+        if (dim) unk = true
+        if (apart) clash = true
+        n[k] = apart ? UNK : vs[0]
+      }
+      out.push(by.size ? this.encRow(noun, n) : r)
+    }
+    for (const e of es) for (const f of e.add) {
+      const r = f(c)
+      if (r === null || isUnk(r)) { whole = true; continue }
+      const n = Object.fromEntries(Object.keys(t.fields).map(k => [k, r[k] ?? null]))
+      if (Object.values(n).some(isUnk)) unk = true
+      out.push(this.encRow(noun, n))
+    }
+    return { v: whole ? UNK : this.normList(out, t), unk: unk || whole, clash }
   }
   // ── 時間（§4、§5.2）──
   // 時間點存成「和現在的差」。過去的時間點離得夠遠就壓縮：把排好的時間點（含現在）之間大於 G 的間隔縮成 G。
@@ -2032,12 +2117,13 @@ class Model extends Shape {
     this.cap = { max: { ...this.cfg.max }, min: { ...this.cfg.min } }
     this.pastBy = new Set() // 真的被擋下來過的：「名詞↑」「名詞↓」
     this.rows = new Map() // 清單 → 主張以外的條件要幾筆才碰得到
-    this.points = [] // 主張以外的條件，剛好相等時清單有幾筆、會變的整數是多少：{ n, lo, hi }
+    this.points = [] // 主張以外的條件，剛好相等時清單有幾筆、會變的整數是多少：{ n, lo, hi, by：哪個操作或環境事件的 }
     const claim = this.cfg.claim
     if (!claim || this.cfg.replay || this.cfg.noCounterCap) return
     const bare = k => k[0] === 'n' ? k : k.replace(/@[^@]*$/, ''), CMP = ['eq', 'neq', 'lt', 'lte', 'gt', 'gte'], asked = new Set(claim.for ?? []), sums = []
     const lin = (x, al, hide) => this.linear(x, al, { time: false, over: n => hide?.has(n) || asked.has(n), slot: (n, over) => `${over ? 'p' : 'n'}:${n}`, count: y => `c:${y.list}`, sum: (y, inner) => [...lin(y.of, inner, hide), one1(`s:${sums.push({ list: y.list, forms: lin(y.of, inner, hide) }) - 1}`)] })
-    const cmps = [], put = (as, bs, mine) => { for (const a of as) for (const b of bs) { const e = plus(a, b, -1); if (e.v.size) cmps.push({ e, mine }) } }
+    let by = null // 現在看的是哪個操作、哪個環境事件的條件
+    const cmps = [], put = (as, bs, mine) => { for (const a of as) for (const b of bs) { const e = plus(a, b, -1); if (e.v.size) cmps.push({ e, mine, by }) } }
     const see = (x, al, hide, mine = false) => this.visit(x, al, (y, a) => {
       if (CMP.includes(y.op)) put(lin(y.args[0], a, hide), lin(y.args[1], a, hide), mine)
       if (y.happens) for (const [k, w] of Object.entries(y.happens.with ?? {})) put(lin({ noun: k }, {}, new Set([k])), lin(w, a, hide), mine)
@@ -2045,6 +2131,7 @@ class Model extends Shape {
     for (const k of CLAIM_PARTS) if (claim[k]) see(claim[k], {}, null, k !== 'assume')
     const from = new Map(), src = (slot, y, al, hide) => { if (!from.has(slot)) from.set(slot, []); from.get(slot).push(...lin(y, al, hide)) }
     for (const m of this.info.values()) if (this.rel.ops.has(m.key)) {
+      by = { operation: m.key }
       for (const e of m.exprs) if (e.set === undefined || this.relevant(e.set)) {
         see(e.x, e.al, e.hide)
         for (const c of e.cells?.flat() ?? []) for (const z of c !== null && typeof c === 'object' ? Object.values(c) : [c]) if (typeof z === 'string' && /^-?\d+$/.test(z)) put(lin(e.x, e.al, e.hide), [one1(null, Number(z))], false)
@@ -2056,7 +2143,7 @@ class Model extends Shape {
         for (const y of s.x.edit?.add ?? []) for (const [f, w] of Object.entries(y.record ?? {})) src(`f:${s.noun}/${f}`, w, {}, hide)
       }
     }
-    for (const e of this.envs) if (this.rel.lcs.has(e.lc)) for (const x of e.exprs) see(x, {}, null)
+    for (const e of this.envs) if (this.rel.lcs.has(e.lc)) { by = { lifecycle: e.lc, event: e.event }; for (const x of e.exprs) see(x, {}, null) }
     const ends = vs => vs.length ? [Math.min(...vs), Math.max(...vs)] : [0, 0], join = rs => ends(rs.flat()), of = t => { t = this.base(t); return [t?.min != null ? Number(t.min) : -Infinity, t?.max != null ? Number(t.max) : Infinity] }
     const starts = slot => { // 一開始存著的
       const k = slot.slice(2).split('/')[0], n = this.nouns.get(k)
@@ -2083,7 +2170,7 @@ class Model extends Shape {
     let turn = 0
     const swap = e => [...e.v].filter(([k]) => 'nf'.includes(k[0])).flatMap(([k, c]) => (from.get(bare(k)) ?? []).filter(s => !self(s, bare(k))).map(s => { const t = `@${++turn}`, v = new Map(e.v); v.delete(k); return plus({ c: e.c, v }, { c: s.c, v: new Map([...s.v].map(([q, w]) => [q[0] === 'n' ? q : `${bare(q)}${t}`, w])) }, c) }))
     const all = [...cmps]
-    for (let i = 0, last = cmps, seen = new Set(); i < 4 && all.length < 400; i++) { last = last.flatMap(({ e, mine }) => swap(e).map(e => ({ e, mine }))).filter(({ e }) => { const k = JSON.stringify([e.c, [...e.v].map(([k, c]) => [bare(k), c])]); return e.v.size && !seen.has(k) && seen.add(k) }).slice(0, 200); all.push(...last) }
+    for (let i = 0, last = cmps, seen = new Set(); i < 4 && all.length < 400; i++) { last = last.flatMap(({ e, mine, by }) => swap(e).map(e => ({ e, mine, by }))).filter(({ e }) => { const k = JSON.stringify([e.c, [...e.v].map(([k, c]) => [bare(k), c])]); return e.v.size && !seen.has(k) && seen.add(k) }).slice(0, 200); all.push(...last) }
     // 存進去的式子繞一圈又讀到自己（a := a + 1，或 a := b、b := a + 1）：繞一圈加多少。沒有的就是只會設成某個數，值只有試過的那些，不用上限
     const loops = new Map(), laps = slot => {
       if (!loops.has(slot)) {
@@ -2116,7 +2203,7 @@ class Model extends Shape {
       if (hi === Infinity) this.cap.max[n] ??= b.up
       if (lo === -Infinity) this.cap.min[n] ??= b.down
     }
-    for (const { e, mine } of all) if (!mine) for (const k of e.v.keys()) if (k[0] === 'c' || (k[0] === 'n' && this.bounds.has(k.slice(2)))) { const v = meets(e, k, []); if (v.length) this.points.push({ n: k.slice(2), lo: Math.min(...v), hi: Math.max(...v) }) }
+    for (const { e, mine, by } of all) if (!mine) for (const k of e.v.keys()) if (k[0] === 'c' || (k[0] === 'n' && this.bounds.has(k.slice(2)))) { const v = meets(e, k, []); if (v.length) this.points.push({ n: k.slice(2), lo: Math.min(...v), hi: Math.max(...v), by }) }
     for (const { e, mine } of all) if (!mine) for (const k of e.v.keys()) if (k[0] === 'c') { const l = k.slice(2), v = meets(e, k, []); if (v.length) this.rows.set(l, Math.max(this.rows.get(l) ?? 0, v[0] + this.maxAdd(l))) }
   }
   // 一個整數的參數、挑的值、設定試過的值
@@ -2386,16 +2473,19 @@ class Model extends Shape {
       if (v === false) { sureFail = Math.min(sureFail, i); known = Math.min(known, i) } else guess.push(i)
     }
     let canPass = true
-    const succ = new Set()
+    const succ = new Set(), told = new Set() // told：有答案的表給的成功結果
     for (const t of m.tables) {
       const rs = t(c), isFail = k => m.out.get(k)?.kind === 'failure'
       const f = [...rs].filter(isFail), s = [...rs].filter(k => !isFail(k))
       for (const k of f) fails.add(m.idx.get(k))
       if (!s.length) { canPass = false; sureFail = Math.min(sureFail, Math.max(...f.map(k => m.idx.get(k)))) }
       if (rs.gap) guess.push(-1)
-      if (rs.unk) guess.push(f.length ? Math.min(...f.map(k => m.idx.get(k))) : Infinity); else if (!s.length && !rs.gap) known = Math.min(known, Math.max(...f.map(k => m.idx.get(k))))
+      if (rs.open) guess.push(f.length ? Math.min(...f.map(k => m.idx.get(k))) : Infinity)
+      else if (!s.length) known = Math.min(known, Math.max(...f.map(k => m.idx.get(k))))
+      else for (const k of s) told.add(k)
       for (const k of s) succ.add(k)
     }
+    if (told.size > 1) guess.push(Infinity) // 每一張都有答案、給的成功不同：每一個都可能，不算確定（D570 (3)）
     const raw = new Set([...fails].filter(i => i <= sureFail).map(i => m.outcomes[i].key))
     if (sureFail === Infinity && canPass) for (const k of succ.size ? succ : m.successes) raw.add(k)
     const sel = new Set()
@@ -2438,7 +2528,7 @@ class Model extends Shape {
     const ps = this.picks(data, m, key, params, who)
     if (ps.none === 'more') return [{ sel: key, out: key, choices: {}, fresh: [], def: false, more: true }] // 還有新的編號可以挑，只是沒有試
     if (ps.none) return [{ sel: key, out: null, choices: {}, fresh: [], def: false }]
-    return [...(ps.dry ? [{ sel: key, out: null, choices: {}, fresh: [], def: false }] : []), ...ps.list.flatMap(p => {
+    return [...(ps.dry || !ps.sure ? [{ sel: key, out: null, choices: {}, fresh: [], def: false }] : []), ...ps.list.flatMap(p => {
       const one = { sel: key, out: key, choices: p.choices, fresh: p.fresh, def: p.def && !dry }
       if (w?.by !== 'choice') return [one]
       const id = p.choices[w.n]
@@ -2457,6 +2547,7 @@ class Model extends Shape {
   // 回傳 [{ sel、effAll…, soft, items }]
   branches(data, m, params, who) {
     const S = this.select(data, m, params, who)
+    if (m.seeks && Object.keys(who).some(k => who[k]?.nobody && !m.mades.has(k))) S.unk = true // 這一次沒有給是哪一個，又用參數去找清單：不知道怎麼對應（D572 (2)）
     const items = S.flatMap(k => this.settle(data, m, k, params, who))
     if (!items.length) return [] // 挑的值指不到這一個主體：不是對它的呼叫
     const w = S.length === 1 && S[0] !== null ? this.named(m, S[0]) : null
@@ -2612,7 +2703,7 @@ class Model extends Shape {
   // 由挑的值指出來的新主體，挑之前還不知道是哪一個，限制讀到的照新的主體算（§1.2）：who 裡就是新的那一個
   picks(data, m, key, params, who) {
     const o = m.out.get(key), cs = o.choices ?? []
-    if (!cs.length) return { list: [{ choices: {}, def: true, fresh: [] }], none: false }
+    if (!cs.length) return { list: [{ choices: {}, def: true, fresh: [] }], none: false, sure: true }
     const preds = m.choicePreds.get(key) ?? []
     let limited = false, more = false
     const bans = new Map() // 每一個 fresh 的名詞 → 不能用的值
@@ -2645,15 +2736,17 @@ class Model extends Shape {
       list.push({ choices, sure: st === true, def: st === true && !cs.some(c => bans.get(c.noun)?.unk), fresh })
     }
     // 對這一個主體挑不到，可是挑得到別的主體：不是挑不到值，只是碰到的不是這一個（別的那一個不一定放得進來）
-    if (!list.length && passed.some(([choices, points]) => {
+    const elsewhere = () => passed.some(([choices, points]) => {
       const each = points.map(c => { const k = `N:${c.noun}`, v = choices[c.noun], at = v === null ? null : this.inst(data, k, v); return at ? [at] : v === null ? [this.nobody(k)] : this.kinds.get(k).made ? [] : this.born(k, v, data.dates, data.vals) })
       const all = [...product(each)]
       return all.length && all.every(is => this.testChoices(data, preds, params, choices, { ...who, ...Object.fromEntries(points.map((c, i) => [`N:${c.noun}`, is[i]])) }) === true)
-    })) return { list, none: false }
+    })
+    const sure = list.some(p => p.sure) || elsewhere() // 有沒有一個值確定符合：沒有的話，挑不挑得到也不知道（D570 (9)）
+    if (!list.length && sure) return { list, none: false, sure }
     // 用得完的，用過的值裡有不知道的：可能剛好把剩下的都用掉了，挑不到
     const tight = cs.filter(c => c.fresh && this.runsOut(c.noun) && bans.get(c.noun)?.unk)
     const dry = list.length > 0 && tight.length > 0 && this.mayBlock(list.filter(p => p.sure).map(p => ({ uses: tight.map(c => [this.flowN(c.noun), p.choices[c.noun]]) })), new Map(tight.map(c => [this.flowN(c.noun), bans.get(c.noun).unk])))
-    return { list, none: list.length === 0 ? (limited ? 'maybe' : 'yes') : false, dry }
+    return { list, none: list.length === 0 ? (limited ? 'maybe' : 'yes') : false, dry, sure }
   }
   testChoices(data, preds, params, choices, who) {
     const c = this.ctx(data, { ...params, ...choices }, null, null, who)
@@ -2696,14 +2789,20 @@ class Model extends Shape {
     const vals = { ...data.vals }, insts = {}
     for (const k of m.touch) if (who[k] && !who[k].nobody && (!m.mades.has(k) || k === made)) insts[k] = { ...who[k], v: { ...who[k].v }, s: { ...who[k].s } }
     let blur = false, big = false
+    let hazy = false, astray = false // hazy：這一步只算可能（好幾個 effect 比不出來）；astray：另外多算一步「不知道會變成什麼」（D570 (1)、(2)）
     const full = [] // 超出的是哪幾份清單、哪幾個數字
     for (const n of o.changes ?? []) {
       if (!this.storedSet.has(n)) continue // 被 only 拿掉的
       const kind = this.nounKind.get(n), at = kind ? insts[kind]?.v : vals
       if (!at) continue
       const es = m.effects.get(key).get(n)
-      let v = UNK
-      if (es) { v = es[0].f(c) ?? null; for (const e of es.slice(1)) if (!same(e.f(c) ?? null, v)) v = UNK }
+      let v = UNK // 沒有寫 effect：型別裡的任何一個值，一定合型別
+      if (es) {
+        const r = this.applySets(n, es, c)
+        v = r.v
+        if (r.clash) hazy = true
+        if ((r.unk || r.clash) && this.mayBreak(m, o, n)) astray = true
+      }
       if (this.counterCap.has(n) && typeof v === 'number') v = Math.min(v, this.counterCap.get(n))
       const t = this.nounType(n), up = typeof v === 'number' && v > (this.cap.max[n] ?? Infinity) && !(t.max != null && v > Number(t.max)), low = typeof v === 'number' && v < (this.cap.min[n] ?? -Infinity) && !(t.min != null && v < Number(t.min)), past = up || low // 超出型別自己的上下限是不合型別，不是被擋下來
       if (past) { big = true; full.push(n); this.pastBy.add(`${n}${up ? '↑' : '↓'}`) }
@@ -2725,12 +2824,17 @@ class Model extends Shape {
         if ((data.subs[made] ?? []).length >= this.limit(made)) { big = true; full.push(`主體 ${made}`) }
       } else if (i.id === 0) { big = true; full.push(`主體 ${made}`) }
     }
-    // §5.1：超出範圍的先算，不再看合不合型別
-    if (big) return [{ to: null, over: true, def: true, full }]
     let lc = data.lc
     if (o.events?.length) {
       lc = { ...lc }
       for (const e of o.events) { const k = this.kindOfLc(e.lifecycleId), at = k ? insts[k]?.s : lc; if (at) at[e.lifecycleId] = isUnk(at[e.lifecycleId]) ? UNK : this.next(e.lifecycleId, at[e.lifecycleId], e.event) }
+    }
+    // §5.1：超出範圍的先算，不再看合不合型別。would：真的做了會變成怎樣，看比較會不會翻面用（D571 (3)）；null 是有名詞看不出來，'lost' 是會走到（或可能走到）「不知道會變成什麼」
+    if (big) {
+      let subs = data.subs
+      for (const k of Object.keys(insts)) if (k !== made) subs = this.putInst(subs, insts[k], k)
+      const would = { ...data, vals, lc, subs, id: undefined, key: undefined, calls: undefined, things: undefined }
+      return [{ to: null, over: true, def: true, full, would: astray || this.valid(would) !== 'ok' ? 'lost' : hazy || blur ? null : would }]
     }
     let hist = data.picked
     // 一開始就有的主體的名字不會消失，挑過了要記著，不然會再挑到同一個（§1.1「永遠不會重複」）
@@ -2749,8 +2853,8 @@ class Model extends Shape {
       const now = this.startGroups.size ? this.namesIn({ vals, subs }) : null, past = now ? hist.filter(v => typeof v !== 'string' || this.tracked.has(v) || this.bounded.has(v) || this.trueInt(v) !== null || now.has(v)) : hist // 消失的名字可以代表另一個
       const ok = this.valid({ vals, subs }), ids = Object.fromEntries(Object.entries(is).map(([k, i]) => [k, i.id]))
       if (ok === 'bad') { out.push({ to: this.TOP, def: false, ids }); continue } // 不合型別：不知道會變成什麼，只算可能做得到
-      out.push({ to: this.mk(data, { vals, lc, subs, picked: past }), def: ok === 'ok', blur, full, ids })
-      if (ok === 'unk') out.push({ to: this.TOP, def: false, ids })
+      out.push({ to: this.mk(data, { vals, lc, subs, picked: past }), def: ok === 'ok' && !hazy && !astray, blur, full, ids })
+      if (ok === 'unk' || astray) out.push({ to: this.TOP, def: false, ids })
     }
     return out
   }
@@ -2856,10 +2960,10 @@ class Model extends Shape {
         spend(400)
         const end = (i, f, def) => { spend(200); call.ends.push({ outcome: i.out, choices: i.choices, fresh: i.fresh, to: f.to, def: def && m.sure, who: f.ids ? { ...ids, ...f.ids } : ids, born }) }
         const run = (i, def) => {
-          if (i.more) { call.over = true; for (const c of m.out.get(i.out).choices) if (c.fresh) call.past.add(c.noun); return } // 和超出筆數一樣，不能說它做不到
+          if (i.more) { call.over = true; for (const c of m.out.get(i.out).choices) if (c.fresh) call.past.add(c.noun); (call.lost ??= []).push(null); return } // 和超出筆數一樣，不能說它做不到
           if (i.out === null) { end(i, { to: this.TOP }, false); return }
           for (const f of this.finish(data, m, i.out, params, i.choices, this.pickedOf(m, i.out, i.choices), i.at ? { ...who, [i.kid]: i.at } : who)) {
-            if (f.over) for (const x of f.full) call.past.add(x)
+            if (f.over) { for (const x of f.full) call.past.add(x); (call.lost ??= []).push(f.would) }
             if (f.over || f.blur) { call.over = true; for (const x of f.full) call.full.add(x) }
             if (f.to) end(i, i.at ? { ...f, ids: { ...f.ids, [i.kid]: i.at.id } } : f, def && f.def)
           }
@@ -3382,6 +3486,7 @@ class Graph {
     for (const c of model.claims.values()) for (const k of ['when', 'assert', 'after', 'until', 'never']) if (c[k]) {
       model.visit(c[k], {}, y => { if (y.happens) { need(y.happens.operationId); for (const n of Object.keys(y.happens.with ?? {})) need(y.happens.operationId, n) } })
     }
+    for (const [k] of [...this.detail]) for (const q of model.opm.get(k)?.mades ?? []) if (q[0] === 'N') need(k, q.slice(2)) // 說不出碰到哪一個的那一次，要看參數指的是誰（D570 (6)）
     for (const u of model.must) { need(u.op); for (const e of u.each) if (e.p !== undefined) need(u.op, e.p) }
     // 狀態數、時間或記憶體用完就停：沒展開的節點 edges 是 null，判斷時知道沒有看完
     this.starts = []
@@ -3462,8 +3567,12 @@ class Judge {
       this.memo.set(name, c)
     }
     const who = this.m.claimed(node.data, this.ids)
-    // 主張說的主體還沒建立：不判斷（§2）
-    if (who === null) return name === 'assert' && this.claim.kind !== 'reachability'
+    // 主張說的主體還沒建立：不判斷（§2）。例外：happens 說不出碰到哪一個的那一次，整個條件不知道（D570 (6)）
+    if (who === null) {
+      const first = ['invariant', 'reachability'].includes(this.claim.kind) ? name === 'assert' : name === 'when' || name === 'after'
+      if (first && this.unclear(name, node, e)) return UNK
+      return name === 'assert' && this.claim.kind === 'invariant'
+    }
     const lost = node.data.top && !none // 不知道會變成什麼之後，剛做的事也不知道
     const k = c.hap && lost ? 'lost' : c.hap && e?.call ? `${node.data.id}|${e.sig}` : node.data.id
     let v = c.map.get(k)
@@ -3473,6 +3582,38 @@ class Judge {
       c.map.set(k, v)
     }
     return v
+  }
+  // 剛做的這一次，是不是條件裡的 happens 說的（操作、結果符合，with 不是確定不符合），又說不出碰到的是哪一個（D570 (6)）
+  unclear(name, node, e) {
+    const { m } = this, a = e?.act
+    if (!a) return false
+    this.asks ??= new Map()
+    if (!this.asks.has(name)) {
+      const out = []
+      m.visit(this.claim[name], {}, y => {
+        if (!y.happens) return
+        const { with: w, ...rest } = y.happens, field = z => { let h = false; m.visit(z, {}, q => { if (q.field !== undefined) h = true }); return h } // 讀到量詞裡那一筆的：看不出來
+        const x = { happens: { ...rest, with: Object.fromEntries(Object.entries(w ?? {}).filter(([, z]) => !field(z))) } }
+        out.push({ op: rest.operationId, f: m.fn(x) })
+      })
+      this.asks.set(name, out)
+    }
+    return this.asks.get(name).some(h => h.op === a.op && Object.keys(this.ids).some(k => m.doneTo(a, k, this.ids[k]) === UNK) && h.f(m.ctx(node.data, null, a, this.f, {}, this.ids)) !== false)
+  }
+  // 前提（when、after）有沒有在一個確定走得到的時刻確定成立；沒有的話成立時報 claim.vacuous（§2，D570 (4)）
+  met(name) {
+    if (this.defStarts.some(s => this.val(name, s, null) === true)) return true
+    for (const n of this.reach(this.defStarts, true).order) for (const e of n.edges ?? []) if (e.def && this.val(name, e.to, e) === true) return true
+    return false
+  }
+  // 主張說的主體從來沒有建立過（§2，D570 (8)）：成立時前提碰不到；有任何一步被限定擋下來過，就不知道做不做得到
+  neverMade(r) {
+    const { m } = this
+    if (r.verdict !== 'holds' || r.edges || !Object.keys(this.ids).some(k => m.kinds.get(k).made)) return r
+    const { order } = this.reach(this.allStarts, false)
+    if (order.some(n => m.claimed(n.data, this.ids) !== null)) return r
+    const full = uniq(order.flatMap(n => [...n.full])), cut = order.some(n => n.cut)
+    return { ...r, touched: false, thr: [...r.thr ?? [], ...(cut || full.length ? [{ id: '沒有建立過', rows: full.filter(l => m.nounType(l)?.type === 'list'), met: false, stopped: true, why: `${Object.keys(this.ids).filter(k => m.kinds.get(k).made).join('、')} 從來沒有建立過，有步驟被擋下來，不知道做不做得到：${full.join('、')}` }] : [])] }
   }
   startsOK() { // [節點, 確不確定]
     const out = []
@@ -3530,7 +3671,10 @@ class Judge {
     const st = this.startsOK()
     if (!st.length) return { skipped: true }
     this.defStarts = st.filter(x => x[1]).map(x => x[0]); this.allStarts = st.map(x => x[0])
-    const r = this.trimmed(() => this[this.claim.kind]())
+    const r = this.trimmed(() => {
+      const r = this[this.claim.kind](), pre = { eventually: 'when', recoverability: 'when', absence: 'after' }[this.claim.kind]
+      return r.verdict !== 'holds' ? r : this.neverMade(pre && !this.met(pre) ? { ...r, touched: false } : r)
+    })
     if (r.edges && !this.keepUp(r.start.data, r.edges.filter(e => e.step?.kind === 'time').length)) return { verdict: 'unfinished', reason: '等這麼久的時候，別的主體有期限的保證已經沒有確定的做法', touched: true }
     // assume 只管主張說的那一個，不管別的主體：不符合 assume 的那些走得到不知道時，也不能說成立（§5.1）
     if (r.verdict === 'holds' && this.claim.assume && this.claim.kind !== 'reachability' && this.allStarts.some(s => this.outsiders(s.data).some(([, , xs]) => xs.some(x => { const g = this.outside(x); return !g.complete || g.nodes.some(n => n.data.top) })))) {
@@ -3606,10 +3750,23 @@ class Judge {
       return f !== undefined ? num(m.forms.get(f), d + 1) : x.noun !== undefined && m.storedSet.has(x.noun) && m.changed.has(x.noun) && m.base(m.nounType(x.noun)).type === 'integer' && !m.nameN(x.noun)
     }
     this.compares(name, x => { if (x.args.some(y => num(y))) found.push(x) })
-    const few = nodes.filter(n => !n.data.top && kids.every(k => (n.data.subs[k] ?? []).filter(Boolean).length < top))
+    // 每一組 fixed、free、沒寫的起始值各自要碰到（D570 (7)）
+    const worlds = found.length ? this.worlds(nodes) : []
     return found.map((x, i) => {
       const a = m.fn(x.args[0]), b = m.fn(x.args[1])
-      const met = few.some(n => { spend(); const who = m.claimed(n.data, this.ids); if (who === null) return false; const c = m.ctx(n.data, null, null, this.f, who, this.ids); return eq(a(c), b(c)) === true })
+      const met = worlds.every(ns => {
+        const by = new Map()
+        for (const n of ns) {
+          spend()
+          const who = n.data.top ? null : m.claimed(n.data, this.ids)
+          if (who === null) continue
+          const g = this.groupAt(who, n.data), k = `${g.fixed} ${g.free}`
+          if (by.get(k)) continue
+          const c = m.ctx(n.data, null, null, this.f, who, this.ids)
+          by.set(k, kids.every(k => (n.data.subs[k] ?? []).filter(Boolean).length < top) && eq(a(c), b(c)) === true)
+        }
+        return by.size > 0 && [...by.values()].every(Boolean)
+      })
       return { id: `主體 ${i}`, met, stopped: true, why: `碰不到門檻：每一種主體最多 ${top} 個，少放一個時比的兩邊沒有剛好相等過` }
     })
   }
@@ -3626,6 +3783,30 @@ class Judge {
       if (def) walk(def.formula !== undefined ? m.forms.get(def.formula) : m.preds.get(def.predicate) ?? null, d + 1)
     }
     walk(this.claim[name])
+  }
+  // 起點分成幾組：沒有寫 initial 的 fixed 和一般名詞，每一組值從頭到尾都是同一組（§5.1，D570 (7)）。回傳 [走得到的節點]
+  worlds(nodes) {
+    const { m } = this, open = ks => ks.filter(k => { const n = m.nouns.get(k); return !has(n, 'initial') && n.outside !== 'free' && m.relevant(k) })
+    const key = d => JSON.stringify([open(m.sys).map(k => d.vals[k] ?? null), [...m.kinds.values()].filter(q => !q.made).map(q => (d.subs[q.id] ?? []).map(i => i && [i.id, open(q.nouns).map(k => i.v[k] ?? null)]))])
+    const by = new Map()
+    for (const s of this.allStarts) { const k = key(s.data); if (!by.has(k)) by.set(k, []); by.get(k).push(s) }
+    return by.size < 2 ? [nodes] : [...by.values()].map(ss => this.reach(ss, false).order)
+  }
+  // 一個時刻屬於哪一組：fixed 的值（主張說的那一個主體建立之後才有）自己一組；free 的值看那一刻的
+  groupAt(who, data) {
+    const { m } = this, pick = where => [...m.sys.filter(k => m.nouns.get(k).outside === where && m.relevant(k)).map(k => data.vals[k] ?? null), ...Object.keys(who ?? {}).flatMap(q => m.kinds.get(q).nouns.filter(k => m.nouns.get(k).outside === where && m.relevant(k)).map(k => who[q].v[k] ?? null))]
+    return { fixed: JSON.stringify(pick('fixed')), free: JSON.stringify(pick('free')) }
+  }
+  // 名詞、清單的欄位會不會從自己的值加減：會的照會變的整數看，不會的「存下來而不是自己加減出來」
+  selfMoved(n, f = null) {
+    const { m } = this
+    this.selfs ??= new Map()
+    const key = f === null ? n : `${n}/${f}`
+    if (!this.selfs.has(key)) {
+      const own = (x, al) => { let h = false; m.visit(x, al, y => { if (f === null ? y.noun === n : y.field === f && al[y.of] === n) h = true }); return h }
+      this.selfs.set(key, [...m.opm.values()].some(q => q.sets.some(s => s.noun === n && (f === null ? !s.x?.edit && m.adds(s.x) && own(s.x, {}) : has(s.x?.edit?.change?.set, f) && m.adds(s.x.edit.change.set[f]) && own(s.x.edit.change.set[f], { [s.x.edit.change.as]: n })))))
+    }
+    return this.selfs.get(key)
   }
   rowsMet(name, nodes) {
     const { m } = this, found = []
@@ -3647,15 +3828,27 @@ class Judge {
       const f = m.nouns.get(x.noun)?.definedBy?.formula
       return f !== undefined ? ints(m.forms.get(f), d + 1) : m.storedSet.has(x.noun) && m.changed.has(x.noun) && m.base(m.nounType(x.noun)).type === 'integer' && !m.nameN(x.noun) ? [x.noun] : []
     }
+    // 這個比較讀到的、存下來而不是自己加減出來的名詞，和外面量詞那一筆的欄位；當成名字處理的不分
+    const kept = (x, al, qs) => {
+      const out = [], put = (id, f) => { if (!out.some(z => z.id === id)) out.push({ id, f }) }
+      m.visit(x, al, y => {
+        if (y.noun !== undefined && m.storedSet.has(y.noun) && m.changed.has(y.noun) && m.nounType(y.noun)?.type !== 'list' && !m.nameN(y.noun) && !this.selfMoved(y.noun)) put(y.noun, m.fn({ noun: y.noun }))
+        if (y.field !== undefined && qs.some(q => q.as === y.of) && m.changed.has(al[y.of]) && !m.nameF(al[y.of], y.field) && !this.selfMoved(al[y.of], y.field)) put(`${y.of}.${y.field}`, m.fn({ field: y.field, of: y.of }))
+      })
+      return out.map(z => z.f)
+    }
     const walk = (x, qs, d = 0) => {
       if (Array.isArray(x)) return x.forEach(y => walk(y, qs, d))
       if (d > 50 || x === null || typeof x !== 'object' || x.literal) return
       if (['eq', 'neq', 'lt', 'lte', 'gt', 'gte'].includes(x.op)) {
-        const ls = uniq(x.args.flatMap(y => lists(y)))
-        const ns = uniq(x.args.flatMap(y => ints(y)))
-        if (ls.length || ns.length) found.push({ a: m.fn(x.args[0]), b: m.fn(x.args[1]), it: m.fn(x), qs, lists: ls, nums: ns })
+        const ls = uniq(x.args.flatMap(y => lists(y))), ns = uniq(x.args.flatMap(y => ints(y))), al = Object.fromEntries(qs.map(q => [q.as, q.key]))
+        if (ls.length || ns.length) {
+          const reads = new Set(), of = new Set() // of：讀到哪幾個量詞的那一筆；沒有讀到的量詞不用看，清單是空的時候一樣比得出來
+          m.visit(x, al, y => { if (y.noun !== undefined) reads.add(y.noun); if (y.op && y.list !== undefined) reads.add(y.list); if (y.field !== undefined) { reads.add(al[y.of]); of.add(y.of) } })
+          found.push({ a: m.fn(x.args[0]), b: m.fn(x.args[1]), it: m.fn(x), qs: qs.filter(q => of.has(q.as)), lists: ls, nums: ns, reads, kept: ns.some(n => this.selfMoved(n)) ? kept(x, al, qs) : [] })
+        }
       }
-      const inner = x.op && x.list !== undefined ? [...qs, { list: m.readNoun(x.list), as: x.as }] : qs
+      const inner = x.op && x.list !== undefined ? [...qs, { list: m.readNoun(x.list), as: x.as, key: x.list }] : qs
       if (x.op) for (const k of ['args', 'where', 'holds', 'of', 'condition', 'then', 'else']) walk(x[k] ?? null, ['where', 'holds', 'of'].includes(k) ? inner : qs, d + 1)
       if (x.formula !== undefined) walk(m.forms.get(x.formula), qs, d + 1)
       if (x.predicate !== undefined) walk(m.preds.get(x.predicate), qs, d + 1)
@@ -3664,33 +3857,75 @@ class Judge {
     }
     walk(this.claim[name], [])
     if (!found.length) return []
-    const full = new Set(nodes.flatMap(n => [...n.full]))
-    const nums = found.filter(c => c.nums.some(n => full.has(n))).map((c, i) => ({ ...c, id: `數字 ${i}`, stopped: true, met: false, truths: new Set(), why: `${c.nums.filter(n => full.has(n)).map(n => `${n} 只看到 ${[m.cap.min[n], m.cap.max[n]].filter(v => v !== undefined).join(' 到 ')}`).join('、')}，沒有一個時刻比的兩邊剛好相等、又還放得下一次會加的數，也沒有看過真假改變` }))
-    const miss = found.flatMap((c, i) => c.lists.map(l => ({ ...c, l, id: `${i} ${l}`, stopped: full.has(l), met: false, why: `${l} 最多 ${m.sizeOf(l)} 筆，沒有一個時刻比的兩邊剛好相等、又還放得下一次操作會加的 ${m.maxAdd(l)} 筆` })))
-    const seen = new Set()
+    // 每一個比較、每一份清單各自看；會變的整數一起看。ops：會改到它的操作（D571 (1)、(2)）
+    const items = found.flatMap((c, i) => [
+      ...c.lists.map(l => ({ ...c, l, id: `${i} ${l}`, ops: m.upstream([l]), own: [l] })),
+      ...(c.nums.length ? [{ ...c, id: `數字 ${i}`, ops: m.upstream(c.nums), own: c.nums }] : []),
+    ])
+    const seen = this.worlds(nodes).flatMap(ns => this.lookOver(items, ns))
+    return items.map((c, i) => {
+      const gs = seen.filter(g => g.i === i), bad = gs.filter(g => g.stopped && !g.met), by = uniq((bad.length ? bad : gs).flatMap(g => [...g.by]))
+      const who = by.filter(x => m.nounType(x)?.type === 'list').map(l => `${l} 最多 ${m.sizeOf(l)} 筆`).concat(by.filter(x => m.nounType(x) && m.nounType(x).type !== 'list').map(n => `${n} 只看到 ${[m.cap.min[n], m.cap.max[n]].filter(v => v !== undefined).join(' 到 ')}`), by.filter(x => x.startsWith('主體 ')).map(k => `${k.slice(3)} 最多 ${m.limit(k.slice(3))} 個`))
+      const why = bad.some(g => g.flip) ? '有一步被擋下來，做完會讓比較翻面' : `沒有一個時刻比的兩邊剛好相等、又還放得下${c.l ? `一次操作會加的 ${m.maxAdd(c.l)} 筆` : '一次會加的數，也沒有看過真假改變'}`
+      return { id: c.id, rows: by.filter(x => m.nounType(x)?.type === 'list'), met: !bad.length, stopped: gs.some(g => g.stopped), why: `碰不到門檻：${who.join('、')}，${why}` }
+    })
+  }
+  // 一組起點走得到的時刻：每一個比較、每一組 fixed 有沒有被擋下來過、碰到過。free 和存下來的值每一種各自要碰到，擋下來的合起來看
+  lookOver(items, nodes) {
+    const { m } = this, out = new Map(), done = new Set(), early = items.map(() => []) // early：主張說的主體還沒建立時被擋下來的，每一組都算
+    const at = (i, k) => { const id = `${i} ${k}`; if (!out.has(id)) out.set(id, { i, stopped: false, flip: false, by: new Set(), subs: new Map() }); return out.get(id) }
+    // 一個比較在一個時刻的每一筆（量詞裡的）：cb(ctx)
+    const each = (c, ctx, cb, j = 0) => {
+      if (j === c.qs.length) return cb()
+      const rows = c.qs[j].list(ctx)
+      if (Array.isArray(rows)) for (const r of rows) { ctx.al[c.qs[j].as] = r; each(c, ctx, cb, j + 1) }
+    }
+    const truths = (c, data) => {
+      const who = m.claimed(data, this.ids), s = new Set()
+      if (who === null) return null
+      const ctx = m.ctx(data, null, null, this.f, who, this.ids)
+      each(c, ctx, () => { const v = c.it(ctx); s.add(v === true || v === false ? v : UNK) })
+      if (c.qs.some(q => !Array.isArray(q.list(ctx))) && c.qs.length === 1) s.add(UNK)
+      return s
+    }
+    // 被擋下來的那一步做完，這個比較會不會翻面（D571 (3)）；看不出來的當成會
+    const flips = (c, data, stop) => stop.would.some(w => {
+      const sets = m.opm.get(stop.op).outcomes.some(o => (o.changes ?? []).some(n => c.reads.has(n)) || o.events?.length > 0 && [...c.reads].some(n => m.nouns.get(n)?.definedBy))
+      if (w === 'lost') return true // 每一個名詞都不知道，沒有改到它也一樣
+      if (w === null) return sets
+      const a = truths(c, data), b = truths(c, w)
+      if (a === null || b === null) return false // 主張說的主體還沒建立
+      if (!sets && (a.has(UNK) || b.has(UNK))) return false // 沒有改到它讀的
+      return b.has(UNK) || a.has(UNK) || (a.size === 0 ? b.size > 0 : [...b].some(v => !a.has(v)))
+    })
     for (const n of nodes) {
       spend()
-      if (seen.has(n.data)) continue
-      seen.add(n.data)
-      const who = m.claimed(n.data, this.ids)
-      if (who === null) continue
-      const ctx = m.ctx(n.data, null, null, this.f, who, this.ids)
-      const room = c => { const v = m.readNoun(c.l)(ctx); return Array.isArray(v) && v.length + m.maxAdd(c.l) <= m.sizeOf(c.l) }
-      const fits = c => c.nums.every(n => { const v = m.readNoun(n)(ctx), [up, down] = m.steps.get(n) ?? [0, 0]; return typeof v === 'number' && v + up <= (m.cap.max[n] ?? Infinity) && v - down >= (m.cap.min[n] ?? -Infinity) })
-      const go = (c, i) => {
-        if (c.met) return
-        if (i === c.qs.length) {
-          if (c.truths) { const v = c.it(ctx); if (typeof v === 'boolean') c.truths.add(v); if (c.truths.size > 1 || (eq(c.a(ctx), c.b(ctx)) === true && fits(c))) c.met = true }
-          else if (eq(c.a(ctx), c.b(ctx)) === true) c.met = true
-          return
-        }
-        const rows = c.qs[i].list(ctx)
-        if (Array.isArray(rows)) for (const r of rows) { ctx.al[c.qs[i].as] = r; go(c, i + 1) }
-      }
-      for (const c of miss) if (!c.met && room(c)) go(c, 0)
-      for (const c of nums) if (!c.met) go(c, 0)
+      if (n.data.top || n.mid || done.has(n.data) || !n.edges) continue
+      done.add(n.data)
+      const who = m.claimed(n.data, this.ids), stops = n.cut ? m.stoppedAt(n.data) : []
+      if (who === null) { for (const s of stops) items.forEach((c, i) => { if (c.ops.has(s.op)) early[i].push(...s.by) }); continue }
+      const { fixed, free } = this.groupAt(who, n.data), ctx = m.ctx(n.data, null, null, this.f, who, this.ids)
+      items.forEach((c, i) => {
+        const g = at(i, fixed), mine = stops.filter(s => c.ops.has(s.op))
+        for (const s of mine) { g.stopped = true; for (const x of s.by) g.by.add(x) }
+        for (const x of n.full) if (c.own.includes(x)) { g.stopped = true; g.by.add(x) } // 清單變成不知道的也算
+        if (!g.flip) for (const s of stops) if (flips(c, n.data, s)) { g.stopped = g.flip = true; for (const x of s.by) g.by.add(x); break }
+        const room = c.l === undefined ? null : (() => { const v = m.readNoun(c.l)(ctx); return Array.isArray(v) && v.length + m.maxAdd(c.l) <= m.sizeOf(c.l) })()
+        const fits = () => c.nums.every(k => { const v = m.readNoun(k)(ctx), [up, down] = m.steps.get(k) ?? [0, 0]; return typeof v === 'number' && v + up <= (m.cap.max[k] ?? Infinity) && v - down >= (m.cap.min[k] ?? -Infinity) })
+        each(c, ctx, () => {
+          const key = `${free} ${JSON.stringify(c.kept.map(f => f(ctx) ?? null))}`
+          let t = g.subs.get(key)
+          if (!t) g.subs.set(key, t = { met: false, truths: new Set() })
+          if (t.met) return
+          const level = eq(c.a(ctx), c.b(ctx)) === true && !mine.length
+          if (c.l !== undefined) { if (room && level) t.met = true; return }
+          const v = c.it(ctx)
+          if (typeof v === 'boolean') t.truths.add(v)
+          if (t.truths.size > 1 || (level && fits())) t.met = true
+        })
+      })
     }
-    return [...miss, ...nums].map(c => ({ id: c.id, rows: c.l === undefined ? [] : [c.l], met: c.met, stopped: c.stopped, why: `碰不到門檻：${c.why}` }))
+    return [...out.values()].map(g => { if (early[g.i].length) { g.stopped = true; for (const x of early[g.i]) g.by.add(x) } return { ...g, met: !g.flip && g.subs.size > 0 && [...g.subs.values()].every(t => t.met) } })
   }
 
   reachability() {
@@ -3780,12 +4015,14 @@ class Judge {
         let v = false
         const nev = this.val('never', node, e), unt = this.claim.until ? this.val('until', node, e) : false
         if (active) {
+          if (!strict && unt !== true && unt !== false) v = true // 看到的條件有不知道的，就不說成立（D570 (5)）
           if (strict ? unt !== false : unt === true) active = false // strict：until 可能成立就不能當成還有效
           else if (strict ? nev === true : nev !== false) v = true
         }
         const aft = this.val('after', node, e)
         if (strict ? aft === true : aft !== false) {
           touched = true; active = true
+          if (!strict && aft !== true) v = true
           const n0 = this.val('never', node, null, true) // 剛做的事當成「沒有」
           if (strict ? n0 === true : n0 !== false) v = true
         }
@@ -4345,7 +4582,7 @@ function dropGraphs() { cache.slots.clear(); cache.bytes = 0; if (BUD) BUD.bytes
 // 一份清單至少要放幾筆：比起始清單多出一次操作最多會加的筆數（§5.1，D571 (4)），不然那個操作一次都做不成。只看放進來的操作
 function leastRows(shape, range, n) {
   let most = 1
-  for (const m of shape.info.values()) if (!range.only?.operations || range.only.operations.includes(m.key)) for (const s of m.sets) if (s.noun === n.key) most = Math.max(most, s.x.edit?.add?.length ?? 0)
+  for (const m of shape.info.values()) if (!range.only?.operations || range.only.operations.includes(m.key)) for (const o of m.outcomes) most = Math.max(most, sum(m.sets.filter(s => s.outcome === o.key && s.noun === n.key).map(s => s.x.edit?.add?.length ?? 0)))
   return (Array.isArray(n.initial) ? n.initial.length : 0) + most
 }
 // 每份清單各自的筆數，至少 leastRows，給的比較小時自動提高
@@ -4380,7 +4617,7 @@ export function truth(batch, claimKey, options, range = {}) {
   for (const [k, s] of cache.slots) if (s.g?.why) cache.slots.delete(k) // 上一次時間不夠、停在一半的圖不能重用
   const odd = oddSpec(batch)
   batch = readable(batch)
-  try { if (odd) return { verdict: 'unfinished', verdictIfGiven: 'unfinished', reason: odd, vacuous: false, complete: true, states: 0, limits: [], guessedStart: false, endless: [] }; const shape = new Shape(batch), { more, clocked, grid, ...r } = decide(batch, claimKey, options, scoped(range, shape, claimOf(batch, claimKey)), shape); return r.verdict === 'invalid' ? r : { ...r, endless: shape.endless(claimOf(batch, claimKey)) } } catch (e) {
+  try { if (odd) return { verdict: 'unfinished', verdictIfGiven: 'unfinished', reason: odd, vacuous: false, complete: true, states: 0, limits: [], guessedStart: false, endless: [] }; const shape = new Shape(batch), { more, clocked, grid, grow, ...r } = decide(batch, claimKey, options, scoped(range, shape, claimOf(batch, claimKey)), shape); return r.verdict === 'invalid' ? r : { ...r, endless: shape.endless(claimOf(batch, claimKey)) } } catch (e) {
     if (e instanceof BadRange) return { verdict: 'unfinished', verdictIfGiven: 'unfinished', reason: `給的範圍不能用：${e.message}`, vacuous: false, complete: true, states: 0, limits: [], overLists: [], guessedStart: false, endless: [] }
     if (!(e instanceof Exhausted)) throw e
     dropGraphs()
@@ -4450,11 +4687,11 @@ function decide(batch, claimKey, options, range, shape) {
 }
 
 // 說成立，可是和主張有關的條件要的筆數（「紀錄滿 3 筆時」）還放不下：那幾份清單各多放一筆再問一次（§5.1「筆數怎麼選」）。
-// 找得到反例就回反例；不然結論照舊（§5.1：操作條件裡的門檻不改結論），unmet 寫哪一份清單碰不到、要幾筆
+// 找得到反例就回反例；不然結論照舊（§5.1：操作條件裡的門檻不改結論），unmet 寫從來沒做成的操作碰不到哪個門檻
 function oneMore(batch, claimKey, options, range, shape, r) {
-  if (r.verdict !== 'holds' || !r.unmet?.some(u => u.size !== undefined) || r.cex) return r
+  if (r.verdict !== 'holds' || !r.grow?.size || r.cex) return r
   const z = range.size ?? ROWS, low = typeof z === 'number' ? z : Math.min(...Object.values(z)), lists = batch.filter(x => x.kind === 'noun' && x.data.type.type === 'list').map(x => x.data.key)
-  const size = Object.fromEntries(lists.map(k => [k, (r.unmet.find(u => u.list === k && u.size !== undefined)?.size ?? ((typeof z === 'number' ? z : z[k]) ?? low) - 1) + 1]))
+  const size = Object.fromEntries(lists.map(k => [k, (r.grow.get(k) ?? ((typeof z === 'number' ? z : z[k]) ?? low) - 1) + 1]))
   try {
     const more = truthIn(batch, claimKey, options, { ...range, size, runs: undefined }, shape)
     return more.verdict === 'fails' || more.verdict === 'holds' ? more : r
@@ -4489,7 +4726,8 @@ function truthIn(batch, claimKey, options, range, shape) {
   const thr = new Map() // 門檻：每一組 for 各自看，有一個時刻碰到就算
   const tried = claim.kind === 'reachability' ? null : new Tried(m0, claim) // §5.1、D566
   const spans = new Map() // 操作條件裡比的清單、整數走到過多少
-  const tight = new Set(), unmet = new Map() // 給得太小的上限；操作條件裡碰不到的筆數門檻
+  const tight = new Set(), grow = new Map() // 給得太小的上限；操作條件要的筆數放不下的清單 → 這次放幾筆
+  const did = new Set(), held = new Map(), nameOf = b => b.operation ?? `${b.lifecycle} ${b.event}` // 做成過的操作（和發生過的環境事件）；被擋下來過的操作 → 擋下它的
   const spent = (why, f) => { complete = false; unfinished ??= { reason: `用完預算（${why}）`, f } }
   scan: for (const [fi, f] of combos.entries()) {
     if (performance.now() > BUD.hard) { spent('時間用完', f); break scan }
@@ -4518,7 +4756,12 @@ function truthIn(batch, claimKey, options, range, shape) {
       if (m.stepLimited || m.startLimited) limits.add('numbers/start')
       if (m.guessed) limits.add('guessed')
       if (claim.kind !== 'reachability') for (const x of m.tight()) tight.add(x)
-      for (const [l, z] of m.rows) if (overLists.has(l) && z > m.sizeOf(l)) unmet.set(l, { has: m.sizeOf(l), need: z })
+      for (const [l, z] of m.rows) if (overLists.has(l) && z > m.sizeOf(l)) grow.set(l, m.sizeOf(l))
+      for (const n of g.nodes) if (n.edges && !n.mid && !n.data.top) {
+        for (const c of m.calls(n.data)) if (!did.has(c.op) && c.ends.some(e => m.opm.get(c.op).successes.length ? m.opm.get(c.op).out.get(e.outcome)?.kind === 'success' : e.outcome !== null)) did.add(c.op)
+        for (const e of n.edges) if (e.step?.kind === 'event') did.add(`${e.step.lifecycleId} ${e.step.event}`)
+        if (n.cut) for (const s of m.stoppedAt(n.data)) { if (!held.has(s.op)) held.set(s.op, new Set()); for (const x of s.by) held.get(s.op).add(x) }
+      }
       for (const { n } of new Map(m.points.map(p => [p.n, p])).values()) spans.set(n, m.span(n, g.nodes.map(x => x.data), spans.get(n)))
       if (m.timed) limits.add('time')
     }
@@ -4554,21 +4797,21 @@ function truthIn(batch, claimKey, options, range, shape) {
       for (const [k, t] of mine) if (met.some(x => `${fi} ${x.id}` === k && x.met)) t.met = true
     } catch (e) { if (!(e instanceof Exhausted)) throw e; spent(e.message, f) }
   }
-  const short = [...thr.values()].find(t => t.stopped && !t.met)
-  if (short && !unfinished) unfinished = { reason: short.why, f: short.f }
+  const short = [...thr.values()].find(t => t.stopped && !t.met), low = tight.size ? `上限給得太小：${[...tight].join('、')}（17 章 §5.1）` : null
+  if (!unfinished && (short || low)) unfinished = { reason: [short?.why, low].filter(Boolean).join('；'), f: short?.f ?? {} }
   if (!unfinished && claim.kind !== 'reachability' && range.tickSeconds !== undefined && m0.clocked && m0.grid !== null && range.tickSeconds > m0.grid * (1 + 1e-9)) unfinished = { reason: `時間一格給得太長：${range.tickSeconds} 秒，照 17 章 §5.2 最多 ${m0.grid} 秒`, f: {} }
   if (range.whole && claim.kind !== 'reachability') { const near = shape.cone(claim).nouns, far = [...overLists].filter(x => m0.nounType(x) && !near.has(x)); if (!unfinished && far.length) unfinished = { reason: `和主張無關的 ${far.join('、')} 放不下，擋住了別的操作；不要整份都放（17 章 §6）`, f: {} } }
-  if (!unfinished && tight.size) unfinished = { reason: `上限給得太小：${[...tight].join('、')}（17 章 §5.1）`, f: {} }
   if (tried && !unfinished && judged.size) { const why = tried.gap(); if (why) unfinished = { reason: `碰不到門檻：${why}`, f: {} } }
   own.more = uniq([...[...thr.values()].filter(t => t.stopped && !t.met).flatMap(t => t.rows ?? []), ...[...unseen.values()].flatMap(s => [...s])]).filter(k => m0.nounType(k)?.type === 'list')
-  // 有步驟被任何一個限定擋下來過（例如主體只放 2 個），操作的條件要的筆數、數字就走不到：照樣寫出來，不改結論
-  const missed = [...unmet].map(([l, z]) => ({ list: l, size: z.has, need: z.need })), far = new Map()
-  if (overLists.size) for (const { n, lo, hi } of m0.points) {
-    const [a, b] = spans.get(n) ?? [], k = lo > b ? `${n}↑` : hi < a ? `${n}↓` : null
-    if (k && !unmet.has(n)) far.set(k, { [m0.nounType(n).type === 'list' ? 'list' : 'noun']: n, seen: b === -Infinity ? null : lo > b ? b : a, need: lo > b ? Math.max(lo, far.get(k)?.need ?? lo) : Math.min(hi, far.get(k)?.need ?? hi) })
+  // 有步驟被限定擋下來過，或別的主體有關係而只放了幾個：從來沒做成的操作，和它的條件碰不到的門檻，一個門檻一項。不改結論
+  const missed = new Map(), few = overLists.size > 0 || limits.has('subjects')
+  const never = few ? [...m0.opm.keys()].filter(k => m0.rel.ops.has(k) && !did.has(k)) : []
+  if (few) for (const { n, lo, hi, by } of m0.points) if (by && !did.has(nameOf(by))) {
+    const [a, b] = spans.get(n) ?? [], isList = m0.nounType(n).type === 'list', need = lo > b ? lo : hi < a ? hi : null, size = m0.sizeOf(n)
+    const x = isList && overLists.has(n) && lo + m0.maxAdd(n) > size ? { list: n, size, need: lo + m0.maxAdd(n) } : need === null ? null : { [isList ? 'list' : 'noun']: n, seen: b === -Infinity ? null : lo > b ? b : a, need }
+    if (x) missed.set(JSON.stringify([by, x]), { ...by, ...x })
   }
-  missed.push(...far.values())
-  const extra = { ...own, ...(missed.length ? { unmet: missed } : {}), states, limits: [...limits], overLists: [...overLists], guessedStart: limits.has('guessed') }
+  const extra = { ...own, grow, ...(missed.size ? { unmet: [...missed.values()] } : {}), ...(held.size ? { held: [...held].map(([operation, s]) => ({ operation, by: [...s] })) } : {}), ...(never.length ? { never } : {}), states, limits: [...limits], overLists: [...overLists], guessedStart: limits.has('guessed') }
   if (unfinished) return guess({ verdict: 'unfinished', reason: Object.keys(unfinished.f).length ? `${unfinished.reason}（for ${JSON.stringify(Object.fromEntries(Object.entries(unfinished.f).map(([k, v]) => [k, decInt(v) ?? v])))}）` : unfinished.reason, vacuous: false, complete, ...extra })
   if (!judged.size) return guess({ verdict: 'unfinished', reason: '沒有任何起點符合 assume', vacuous: false, complete, ...extra })
   const out = { verdict: 'holds', reason: '範圍全部看完，沒有反例', vacuous: !touched, complete, ...extra, unseen: [...unseen].map(([operationId, over]) => ({ operationId, over: [...over] })) }
