@@ -17,6 +17,7 @@ import { CLI, GIT_HEAVY_MS, mergesOf, pushToRemote, remoteHead, renameNote, setM
 // 從遠端備份重建變更集之後的寫入者和 merge（D541；23 §3 第 7 點、§5 第 5 點，22 §2）。驗收：
 // - 採用的備份裡有資料庫不知道的寫入時，寫入者加進寫入紀錄，不知道寫過哪些分類；設定成「核准人必須不是作者」時，重建之後他不能
 //   核准這個變更集改到的任何分類。資料庫已經認得的人也一樣。
+// - 只有資料庫從比較舊的備份還原、資料目錄或 worktree 還在時也一樣；一般的中斷不會多標。
 // - 備份就是資料庫記下的那一份時，已經有的寫入紀錄不變。
 // - merge 結果不明時資料目錄遺失：結果確定之前不重建，內容、寫入序號和核准都不動，也不能寫入；確定沒有 merge 才重建，已經 merge
 //   就直接標成已 merge。服務重新啟動之後也一樣。
@@ -168,6 +169,59 @@ describe.each(TEST_DATABASE_KINDS)('rebuilding change sets from their backups on
 		await database.db.deleteFrom('change_set_authors').where('change_set_id', '=', id).where('account_id', '=', features.accountId).execute()
 		await loseDataDirectory(h)
 		expect(await authorsOf(h, id)).toEqual({ [settings.accountId]: ['config'], [features.accountId]: ['*'] })
+	}, GIT_HEAVY_MS)
+
+	/** clone 壞掉、變更集的 worktree 還在：下一次 fetch 重新 clone，從保留的 worktree 救回內容。 */
+	async function breakClone(h: Harness) {
+		await h.registry.unload(h.projectId)
+		git(h.clone, 'config', '--unset', 'remote.origin.url')
+		expect(await quietly(() => h.fetcher.fetchNow(h.projectId))).toMatchObject({ fetched: true, recloned: true })
+	}
+
+	/** 只有資料庫還原，資料目錄還在：下一次 fetch 照本機的 ref 補齊資料庫。 */
+	async function catchUp(h: Harness) {
+		await h.registry.unload(h.projectId)
+		await quietly(() => h.fetcher.fetchNow(h.projectId))
+	}
+
+	it.each([
+		{ kept: 'data directory', recover: catchUp, action: 'change_set.recovered' },
+		{ kept: 'worktree (not the clone)', recover: breakClone, action: 'change_set.restored' },
+	])('refuses the approval of a writer an older database does not know (still there: $kept; D541, D178)', async ({ recover, action }) => {
+		const { h, member } = await strict()
+		const writer = await member()
+		const { id } = await h.service.open(h.projectId, { title: '只有資料庫還原' }, h.admin)
+		await writeNote(h, id, h.admin)
+		await backedUp(h, id)
+		const restoreDatabase = await databaseBackup(id)
+		await writeSettings(h, id, writer)
+		await backedUp(h, id)
+		await restoreDatabase()
+		await recover(h)
+		expect((await auditOf(h.projectId, id)).map(event => event.action)).toContain(action)
+		expect((await h.service.get(h.projectId, id, h.admin)).changedPaths).toContain('workspace.json')
+		await h.service.markReady(h.projectId, id, h.admin)
+		await expectSelfApprovalRefused(h, id, writer)
+		expect(await authorsOf(h, id)).toEqual({ [h.admin.accountId]: ['*', 'config'], [writer.accountId]: ['*'] })
+		expect((await approveAs(h, id, await member())).evaluation.satisfied).toBe(true)
+	}, GIT_HEAVY_MS)
+
+	it('keeps the recorded categories when only one interrupted write is caught up (D541, D178)', async () => {
+		const { h, member } = await strict()
+		const writer = await member()
+		const { id } = await h.service.open(h.projectId, { title: '一般的中斷' }, h.admin)
+		await writeSettings(h, id, writer)
+		await backedUp(h, id)
+		await h.setup.configure(h.projectId, { changeSetBackups: false }, CLI)
+		// 寫入已經進 Git，資料庫還沒記到就中斷，連還原也沒有做完。
+		const restoreDatabase = await databaseBackup(id)
+		const pending = await database.db.selectFrom('change_sets').select('head_commit').where('id', '=', id).executeTakeFirstOrThrow()
+		await writeFeature(h, id, writer)
+		await restoreDatabase()
+		await store.recordAuthors(id, { accountId: writer.accountId, via: '', displayName: '寫的人' }, ['semantic'], true)
+		await catchUp(h)
+		expect((await store.get(h.projectId, id))!.headCommit).not.toBe(pending.head_commit)
+		expect(await authorsOf(h, id)).toEqual({ [writer.accountId]: ['config', 'semantic'] })
 	}, GIT_HEAVY_MS)
 
 	/** 核准好、備份好、merge 的 push 斷在半路（物件留在遠端，分支沒有動）的變更集，接著資料目錄遺失。 */

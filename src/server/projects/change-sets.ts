@@ -1139,7 +1139,8 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 	 * 2. HEAD 和 ref 不同（其他情況）：同步已經移動 ref、worktree 還沒換，照 ref 重設 worktree；
 	 * 3. worktree 有還沒 commit 的變更（引擎寫完就崩潰）：照進行中的寫入找出寫入者，照實際改到的資源推出分類、用他現在的
 	 *    權限重新檢查，通過才補 commit（23 §5.5）；沒有權限、或不知道是誰寫的，就丟掉、記進操作紀錄；
-	 * 4. ref 或 base 和資料庫不同：照 Git 改正資料庫（只會往前），補上資料庫還沒記到的衝突，寫入序號加一（D182）。
+	 * 4. ref 或 base 和資料庫不同：照 Git 改正資料庫（只會往前），補上資料庫還沒記到的衝突，寫入序號加一（D182）。本機最後一個
+	 *    備份的寫入序號比資料庫大時，資料庫是比較舊的，備份列出的寫入者先加進寫入紀錄（D541，{@link recordBackupAuthors}）。
 	 */
 	async function reconcile(projectId: string, id: string, engine: FileNativePersistence, held = false): Promise<void> {
 		const store = await options.changeSets()
@@ -1209,6 +1210,9 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 				for (const path of conflicted) pending.push(conflictEntry(engine, workspacePath, path, { oursRef: conflictRef(id, n, 'ours'), oursCommit: ours, theirsCommit: base }))
 				syncCount = n
 			}
+			const chain = await resolveCommit(session, clone, backupChainRef(id))
+			const backup = chain === undefined ? undefined : parseBackupMessage((await commitTreeParentsMessage(session, clone, chain)).message)
+			if (backup?.sequence !== undefined && backup.sequence > record.writeSequence) await recordBackupAuthors(id, backup, false)
 			return { discarded, fixed: { head, base, syncCount, conflicts: pending } }
 		}))
 		if ('stale' in outcome && outcome.stale === true) {
@@ -2868,7 +2872,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 	}
 
 	/**
-	 * 採用的備份裡有資料庫不知道的寫入時，把寫入者加進寫入紀錄（D541）。備份只列出寫入者、沒有分類，所以標成不知道寫過哪些分類
+	 * 重建採用的（或本機已經有內容的）備份裡有資料庫不知道的寫入時，把寫入者加進寫入紀錄（D541）。備份只列出寫入者、沒有分類，所以標成不知道寫過哪些分類
 	 * （`*`，算作改到的每個分類的作者，D178）。備份是資料庫記下的那一份（`recorded`）時，裡面的寫入資料庫都知道，只補整個不認得的人；
 	 * 不是時分不出哪些寫入是新的，裡面的每一個人都標，包括已經認得的。
 	 */
