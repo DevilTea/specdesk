@@ -106,7 +106,7 @@ describe.each(TEST_DATABASE_KINDS)('conflicts that settle themselves on %s', { t
 		const run = (...args: string[]) => execFileSync('git', args, { cwd: h.clone, env: { ...process.env, GIT_INDEX_FILE: index }, encoding: 'utf8' }).trim()
 		run('read-tree', conflict!.oursCommit)
 		run('update-index', '--force-remove', NOTE.join('/'))
-		const without = run('commit-tree', run('write-tree'), '-p', conflict!.oursCommit, '-m', 'ours deleted it')
+		const without = git(h.clone, 'commit-tree', run('write-tree'), '-p', conflict!.oursCommit, '-m', 'ours deleted it').trim()
 		await database.db.updateTable('change_set_conflicts').set({ ours_commit: without }).where('change_set_id', '=', opened.id).execute()
 		pushToRemote(h.remote, workTree => execFileSync('rm', [join(workTree, ...NOTE)]))
 		await h.fetcher.fetchNow(h.projectId)

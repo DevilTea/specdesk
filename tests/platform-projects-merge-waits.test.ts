@@ -285,15 +285,21 @@ describe.each(TEST_DATABASE_KINDS)('merging once the checks are done on %s', (ki
 	it('gives one consistent answer when it is cancelled with a token while the merge runs (D547)', async () => {
 		const { h, id, seen } = await setup()
 		const agent = await tokenActor(h, h.admin, 'agent', ['semantic.write'])
-		// 等待裡的那次 merge 一開始就取消：merge 還沒拿到鎖時取消先成立，拿到之後取消等它做完。
+		// 等待裡的那次 merge 一開始就取消：merge 還沒拿到鎖時取消先成立，拿到之後取消等它做完。等 `start` 回應之後才開始這一次：回應是當下的狀態，
+		// 先取消了就會是沒有在等。
 		const answers: Promise<unknown>[] = []
-		const merges: MergeService = { ...h.merges, merge: (...args) => {
+		let responded = () => {}
+		const response = new Promise<void>((resolve) => { responded = resolve })
+		const merges: MergeService = { ...h.merges, merge: async (...args) => {
+			if (args[3]?.waitId === undefined) return h.merges.merge(...args)
+			await response
 			const merging = h.merges.merge(...args)
-			if (args[3]?.waitId !== undefined) answers.push(waits.cancel(h.projectId, id, agent.actor).then(() => 'cancelled', (error: { code?: string }) => error.code))
+			answers.push(waits.cancel(h.projectId, id, agent.actor).then(() => 'cancelled', (error: { code?: string }) => error.code))
 			return merging
 		} }
 		const waits = makeWaits(h, merges)
 		expect((await waits.start(h.projectId, id, seen, h.admin)).changeSet.mergeWait).toMatchObject({ state: 'waiting' })
+		responded()
 		await finish(waits)
 		expect(answers).toHaveLength(1)
 		const [answer] = await Promise.all(answers)
