@@ -9,6 +9,7 @@ import { Colors, isText, labelsOf, relabeled, type Labels } from './claim-labels
 import { activeCheckLimits, type CheckLimits } from './check-limits'
 import { worldOutputs, type ExpressionWorld, type WorldResource } from './expression-world'
 import { activeGuardLimits, type GuardAbstractionLimits } from './guard-limits'
+import { INITIAL_FIELD, OUTSIDE_FIELD, PER_FIELD } from './noun-state'
 import { LIFECYCLE_RESOURCE_KIND } from './schema'
 
 /**
@@ -68,12 +69,12 @@ export type ClaimJob = Readonly<{ key: string; content: string; subject: ClaimSu
 /** 檢查的版本（鍵另外含 `foldCase` 用的 Unicode 資料的版本，D500）：同樣的內容算出來會不同時加一（結果只放在記憶體，換版本一定是新的程序；結果之後要是存下來，靠它失效）。 */
 export const CLAIM_CHECK_VERSION = 39
 
-/** 檢查不讀的欄位（文字和追溯用的關係）。Feature 只看刪除標記。 */
+/** 檢查不讀的欄位：文字、追溯用的關係，和只看一次呼叫的檢查用不到的狀態模型的欄位（17 §9.1）。Feature 只看刪除標記。 */
 const UNREAD_FIELDS: Readonly<Record<string, readonly string[]>> = Object.freeze({
 	rule: ['statement', 'notes', 'rank', 'derivedFrom', 'constrains', 'normalizationNotNeeded', 'decisionTableExample'],
-	noun: ['title', 'definition', 'notes', 'derivedFrom'],
+	noun: ['title', 'definition', 'notes', 'derivedFrom', PER_FIELD, INITIAL_FIELD, OUTSIDE_FIELD],
 	operation: ['title', 'notes', 'derivedFrom'],
-	[LIFECYCLE_RESOURCE_KIND]: ['derivedFrom'],
+	[LIFECYCLE_RESOURCE_KIND]: ['derivedFrom', PER_FIELD],
 })
 /** 不讀操作的結論的主張另外不讀的：錨點和 `effect`。 */
 type Scope = 'definitions' | 'conclusions'
@@ -92,7 +93,7 @@ function project(resource: WorldResource, scope: Scope, keepAnchors: boolean): P
 	if (resource.kind !== 'feature') {
 		for (const [field, value] of Object.entries(resource.data)) {
 			if (unread.includes(field) || (field === 'anchors' && mode === 'definitions')) continue
-			data[field] = field === 'expression' && mode !== 'all' && isRecord(value) ? Object.fromEntries(Object.entries(value).filter(([name]) => name !== 'effects')) as JsonObject : value
+			data[field] = field === 'expression' && mode !== 'all' && isRecord(value) ? Object.fromEntries(Object.entries(value).filter(([name]) => name !== 'effects' && name !== 'claims')) as JsonObject : value
 		}
 	}
 	const kept: WorldResource = { ...resource, data }

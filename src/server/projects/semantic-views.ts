@@ -8,6 +8,7 @@ import type { ImpactPolicy } from '../../platform/impact/semantic-diff'
 import { resourceDeleted } from '../../platform/semantic/anchors'
 import { operationEffectViews, ruleEffectViews, type EffectView } from '../../platform/semantic/effect-views'
 import { indexSemanticSource, indexWorld } from '../../platform/semantic/index-contributors'
+import { stateModelViews } from '../../platform/semantic/state-model-views'
 import { localRelations, type LocalRelations, type RelationNode, type RelationOptions } from '../../platform/semantic/local-relations'
 import { nodeTitles, nounReferences } from '../../platform/semantic/node-extras'
 import { operationOutcomes } from '../../platform/semantic/operation'
@@ -354,6 +355,7 @@ export function createSemanticViewService(options: SemanticViewServiceOptions): 
 					...(feature ? { featurePage: feature } : {}),
 					...(view.node.kind === 'rule' ? { example: await ruleReadingExample(index, indexWorld(index), source, view.node.id, storedData(index, view.node.id) ?? {}, view.node.data), ...ruleOutcomeLabels(index, storedData(index, view.node.id) ?? {}) } : {}),
 					...effectsOf(index, view.node),
+					...stateModelViews(index, view.node),
 					...(scenario ? { scenarioReading: scenario } : {}),
 					...await readingTextOf(index, source, view, { ...(scenario ? { scenario } : {}), ...(feature ? { feature } : {}) }),
 					...(view.node.kind === LIFECYCLE_RESOURCE_KIND ? { scenarios: await lifecycleScenarios(source, view.node.id) } : {}),

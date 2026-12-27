@@ -2,6 +2,7 @@ import { canonicalExpressionDecimal, checkExpressionShape } from 'bedrock/expres
 
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, jsonValueNestingExceeds, type Diagnostic, type JsonObject } from '../../domain/validation'
+import { CLAIM_INVALID, claimReferences, isHappens, ruleClaims, validateClaims, walkHappens, type StoredClaim } from './claim-format'
 import type { CheckScope } from './grades'
 import { memberPathProblem } from './lifecycle'
 import { lifecycleCompiledName } from './lifecycle-elements'
@@ -15,7 +16,8 @@ import { compiledNamesToIds, hasLoosen, NOUN_TYPE_INVALID, enterItem, isFieldFor
  *   formulas?:   { <公式 ID>: { key, title?, type: <純量型別> | { noun: <名詞 ID> }, expression: <運算式> } },
  *   predicates?: { <Predicate ID>: { key, title?, predicate: <Predicate> } },
  *   properties?: { <性質 ID>: { key, title?, assume?: <Predicate>, followUp?: { <名詞 ID>: <運算式> | <list 的改法> }, holds: <Predicate> } },
- *   effects?:    [{ outcome: <結果 ID>, set: { <名詞 ID>: <運算式> | <list 的改法> } }]
+ *   effects?:    [{ outcome: <結果 ID>, set: { <名詞 ID>: <運算式> | <list 的改法> } }],
+ *   claims?:     { <主張 ID>: … }   （`claim-format.ts`，還沒有開放）
  * }
  * <list 的改法> = { op: "map", as?, set: { <欄位 ID>: <運算式> } }
  *   | { edit: { remove?: { as?, where: <Predicate> }, change?: { as?, where?: <Predicate>, set: { <欄位 ID>: <運算式> } }, add?: [{ record: { <欄位 ID>: <運算式> } }] } }
@@ -37,6 +39,7 @@ import { compiledNamesToIds, hasLoosen, NOUN_TYPE_INVALID, enterItem, isFieldFor
  *   enum 字面值的 `value` 存 enum 值的 ID（D358、D467）。公式的 `type`
  *   可以直接寫純量型別（直接寫的 enum 照名詞 enum 的寫法，值是帶 ID 的元素，D358），也可以寫 `{ noun }` 沿用純量名詞的型別；加 `optional: true` 是可以沒有值（D498 (1)），兩種寫法都可以加。
  * - **數值**：字面值的值寫入時轉成正規形式（D369），帶單位的字面值的 `unit` 是正規的存放形式（D359、D366）。
+ * - **主張**（`claims`，17 §2〔共識：D555、D560〕）：以元素 ID 為 key，格式在 `claim-format.ts`；還沒有開放寫入。
  * - **作者撰寫的性質**（`properties`，W-03g2；11 §6「撰寫格式」〔共識：D361〕）：以元素 ID 為 key。`assume` 是來源輸入要滿足的 Predicate；`followUp` 是第二組
  *   輸入，名詞 ID → 由來源輸入算出的新值，list 名詞用 `{ op: "map", set }` 改每一筆的欄位（欄位 ID → 運算式），或照效果的寫法用 `edit`、`{ formula }`；`holds` 是要成立的 Predicate，引用加上
  *   `run: "followUp"` 時讀第二組輸入的值（只有寫了 `followUp` 的性質可以用）。性質不被引用，不進名稱空間，`key` 只在這條 Rule 的性質之間不重複
@@ -53,7 +56,7 @@ export type StoredFormula = Readonly<{ key: string; title?: string; type: Stored
 export type StoredPredicate = Readonly<{ key: string; title?: string; predicate: unknown }>
 /** 存放的性質（D361）。`followUp` 的 key 是名詞 ID；list 名詞的值是 `{ op: 'map', set: { <欄位 ID>: 運算式 } }`。 */
 export type StoredProperty = Readonly<{ key: string; title?: string; assume?: unknown; followUp?: Readonly<Record<string, unknown>>; holds: unknown }>
-export type StoredRuleExpression = Readonly<{ formulas?: Readonly<Record<string, StoredFormula>>; predicates?: Readonly<Record<string, StoredPredicate>>; properties?: Readonly<Record<string, StoredProperty>>; effects?: readonly StoredEffect[] }>
+export type StoredRuleExpression = Readonly<{ formulas?: Readonly<Record<string, StoredFormula>>; predicates?: Readonly<Record<string, StoredPredicate>>; properties?: Readonly<Record<string, StoredProperty>>; effects?: readonly StoredEffect[]; claims?: Readonly<Record<string, StoredClaim>> }>
 
 /** 定義的種類（名稱空間裡的種類，`names.ts`）。 */
 export type DefinitionKind = 'formula' | 'predicate'
@@ -94,7 +97,7 @@ export type ExpressionReference = Readonly<{
 	 * （`list` 是那個 `sum` 的 list 名詞），或性質的 `followUp` 的 `map` 改的欄位（`list` 是那個 list 名詞），或沿 ref 讀的 `follow` 的一步（`via` 不空）；
 	 * `enumValue`：enum 字面值。`sum`、`count`、`unionOver`、`intersectOver`、`forall`、`exists` 的 `list` 都是 `list`（D467）。
 	 */
-	kind: 'noun' | 'list' | 'typeNoun' | 'formula' | 'predicate' | 'output' | 'field' | 'enumValue' | 'state'
+	kind: 'noun' | 'list' | 'typeNoun' | 'formula' | 'predicate' | 'output' | 'field' | 'enumValue' | 'state' | 'happens' | 'with' | 'subject'
 	target: string
 	/** `field` 所在的 `sum`（或其他逐筆的運算）的 list 名詞（格式正確時）。 */
 	list?: string
@@ -118,6 +121,9 @@ export type ExpressionReference = Readonly<{
 	/** `state`（D463）：`target` 是 Lifecycle 的 ID，`member` 是 member 路徑，`states` 是 `in` 列的狀態 ID。 */
 	member?: readonly string[]
 	states?: readonly string[]
+	/** `happens`（主張，17 §2）：`target` 是操作的 ID，`outcome` 是指定的結果，`given` 是 `with` 寫的名詞（每一個另外有一筆 `with`）。`subject` 是主張的 `for` 列的名詞。 */
+	outcome?: string
+	given?: readonly string[]
 }>
 
 /** 一條 Rule 裡的一個定義（公式或 Predicate），依 ID 排序。 */
@@ -178,7 +184,12 @@ export type WalkContext = Readonly<{
 	computedOutput?: (output: string) => boolean
 	/** `{ state, in }`（D463）換成什麼：編譯時換成那個狀態變數的 `in`（`expression-compile.ts`）；沒給時換成只為了形狀檢查的佔位。 */
 	state?: (reference: ExpressionReference) => unknown
+	/** 在主張（`expression.claims`）裡：可以寫 `{ happens }`（17 §2）。其他地方寫了是 {@link CLAIM_INVALID}。 */
+	happens?: true | undefined
 }>
+
+/** 格式錯誤改用持有者的診斷碼；`{ happens }` 寫錯地方維持 {@link CLAIM_INVALID}。 */
+const under = (code: string) => (issue: Diagnostic): Diagnostic => issue.code === CLAIM_INVALID ? issue : { ...issue, code }
 
 function refName(context: WalkContext, kind: ExpressionReference['kind'], id: string): string {
 	return context.name ? context.name(kind, id) : lifecycleCompiledName(id)
@@ -336,6 +347,7 @@ function walkFollow(steps: readonly unknown[], path: string, context: WalkContex
 export function walkPredicate(value: unknown, path: string, context: WalkContext, items?: ReachedItem): unknown {
 	if (!isRecord(value)) return value
 	if (Object.hasOwn(value, 'state')) return walkState(value, path, context)
+	if (isHappens(value)) return walkHappens(value, path, context, items)
 	if (Object.hasOwn(value, 'predicate') && (Object.keys(value).length === 1 || (Object.keys(value).length === 2 && Object.hasOwn(value, 'run')))) {
 		const id = idAt(context, value.predicate, `${path}/predicate`, 'predicate', 'A predicate reference')
 		return id === undefined ? value : { ...value, predicate: refName(context, 'predicate', id) }
@@ -481,7 +493,7 @@ export function effectReferences(effect: RuleEffect): readonly ExpressionReferen
 	return references
 }
 
-/** 一條 Rule 的 `expression` 裡的全部引用（格式不對的略過），依定義、位置；性質的引用排在公式和 Predicate 之後，效果最後。 */
+/** 一條 Rule 的 `expression` 裡的全部引用（格式不對的略過），依定義、位置；性質的引用排在公式和 Predicate 之後，再來是效果，主張最後。 */
 export function expressionReferences(expression: unknown): readonly ExpressionReference[] {
 	const references: ExpressionReference[] = []
 	for (const definition of ruleDefinitions(expression)) {
@@ -494,6 +506,7 @@ export function expressionReferences(expression: unknown): readonly ExpressionRe
 	}
 	for (const property of ruleProperties(expression)) walkProperty(property.property, property.path, { definition: property.id, references })
 	for (const effect of ruleEffects(expression)) references.push(...effectReferences(effect))
+	for (const claim of ruleClaims(expression)) references.push(...claimReferences(claim))
 	return references
 }
 
@@ -509,13 +522,13 @@ export function inlineEnumValues(expression: unknown): readonly Readonly<{ id: s
 
 /**
  * 檢查存放的 `expression`（不讀其他資源）。回傳的診斷是空的就通過；閉包在這條 Rule 裡的型別檢查另外做（`expression-compile.ts`）。
- * `scope` 是 `'storage'` 時公式型別自己矛盾的 B 級不列（`grades.ts`，D472）。
+ * `scope` 是 `'storage'` 時公式型別自己矛盾的 B 級不列（`grades.ts`，D472）。`claims` 還沒有開放：沒有明確傳 `true` 時整個拒絕（`claim-format.ts`，17 §9.1）。
  */
-export function validateRuleExpression(value: unknown, path = '/expression', scope: CheckScope = 'all'): readonly Diagnostic[] {
+export function validateRuleExpression(value: unknown, path = '/expression', scope: CheckScope = 'all', claims = false): readonly Diagnostic[] {
 	const issues: Diagnostic[] = []
 	if (!isRecord(value)) return [{ code: EXPRESSION_INVALID, path, message: 'expression is an object { formulas?, predicates?, properties? }, each keyed by element ID (11 §2).' }]
 	for (const key of Object.keys(value)) {
-		if (key !== 'formulas' && key !== 'predicates' && key !== 'properties' && key !== 'effects') issues.push({ code: EXPRESSION_INVALID, path: jsonPointer(path, key), message: `${key} is not a field of expression; it has formulas, predicates, properties and effects (11 §2, D463).` })
+		if (key !== 'formulas' && key !== 'predicates' && key !== 'properties' && key !== 'effects' && key !== 'claims') issues.push({ code: EXPRESSION_INVALID, path: jsonPointer(path, key), message: `${key} is not a field of expression; it has formulas, predicates, properties and effects (11 §2, D463).` })
 	}
 	const ids = new Map<string, string>()
 	const keys = new Map<string, string>()
@@ -574,7 +587,8 @@ export function validateRuleExpression(value: unknown, path = '/expression', sco
 	}
 	const properties = Object.hasOwn(value, 'properties') ? validateProperties(value.properties, jsonPointer(path, 'properties'), issues, claim) : 0
 	const effects = Object.hasOwn(value, 'effects') ? validateEffects(value.effects, jsonPointer(path, 'effects'), issues) : 0
-	if (count === 0 && properties === 0 && effects === 0 && issues.length === 0) issues.push({ code: EXPRESSION_INVALID, path, message: 'expression has no formula, predicate, property or effect; leave expression out instead (11 §2).' })
+	const stated = Object.hasOwn(value, 'claims') ? validateClaims(value.claims, jsonPointer(path, 'claims'), issues, claim, claims) : 0
+	if (count === 0 && properties === 0 && effects === 0 && stated === 0 && issues.length === 0) issues.push({ code: EXPRESSION_INVALID, path, message: 'expression has no formula, predicate, property or effect; leave expression out instead (11 §2).' })
 	if (count > MAX_RULE_DEFINITIONS) issues.push({ code: EXPRESSION_INVALID, path, message: `A Rule has at most ${MAX_RULE_DEFINITIONS} formulas and predicates.` })
 	return issues
 }
@@ -626,7 +640,7 @@ function validateProperties(map: unknown, at: string, issues: Diagnostic[], clai
 		}
 		const found: Diagnostic[] = []
 		const walked = walkProperty(body, elementAt, { definition: id, references: [], issues: found })
-		for (const issue of found) issues.push({ ...issue, code: PROPERTY_INVALID })
+		issues.push(...found.map(under(PROPERTY_INVALID)))
 		// bedrock 只檢查形狀的入口沒有單獨的性質：包成只有這個性質的定義，診斷的位置去掉前兩段（`properties`、名稱）。
 		const result = checkExpressionShape({ nouns: {}, properties: { property: walked } }, 'definition')
 		for (const diagnostic of result.diagnostics) {
@@ -680,7 +694,7 @@ function validateEffects(list: unknown, at: string, issues: Diagnostic[]): numbe
 		}
 		const found: Diagnostic[] = []
 		const walked = walkFollowUp(effect.set, jsonPointer(effectAt, 'set'), { definition: '', references: [], issues: found })
-		for (const issue of found) issues.push({ ...issue, code: EFFECT_INVALID })
+		issues.push(...found.map(under(EFFECT_INVALID)))
 		// bedrock 只檢查形狀的入口：包成只有 `followUp` 和一定成立的 `holds` 的性質，`followUp` 底下的位置換回 `set` 底下。
 		const result = checkExpressionShape({ nouns: {}, properties: { effect: { followUp: walked, holds: TRUE_PREDICATE } } }, 'definition')
 		for (const diagnostic of result.diagnostics) {
@@ -717,7 +731,7 @@ export function storedPredicateIssues(value: unknown, path: string, code: string
 	const found: Diagnostic[] = []
 	const walked = walkPredicate(value, path, { definition: '', references: [], issues: found })
 	shape(walked, 'predicate', path, found)
-	return found.map(issue => ({ ...issue, code }))
+	return found.map(under(code))
 }
 
 /** 一個單獨存放的 Predicate 運算式的引用（格式不對的略過）；`owner` 記在引用的 `definition`。 */
@@ -761,6 +775,7 @@ export function normalizeRuleExpression(expression: StoredRuleExpression): JsonO
 	if (expression.predicates) result.predicates = Object.fromEntries(Object.entries(expression.predicates).map(([id, predicate]) => [id, { ...predicate, predicate: node(predicate.predicate) }]))
 	if (expression.properties) result.properties = Object.fromEntries(Object.entries(expression.properties).map(([id, property]) => [id, node(property)]))
 	if (expression.effects) result.effects = expression.effects.map(effect => node(effect))
+	if (expression.claims) result.claims = Object.fromEntries(Object.entries(expression.claims).map(([id, claim]) => [id, node(claim)]))
 	return result as JsonObject
 }
 

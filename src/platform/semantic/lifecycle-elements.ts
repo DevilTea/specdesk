@@ -4,6 +4,7 @@ import { canonicalJsonStringify } from '../../domain/canonical-json'
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic } from '../../domain/validation'
 import { LIFECYCLE_INITIATORS, LIFECYCLE_NAME_PATTERN, type LifecycleInitiator } from './lifecycle'
+import { PER_FIELD, validatePer, type StoredPer } from './noun-state'
 import { DERIVED_FROM_FIELD, validateDerivedFromField } from './schema'
 
 /**
@@ -19,6 +20,7 @@ import { DERIVED_FROM_FIELD, validateDerivedFromField } from './schema'
  * | `root` | 根機器的元素 ID |
  * | `machines` | 以元素 ID 為 key：每一台 FSM 或合成，全部攤平在這裡；編譯時根以外的機器都放進根的 `defs` |
  * | `fold` | 選填，`{ member?: [<member ID>…], merge: { <細狀態 ID>: <粗狀態 ID> } }`；根是合成時 `member` 必填，是 FSM 時不寫 |
+ * | `per` | 選填，這份 Lifecycle 的主體是哪一個（17 §1.1，`noun-state.ts`）；算進 digest |
  * | `notes`、`derivedFrom` | 和其他語意節點相同（D69；21 §3） |
  *
  * **元素**：機器、member、狀態、事件、signal、observable、assertion 各有 UUIDv7 的 ID 和 `key`；route 沒有自己的 ID。
@@ -104,6 +106,7 @@ export type LifecycleElements = Readonly<{
 	root: string
 	machines: Readonly<Record<string, LifecycleMachineElement>>
 	fold?: LifecycleFoldElement
+	per?: StoredPer
 	notes?: string
 	derivedFrom?: readonly string[]
 }>
@@ -256,7 +259,8 @@ export function validateLifecycleElements(data: unknown): readonly Diagnostic[] 
 		issues.add('semantic.invalid_value', '', 'A Lifecycle is a JSON object.')
 		return issues.list
 	}
-	fields(issues, data, '', ['subject', 'root', 'machines', 'fold', 'notes', DERIVED_FROM_FIELD])
+	fields(issues, data, '', ['subject', 'root', 'machines', 'fold', PER_FIELD, 'notes', DERIVED_FROM_FIELD])
+	if (Object.hasOwn(data, PER_FIELD)) issues.list.push(...validatePer(data.per))
 	issues.list.push(...validateDerivedFromField(data))
 	if (data.subject === undefined) issues.add('semantic.required', '/subject', 'subject is required: { title, summary } of the subject this Lifecycle describes (11 §7.2).')
 	else if (!isRecord(data.subject)) issues.add('semantic.invalid_value', '/subject', 'subject is an object { title, summary }.')

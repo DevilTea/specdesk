@@ -1,3 +1,5 @@
+import { countExpressionPatternTexts } from 'bedrock/expression'
+
 import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isRecord, type Diagnostic, type JsonObject } from '../../domain/validation'
 import type { OperationAnchor } from './anchors'
@@ -7,7 +9,7 @@ import { nounsReadThrough, operationName, returnedOnlyAfter, targetNounsRead } f
 import { ruleEffects, type ExpressionReference, type RuleEffect } from './expression-format'
 import type { ExpressionWorld } from './expression-world'
 import { everyItem, listChange, MAPPED_ITEM, wholeFormula } from './list-map'
-import type { StoredListType, StoredNounType } from './noun-type'
+import { fieldValueType, type ListLookup, type StoredFieldType, type StoredListType, type StoredNounType } from './noun-type'
 import { chosenNouns, operationChoices, outcomeRepaired, type StoredOutcome } from './operation'
 import { nounUses, referencesRead, returnedReadByCondition, shownRead } from './operation-returns'
 import { operationAnchoredRules } from './operation-under-test'
@@ -20,6 +22,8 @@ import { anyOf, isPresent, notOf } from './stored-conditions'
  * **`fresh`**：和「這個結果的 `effect` 用 `edit.add` 加進去、直接拿它當識別值」的每一份清單現有的識別值都不同，也和同一個結果裡加進同一份清單的其他 `fresh` 不同。「直接」是識別值的運算式沿公式、由定義算出的
  * 名詞一路解開後正好是它（{@link resolvesTo}）。識別值是用它算出來的（`if` 的一支、加一、整份換成清單公式）時，看不出要和什麼不同：不能當成沒有事，也不能多給一個作者沒有寫的限制，所以提醒
  * （`operation.fresh_not_compared`，D 級），同一份清單另外也有直接用它的也一樣。識別值的型別和它不同、比不了的，和一份清單都沒有時，同樣提醒。
+ * 型別的值會用完的（{@link valueSupply}）也可以是 `fresh`（D556 (7)）：避開的照樣只有上面這些，全部用掉就是挑不到。它可能和以前挑過、後來從清單裡移除的相同，這裡看不出來，
+ * 所以靠它成立的主張多寫一句假設（`coverage.ts`），層級不變。D556 (1)–(6) 的規則只有走狀態時才用。
  *
  * **挑到的值什麼時候有**：選到挑它的結果時才有，只屬於這一次呼叫。condition、permission 和別的結果的 `effect`、`choice` 都不能讀它（B 級）。
  *
@@ -53,10 +57,14 @@ function effectsOn(world: ExpressionWorld, operationId: string, outcomeId: strin
 	return operationAnchoredRules(world, operationId).flatMap(entry => entry.anchors.some(anchor => anchor.kind === 'effect' && anchor.outcome === outcomeId) ? ruleEffects(entry.data.expression).filter(effect => effect.outcome === outcomeId) : [])
 }
 
-/** 清單的識別值是哪一種型別。 */
-function identityKind(world: ExpressionWorld, list: string): string | undefined {
+/** 這個名詞和清單的識別值比不比得了：同一種型別；enum 要是同一份（值的 ID 相同）。 */
+function comparesWithIdentity(world: ExpressionWorld, noun: string, list: string): boolean {
 	const type = world.noun(list)?.type
-	return type?.type === 'list' ? type.fields.find(field => field.id === type.identity)?.type.type : undefined
+	const identity = type?.type === 'list' ? fieldValueType(type.fields.find(field => field.id === type.identity)?.type, world.lists) : undefined
+	const own = fieldValueType(world.noun(noun)?.type as StoredFieldType | undefined, world.lists)
+	if (identity === undefined || identity.type !== own?.type) return false
+	const values = (item: StoredNounType) => item.type === 'enum' ? item.values.map(value => value.id).sort().join() : ''
+	return values(identity) === values(own)
 }
 
 /** 一個結果的 `fresh` 名詞和它們的清單（見檔頭）。 */
@@ -82,7 +90,7 @@ export function freshUses(world: ExpressionWorld, operationId: string, outcome: 
 				for (const item of change?.add ?? []) {
 					const value = isRecord(item) && isRecord(item.record) ? item.record[identity] : undefined
 					if (value === undefined) continue
-					if (resolvesTo(world, value, noun)) (identityKind(world, list) === world.noun(noun)?.type?.type ? lists : unlike).add(list)
+					if (resolvesTo(world, value, noun)) (comparesWithIdentity(world, noun, list) ? lists : unlike).add(list)
 					else if (readsNoun(world, value, noun)) unclear.add(list)
 				}
 				// 改掉原有的一筆的識別值，不是加進去一筆。
@@ -153,15 +161,51 @@ export function choiceRules(world: ExpressionWorld, operationId: string, outcome
 /** 這個 Predicate（遞移）讀到 `nouns` 裡的哪些。 */
 export const predicateReads = (world: ExpressionWorld, predicate: string, nouns: ReadonlySet<string>): readonly string[] => targetNounsRead(world, [{ kind: 'definition', id: predicate }], nouns)
 
-/** 能當識別值的型別：一定有值的文字或整數（enum 的值有限，不會是新編的）。 */
-const canBeFresh = (type: StoredNounType | undefined): boolean => (type?.type === 'text' || type?.type === 'integer') && !type.optional
+/** 能寫 `fresh` 的型別（D556 (2)、(7)）：一定有值的文字、整數、enum、`boolean` 或 ref。 */
+const FRESH_KINDS: ReadonlySet<string> = new Set(['text', 'integer', 'enum', 'boolean', 'ref'])
+const canBeFresh = (type: StoredNounType | undefined): boolean => type !== undefined && FRESH_KINDS.has(type.type) && !type.optional
+
+/** 有限但是超過這麼多個值的，當成用不完（D564 (4)）。 */
+const ENDLESS = 2n ** 64n
+/** 沒有寫樣式的文字：一行裡的任何字元。 */
+const ANY_TEXT = '.*'
+
+/** 這個型別的值用不用得完（17 §1.1〔共識：D556、D564 (4)〕）；ref 看它指的識別欄位。
+ *
+ * - `runsOut`：enum、`boolean`、上下限都有寫的整數，和不超過 2 的 64 次方個值的文字（同時符合 `pattern` 和 `maxLength` 的有幾個）。
+ * - `treatedAsEndless`：值有限、但是更多的文字，例如 UUID，當成用不完，證據要列假設。
+ * - `endless`：用不完的。
+ * - `unknown`：樣式太複雜，算不出符合的有幾個。只看一次呼叫的檢查照用不完的做，證據要列假設。
+ */
+export function valueSupply(type: StoredNounType | StoredFieldType | undefined, lists: ListLookup): 'runsOut' | 'treatedAsEndless' | 'endless' | 'unknown' {
+	const own = fieldValueType(type as StoredFieldType | undefined, lists)
+	if (own?.type === 'enum' || own?.type === 'boolean') return 'runsOut'
+	if (own?.type === 'integer') return own.min !== undefined && own.max !== undefined ? 'runsOut' : 'endless'
+	if (own?.type !== 'text') return 'endless'
+	return textSupply(own.pattern, own.maxLength)
+}
+
+/** 算過的文字型別：樣式太複雜時要走到步數的上限，同一個型別不重複算。 */
+const textSupplies = new Map<string, ReturnType<typeof valueSupply>>()
+const TEXT_SUPPLY_LIMIT = 256
+
+function textSupply(pattern: string | undefined, maxLength: number | undefined): ReturnType<typeof valueSupply> {
+	const key = `${maxLength ?? ''}:${pattern ?? ''}`
+	const known = textSupplies.get(key)
+	if (known) return known
+	const count = countExpressionPatternTexts(pattern ?? ANY_TEXT, { ...(maxLength === undefined ? {} : { maxLength }), atMost: ENDLESS })
+	const supply = count === undefined ? 'unknown' : count === 'infinite' ? 'endless' : count === 'more' ? 'treatedAsEndless' : 'runsOut'
+	if (textSupplies.size >= TEXT_SUPPLY_LIMIT) textSupplies.clear()
+	textSupplies.set(key, supply)
+	return supply
+}
 
 /** {@link choiceFindings} 的一筆。 */
 export type ChoiceFinding = Diagnostic & Readonly<{ target: string }> & Readonly<{ level: 'error' } | { level: 'advisory'; kind: DiagnosticKind }>
 
 /**
  * 一個操作的 `choices` 的檢查（D524；呼叫端先確認過這個操作的內容合法、沒有刪除）：
- * - B 級：沒有 `fresh`、也沒有讀到它的 `choice` Rule（`operation.choice_unconstrained`）；有 `definedBy`（`operation.choice_computed`）；`fresh` 的型別不能當識別值（`operation.fresh_type`）；
+ * - B 級：沒有 `fresh`、也沒有讀到它的 `choice` Rule（`operation.choice_unconstrained`）；有 `definedBy`（`operation.choice_computed`）；`fresh` 的型別不對（{@link FRESH_KINDS}，`operation.fresh_type`）；
  *   別的操作把它列在 `changes`（`operation.changes_chosen_noun`，兩個操作各報一筆，比照 D515）。
  * - D 級：`fresh` 看不出要和什麼不同（`operation.fresh_not_compared`，見檔頭）。
  *
@@ -196,7 +240,7 @@ export function choiceFindings(world: ExpressionWorld, operationId: string): rea
 				continue
 			}
 			if (!canBeFresh(noun.type)) {
-				add({ code: 'operation.fresh_type', message: `${shown(id)} is fresh, so it must be able to be the identity of a new item: a text or integer noun that always has a value${noun.type?.type === 'enum' ? '; an enum has only the values it lists' : ''}`, where: '/fresh' })
+				add({ code: 'operation.fresh_type', message: `${shown(id)} is fresh, so it must be able to be the identity of a new item: a text, integer, enum or boolean noun that always has a value${noun.type?.optional ? '. Remove optional from its type, or remove fresh and state the limits in a choice Rule' : ''}`, where: '/fresh' })
 				continue
 			}
 			const use = uses.get(id)!

@@ -24,7 +24,7 @@ import { boundedText, sampledOn, checkAnchor, checkDefinition, SUGGESTION_SAMPLI
 import type { ExpressionWorld } from './expression-world'
 import type { GuardAbstraction } from './guard-abstraction'
 import { checkedScenarioCells, replayIn, indexExampleLifecycles, indexExamplesContext, indexGuardAbstraction, indexInvariantAnchors, indexLifecycleResolver, indexWorld } from './index-contributors'
-import { predicateReads, unsourcedNouns } from './operation-choices'
+import { predicateReads, unsourcedNouns, valueSupply } from './operation-choices'
 import { checkOperationInvariant, invariantPremise, invariantSubject, outcomeEffects, type ConclusionVerdict, type PickPremise } from './operation-conclusions'
 import { lifecycleDigest } from './lifecycle'
 import { assertionKey, checkLifecycle, type LifecycleCheck } from './lifecycle-check'
@@ -637,6 +637,17 @@ export const OPERATION_INVARIANT_RETURNED_ASSUMPTION = OPERATION_INVARIANT_PROOF
 /** 證明用到系統挑的值的限制時多出來的假設（D524）：挑的值符合限制；用到哪幾條寫在主張裡（{@link picksText}）。 */
 export const OPERATION_INVARIANT_PICKS_ASSUMPTION = 'The value the system picks is any value that meets the limits named in the claim (the choice Rules of the outcome and fresh); nothing else is assumed about it, and inputs for which no value meets them are reported on the operation (operation.choice_impossible) (D524).'
 
+/**
+ * 證明用到的 `fresh` 的型別的值會用完時（enum、`boolean`、上下限都有寫的整數、值夠少的文字）多出來的假設（D556 (7)、D564 (4)）：只和清單現在的識別值比，沒有看以前挑過、後來移除的。證據的層級不變。
+ */
+export const OPERATION_INVARIANT_REUSED_PICKS_ASSUMPTION = 'The values of a fresh noun can run out (an enum, a boolean, an integer with min and max, or a text whose pattern and maxLength allow few values), and values picked before are not looked at: a value whose item was removed from the list since counts as one the system may pick again (D556).'
+
+/** 證明用到的 `fresh` 是值有限、但是超過 2 的 64 次方個的文字時多出來的假設（17 §5.3〔共識：D564 (4)〕）。只看一次呼叫時證據的層級不變。 */
+export const OPERATION_INVARIANT_ENDLESS_PICKS_ASSUMPTION = 'The values of a fresh text that its pattern or maxLength limits are limited in number, but there are more than 2^64 of them, so they are treated as never running out (D564).'
+
+/** 證明用到的 `fresh` 是算不出有幾個值的文字（樣式太複雜）時多出來的假設（17 §1.1〔共識：D564 (4)〕）：只看一次呼叫時照用不完的做，層級不變。 */
+export const OPERATION_INVARIANT_UNCOUNTED_PICKS_ASSUMPTION = 'How many values the pattern of a fresh text allows could not be counted, because the pattern is too complex, so they are treated as never running out (D564).'
+
 /** 成立的 invariant 讀到系統挑的名詞時，主張多寫的一句：對哪些挑法成立、靠哪幾條限制（D524、D523）；`sampled` 是主張本身只抽樣過。 */
 function picksText(world: ExpressionWorld, picks: PickPremise | undefined, sampled: boolean): string {
 	if (picks === undefined) return ''
@@ -1127,7 +1138,7 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 					: proof?.status === 'sampled'
 						? ` Sampled: the Predicate ${assumed ? 'still holds' : 'holds'} after the outcome's effects on ${sampledOn(proof)} that select ${place}${assumed ? ' and satisfy it before the operation' : ''}; this is sampling, not a proof (D361, D464, D495).${proof.bounded ? ` ${boundedText(proof.bounded, `the Predicate ${assumed ? 'still holds' : 'holds'} after the outcome's effects for every such input it can be evaluated for.`)} The size is the one before the operation (D496).` : ''}`
 						: proof?.status === 'skipped' && proof.fix !== undefined ? ` Nothing was sampled or proved: ${proof.detail}; validate reports it (D530).` : ' Nothing was sampled or proved.'
-				evidence.push({ kind: 'invariant_anchor', level, ...(level === 'bounded' && proof?.status === 'sampled' ? { size: proof.bounded!.size } : {}), operationId: anchor.operationId, ...(anchor.outcome === undefined ? {} : { outcome: anchor.outcome }), predicate: scope.predicate, claim: `${examplesClaim}${proofClaim}${picksText(world, picks, proof?.status === 'sampled' && picks?.reach === undefined)}${excluded}`, assumptions: level === 'examples' ? OPERATION_INVARIANT_ASSUMPTIONS : [...OPERATION_INVARIANT_ASSUMPTIONS, assumed ? OPERATION_INVARIANT_PROOF_ASSUMPTION : premise === 'call' ? OPERATION_INVARIANT_CALL_ASSUMPTION : OPERATION_INVARIANT_RETURNED_ASSUMPTION, ...(limited ? [OPERATION_INVARIANT_PICKS_ASSUMPTION] : [])] })
+				evidence.push({ kind: 'invariant_anchor', level, ...(level === 'bounded' && proof?.status === 'sampled' ? { size: proof.bounded!.size } : {}), operationId: anchor.operationId, ...(anchor.outcome === undefined ? {} : { outcome: anchor.outcome }), predicate: scope.predicate, claim: `${examplesClaim}${proofClaim}${picksText(world, picks, proof?.status === 'sampled' && picks?.reach === undefined)}${excluded}`, assumptions: level === 'examples' ? OPERATION_INVARIANT_ASSUMPTIONS : [...OPERATION_INVARIANT_ASSUMPTIONS, assumed ? OPERATION_INVARIANT_PROOF_ASSUMPTION : premise === 'call' ? OPERATION_INVARIANT_CALL_ASSUMPTION : OPERATION_INVARIANT_RETURNED_ASSUMPTION, ...(limited ? [OPERATION_INVARIANT_PICKS_ASSUMPTION] : []), ...([['runsOut', OPERATION_INVARIANT_REUSED_PICKS_ASSUMPTION], ['treatedAsEndless', OPERATION_INVARIANT_ENDLESS_PICKS_ASSUMPTION], ['unknown', OPERATION_INVARIANT_UNCOUNTED_PICKS_ASSUMPTION]] as const).flatMap(([supply, assumption]) => picks?.fresh.some(({ noun }) => valueSupply(world.noun(noun)?.type, world.lists) === supply) ? [assumption] : [])] })
 				continue
 			}
 			const scope = anchor.kind === 'invariant' && anchor.predicate !== undefined ? examples.invariants.get(`${nodeId}/${position}`) : undefined

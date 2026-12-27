@@ -1,5 +1,5 @@
 import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
-import type { Diagnostic, JsonObject } from '../../domain/validation'
+import type { Diagnostic, JsonObject, JsonValue } from '../../domain/validation'
 import { isRecord } from '../../domain/validation'
 import type { DerivedIndex, IndexedResource, ValidationDiagnostic, ValidationLevel } from '../derived-index/index'
 import { lifecycleAnchorTable, type AnchorKind } from '../semantic/anchors'
@@ -8,7 +8,11 @@ import { deriveLifecyclePaths, type DerivedCoverage, type DerivedPathsStatus } f
 import { directDependencies, tableDependencies } from '../semantic/expression-impact'
 import { definitionText } from '../semantic/expression-compile'
 import type { GuardAbstraction, GuardedStatus } from '../semantic/guard-abstraction'
+import { exampleColumnInfo, storedToKeyValue } from '../semantic/examples-columns'
 import { nounView } from '../semantic/expression-reads'
+import type { ExpressionWorld, WorldNoun } from '../semantic/expression-world'
+import { INITIAL_FIELD, type StoredOutside, type StoredPer } from '../semantic/noun-state'
+import { initialUnknown } from '../semantic/state-model-views'
 import { dataVersionsOf, expressionPatterns, typePatterns, type DataVersions, type PatternView } from '../semantic/text-patterns'
 import type { FragmentDisplay } from '../semantic/fragment-display'
 import { indexWorld } from '../semantic/index-contributors'
@@ -87,6 +91,8 @@ export type HandoffLifecycleViews = Readonly<{
 export type HandoffLifecycle = Readonly<{
 	ref: string
 	title: string
+	/** 屬於誰（17 §1.1）：主體的 Lifecycle 或名詞的 ID，或 `system`。 */
+	per?: StoredPer
 	uri: string
 	/** 行為投影的 digest（列在 `pinned`；D323、D339）。 */
 	digest: string
@@ -117,6 +123,16 @@ export type HandoffNoun = Readonly<{
 	unit?: string
 	patterns?: readonly PatternView[]
 	jsonSchema?: JsonObject
+	/** 屬於誰（17 §1.1）：主體的 Lifecycle 或名詞的 ID，或 `system`；目標列在 `references[]`（已經帶進來的除外）。 */
+	per?: StoredPer
+	/** 一開始的值，寫法和例子列相同；`null` 是沒有值。 */
+	initial?: JsonValue
+	/** 存下來，但不知道一開始的值（沒有寫）。 */
+	initialUnknown?: true
+	/** 沒有值和不知道的文字（17 §9.4：兩個不能都只看到空白）。 */
+	initialText?: string
+	/** 由外面決定（17 §4）：`fixed` 不會變，`free` 隨時可能變。 */
+	outside?: StoredOutside
 	uri: string
 	from: readonly string[]
 }>
@@ -238,6 +254,7 @@ export function handoffLifecycles(index: DerivedIndex, expansion: HandoffExpansi
 		return [Object.freeze({
 			ref: entry.id,
 			title: isRecord(resource.data.subject) ? text(resource.data.subject.title) : '',
+			...(resource.data.per === undefined ? {} : { per: resource.data.per as StoredPer }),
 			uri: uriOf(entry.id),
 			digest: digestOf(entry.id) ?? check.digest,
 			relations: entry.relations,
@@ -285,8 +302,24 @@ export function handoffNouns(index: DerivedIndex, expansion: HandoffExpansion, d
 		const noun = entry.kind === 'noun' ? world.noun(entry.id) : undefined
 		if (!noun) return []
 		const view = nounView(world, entry.id)
-		return [Object.freeze({ ref: entry.id, key: text(noun.data.key), title: text(noun.data.title), definition: display.show(noun.data.definition).text, ...view, uri: uriOf(entry.id), from: entry.from })]
+		return [Object.freeze({ ref: entry.id, key: text(noun.data.key), title: text(noun.data.title), definition: display.show(noun.data.definition).text, ...view, ...nounState(world, noun), uri: uriOf(entry.id), from: entry.from })]
 	})
+}
+
+const INITIAL_NONE = 'No value at first.'
+const INITIAL_UNKNOWN = 'The first value is not written (unknown).'
+
+/** 名詞的狀態模型欄位（17 §9.4〔共識：D563〕）；都沒寫、也不是存下來的時是空的。 */
+function nounState(world: ExpressionWorld, noun: WorldNoun): Pick<HandoffNoun, 'per' | 'initial' | 'initialUnknown' | 'initialText' | 'outside'> {
+	const { per, initial, outside } = noun.data
+	const unknown = initialUnknown(world, noun.id)
+	return {
+		...(per === undefined ? {} : { per: per as StoredPer }),
+		...(Object.hasOwn(noun.data, INITIAL_FIELD) ? { initial: storedToKeyValue(initial, exampleColumnInfo({ noun: noun.id }, world, () => undefined)) as JsonValue } : {}),
+		...(unknown ? { initialUnknown: true as const } : {}),
+		...(unknown ? { initialText: INITIAL_UNKNOWN } : initial === null ? { initialText: INITIAL_NONE } : {}),
+		...(outside === undefined ? {} : { outside: outside as StoredOutside }),
+	}
 }
 
 /** 展開的名詞的 `definition`（片段陣列），給 `FragmentDisplay.load`。 */

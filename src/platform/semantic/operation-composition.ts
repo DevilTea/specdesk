@@ -199,8 +199,8 @@ async function computeCompositionFindings(world: ExpressionWorld, operationId: s
 		}
 		for (const anchor of contributor.anchors) if (anchor.outcome !== undefined && order.has(anchor.outcome)) give(anchor.outcome, contributor.rule)
 	}
-	/** 由模型或外部系統給出的結果（`whenUnavailable` 引用的、`source: "environment"` 的）：「沒有 Rule 給出」和「被蓋掉」都不算（D489 (3)、設計 §1.4）。 */
-	const fromModel = new Set(outcomes.flatMap(outcome => (outcome.events ?? []).flatMap(event => event.whenUnavailable === undefined ? [] : [event.whenUnavailable])))
+	/** 由模型或外部系統給出的結果（`whenUnavailable`、`whenExists` 引用的（D557 (4)）、`source: "environment"` 的）：「沒有 Rule 給出」和「被蓋掉」都不算（D489 (3)、設計 §1.4）。 */
+	const fromModel = new Set(outcomes.flatMap(outcome => [...(outcome.events ?? []).flatMap(event => event.whenUnavailable === undefined ? [] : [event.whenUnavailable]), ...(outcome.whenExists === undefined ? [] : [outcome.whenExists])]))
 	const givenElsewhere = (id: string) => fromModel.has(id) || outcomes.find(outcome => outcome.id === id)?.source === 'environment'
 	for (const outcome of outcomes) {
 		if (outcome.kind !== 'failure' || givenElsewhere(outcome.id) || given.has(outcome.id)) continue

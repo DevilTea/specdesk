@@ -107,6 +107,12 @@ owner 在 2026-12-07 採用盤點（[bedrock-inventory.md](bedrock-inventory.md)
 - **mutation**：~~expression 不是 mutation 的 target（照 owner 指定的兩個 target：lifecycle、decision）。~~ W-03b1 起 expression 是 mutation 的第三個 target（D325）：`stryker.expression.config.json` mutate `src/expression` 和 core 的格點、純量型別、單位（`src/core/lattice.ts`、`scalar.ts`、`unit.ts`），跑 expression 和 core 的測試；門檻和 concurrency 和另外兩個 target 相同。
 - **spike**：[docs/research/2026-12-07-order-payment-spike/](../research/2026-12-07-order-payment-spike/README.md)，結論都是提案〔待討論〕。
 
+## bedrock/transitions
+
+- **`bedrock/transitions`**：狀態模型的引擎裡不認得規格的那一半（D344、D553，[plan/state-model](../plan/state-model.md) §3.3）：給起點和下一步，走過狀態，回答四種主張。API 見 [packages/bedrock/docs/transitions/README.md](../../packages/bedrock/docs/transitions/README.md)。`eventually` 和保證留到 4b。
+- 第四份 tsdown 建置，輸出 `dist/transitions`，不用 core，也不依賴其他模組。coverage 門檻和其他模組相同。
+- mutation 的第四個 target：`stryker.transitions.config.json` mutate `src/transitions`，門檻和 concurrency 和另外三個相同。
+
 ## 來源
 
 | 項目 | 值 |
@@ -214,6 +220,7 @@ pnpm packages:lint
 pnpm packages:mutation:lifecycle    # 完整的 Stryker 執行（約 15 分鐘）
 pnpm packages:mutation:decision
 pnpm packages:mutation:expression
+pnpm packages:mutation:transitions
 pnpm --filter specdesk-packages run typecheck:bedrock
 pnpm --filter bedrock test
 pnpm --filter specdesk-packages run test:packages   # 打包後在 workspace 外安裝、匯入和執行
@@ -244,7 +251,7 @@ catalog 的 specifier 和 labs 相同（只搬用到的項目）。直接相依�
 - `packages`：bedrock ×（Node 24、22）。安裝一律用 Node 24（specdesk 的 engines 只接受 Node 24），之後換成矩陣的 Node 版本；Node 22 的矩陣關掉 `engine-strict`，否則 pnpm 會因為 root 的 engines 拒絕執行 script。接著執行 lint（只在 Node 24）、typecheck（經過 `specdesk-packages`）、build、test（含 coverage 門檻）、`pnpm pack` 再用 `packages/scripts/verify-tarball.mjs` 在 workspace 外安裝、匯入和執行。
 - `packages-tooling`：`packages/` 裡 bedrock 以外的檔案的 lint。發布工具的 typecheck 和 unit test 跟著工具一起移除。
 
-`.github/workflows/mutation-packages.yml`：只能手動執行（`workflow_dispatch`，選 lifecycle、decision、expression 或全部 `all`），報告上傳成 `bedrock-<target>-mutation-report`。
+`.github/workflows/mutation-packages.yml`：只能手動執行（`workflow_dispatch`，選 lifecycle、decision、expression、transitions 或全部 `all`），報告上傳成 `bedrock-<target>-mutation-report`。
 
 ## 發布
 
