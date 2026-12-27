@@ -167,6 +167,17 @@ export class ExpressionWorld {
 		return this.nounMap.get(id)
 	}
 
+	/** 這個 list 名詞的識別值算哪一份清單的（D551 (12)）：放寬而來的（`{ noun, loosen }`，放寬好幾層也是）是最原本的那一份，其他是它自己。 */
+	identitiesOf(id: string): string {
+		const seen = new Set([id])
+		for (let at = id; ;) {
+			const type = this.nounMap.get(at)?.data.type
+			const from = isRecord(type) && typeof type.noun === 'string' ? type.noun : undefined
+			if (from === undefined || seen.has(from)) return at
+			seen.add(at = from)
+		}
+	}
+
 	/** 一份 Lifecycle 和它的模型（內容不合法時沒有模型）；不在這個來源裡時是 undefined。 */
 	lifecycle(id: string): Readonly<{ deleted: boolean; model?: LifecycleModel }> | undefined {
 		const found = this.lifecycleMap.get(id)
