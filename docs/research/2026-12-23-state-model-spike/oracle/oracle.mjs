@@ -1432,7 +1432,7 @@ class Model extends Shape {
     this.envEvents = this.envs.map(e => ({ ...e, fs: e.conds.map(x => x === null ? () => UNK : this.lazy(this.preds.get(x.predicate))) }))
     this.startGroups = new Set([...this.kinds.values()].filter(q => q.type === 'N' && !q.made && this.nameN(q.key)).map(q => this.groupN(q.key))) // 一開始就有的主體的名字是哪幾組
     // 有沒有用不完、又照數字處理的 fresh 整數：要記全部挑過的整數
-    this.openInts = [...this.opm.values()].flatMap(m => m.outcomes).flatMap(o => o.choices ?? []).some(c => c.fresh && this.openInt(c.noun))
+    this.openInts = [...this.opm.values()].flatMap(m => m.outcomes).flatMap(o => o.choices ?? []).some(c => c.fresh && this.base(this.nounType(c.noun))?.type === 'integer' && !this.runsOut(c.noun))
     this.freshGroups = new Set([...this.opm.values()].flatMap(m => m.outcomes).flatMap(o => o.choices ?? []).filter(c => c.fresh && this.nameN(c.noun)).map(c => this.groupN(c.noun)))
   }
   next(lcKey, state, event) { return this.lcs.get(lcKey).states[state]?.on?.[event] }
@@ -1973,18 +1973,20 @@ class Model extends Shape {
   freshBan(data, m, params, key) {
     const s = new Set(); s.unk = 0
     if (this.runsOut(key)) return this.usedInFlow(data, m, params, this.flowN(key), s)
-    const g = this.groupN(key)
-    if (this.openInt(key)) { // 用不完、照數字處理的整數：不管是哪一個名詞
-      for (const v of g.lits) s.add(v) // 規格裡寫出來的只算和它有關的：同一組的起始值，和同一組比過、存進去、用 with 傳進去的
-      this.eachValue(data, (h, v, start) => { if (h?.id1 && !start && typeof v === 'number') s.add(v) })
-      for (const p of m.params) if (typeof params[p] === 'number' && this.base(this.nounType(p))?.type === 'integer') s.add(params[p])
-      for (const x of data.picked) if (x.g === 'Z') s.add(x.v)
-    } else {
-      for (const v of g.lits) s.add(v)
-      this.eachValue(data, (h, v, start) => { if (h === g && !start) s.add(v) })
-      for (const p of m.params) if (this.groupN(p) === g) s.add(params[p])
-      for (const x of data.picked) if (typeof x === 'string') s.add(x); else if (x.g === g.id) s.add(x.v)
+    const g = this.groupN(key), t = this.base(this.nounType(key)).type
+    // 整數：真的數不管是哪一個名詞的都要避開；不避開規格裡寫死的。照名字處理的那幾組，寫死的數才是真的那個數，其他的可以是任何沒用過的數
+    const num = t !== 'integer' ? () => {} : v => {
+      const n = this.trueInt(v), x = n === null ? null : this.enc(g, n)
+      if (x !== null && (typeof x === 'number' || this.litSet.has(x))) s.add(x)
     }
+    if (t !== 'integer') for (const v of g.lits) s.add(t === 'instant' && this.dateIdx.has(v) ? data.dates[this.dateIdx.get(v)] : v) // 規格裡寫出來、跟它有關的
+    this.eachValue(data, (h, v, start) => { if (start) return; if (h === g && !this.openInt(key)) s.add(v); if (h?.id1) num(v) })
+    for (const p of m.params) {
+      const b = this.base(this.nounType(p))?.type
+      if (this.groupN(p) === g || (t === 'instant' && b === t)) s.add(params[p])
+      if (b === 'integer') num(params[p])
+    }
+    for (const x of data.picked) if (typeof x === 'string') { s.add(x); num(x) } else if (x.g === 'Z') num(x.v); else if (x.g === g.id) s.add(x.v)
     if (this.hasUnk(data)) s.unk = Infinity
     return s
   }
@@ -2013,7 +2015,8 @@ class Model extends Shape {
     return s
   }
   // 同一個結果挑的值能不能放在一起，不看先後、不看另一個是不是 fresh：用得完的 fresh 和同一組的都不同，用不完的和全部都不同
-  clash(cs, vals) {
+  clash(cs, raw) {
+    const vals = raw.map(v => this.trueInt(v) ?? v)
     return cs.some((c, i) => c.fresh && cs.some((d, j) => j !== i && same(vals[i], vals[j]) && (!this.runsOut(c.noun) || this.flowN(c.noun) === this.flowN(d.noun))))
   }
   // 用過的值裡有不知道的時，會不會剛好把每一種挑法都擋住。combos：[挑法裡每一組用掉的值]；left：每一組還有幾個不知道的
@@ -2045,7 +2048,7 @@ class Model extends Shape {
       if (!c.fresh) return r.values
       const ban = this.freshBan(data, m, params, c.noun)
       bans.set(c.noun, ban)
-      const left = r.values.filter(v => v !== null && !ban.has(v))
+      const left = r.values.filter(v => { const n = this.trueInt(v); return v !== null && !ban.has(v) && (n === null || ((bt.min == null || n >= Number(bt.min)) && (bt.max == null || n <= Number(bt.max)))) })
       if (!left.length && bt.type === 'integer' && (bt.min == null || bt.max == null)) more = true // 沒有上下限的不會用完，只是試的值用完了
       return left
     })
@@ -2146,7 +2149,7 @@ class Model extends Shape {
     }
     let hist = data.picked
     // 一開始就有的主體的名字不會消失，挑過了要記著，不然會再挑到同一個（§1.1「永遠不會重複」）
-    const add = picked.filter(v => typeof v === 'string' ? this.tracked.has(v) || this.startGroups.has(this.groupOf(v)) : true).filter(v => !hist.some(h => same(h, v)))
+    const add = picked.filter(v => typeof v === 'string' ? this.tracked.has(v) || this.trueInt(v) !== null || this.startGroups.has(this.groupOf(v)) : true).filter(v => !hist.some(h => same(h, v)))
     if (add.length) hist = [...hist, ...add].sort((a, b) => JSON.stringify(a) < JSON.stringify(b) ? -1 : 1)
     // 新主體裡 effect 沒寫、也沒寫 initial 的 fixed、free：任何一個值都可能（文字沒寫清楚，見回報）
     let variants = [insts]
@@ -2158,7 +2161,7 @@ class Model extends Shape {
     for (const is of variants) {
       let subs = data.subs
       for (const k of Object.keys(is)) if (!(who[k]?.lazy && !this.cfg.replay && this.asBorn(is[k], k, data))) subs = this.putInst(subs, is[k], k)
-      const now = this.startGroups.size ? this.namesIn({ vals, subs }) : null, past = now ? hist.filter(v => typeof v !== 'string' || this.tracked.has(v) || now.has(v)) : hist // 消失的名字可以代表另一個
+      const now = this.startGroups.size ? this.namesIn({ vals, subs }) : null, past = now ? hist.filter(v => typeof v !== 'string' || this.tracked.has(v) || this.trueInt(v) !== null || now.has(v)) : hist // 消失的名字可以代表另一個
       const ok = this.valid({ vals, subs }), ids = Object.fromEntries(Object.entries(is).map(([k, i]) => [k, i.id]))
       if (ok === 'bad') { out.push({ to: this.TOP, def: false, ids }); continue } // 不合型別：不知道會變成什麼，只算可能做得到
       out.push({ to: this.mk(data, { vals, lc, subs, picked: past }), def: ok === 'ok', blur, full, ids })
@@ -2259,13 +2262,15 @@ class Model extends Shape {
   pickedOf(m, k, choices) {
     return (m.out.get(k).choices ?? []).filter(c => (c.fresh || this.nameN(c.noun)) && choices[c.noun] !== null && !isUnk(choices[c.noun])).flatMap(c => {
       const v = choices[c.noun], g = this.flowN(c.noun), out = []
-      if (this.nameN(c.noun)) return [v]
+      if (this.nameN(c.noun)) return this.trueInt(v) !== null && !c.fresh ? [] : [v]
       if (this.finiteFlows.has(g)) out.push({ g: `F ${g}`, v })
       if (this.openInts && typeof v === 'number' && this.base(this.nounType(c.noun))?.type === 'integer') out.push({ g: 'Z', v })
       else if (!this.runsOut(c.noun)) out.push({ g: this.groupN(c.noun).id, v })
       return out
     })
   }
+  // 這個值真的是哪一個整數；照名字處理、又不是規格寫死的是 null
+  trueInt(v) { return typeof v === 'number' ? v : typeof v === 'string' && this.litSet.has(v) ? decInt(v) : null }
   openInt(n) { return this.base(this.nounType(n))?.type === 'integer' && !this.runsOut(n) && !this.nameN(n) }
 
   // ── 有保證的事（§3）──
@@ -2564,7 +2569,7 @@ class Graph {
       if (c.over) n.cut = true
       for (const x of c.full) n.full.add(x)
       for (const e of c.ends) {
-        put(this.node(m.arrive(e.to, prev, { did: m.didBy(c, e, n.data), fresh: e.fresh.filter(v => !m.startNames(n.data).has(v)) })), e.def, null, c, e, this.sig(c, e), e.born)
+        put(this.node(m.arrive(e.to, prev, { did: m.didBy(c, e, n.data), fresh: e.fresh.filter(v => !m.startNames(n.data).has(v) && !m.litSet.has(v)) })), e.def, null, c, e, this.sig(c, e), e.born)
       }
     }
     const still = { did: () => 0, fresh: [] }
@@ -3826,9 +3831,11 @@ function replayIn(batch, claimKey, options, cex, { tickSeconds, only } = {}) {
           if (m.check(v, m.base(t), m.look(d, who)) !== 'ok') bad(`${c.noun} 不合型別`)
           if (name) {
             const raw = m.enc(m.groupN(c.noun), s.choices[c.noun])
-            if (m.near.get(`n:${c.noun}`).has(decInt(raw) ?? raw)) bad(`${c.noun} 挑到規格裡寫出來、跟它有關的名字 ${s.choices[c.noun]}`)
-            if (paramNames.has(v) || fresh.includes(v)) { if (!pickedEver.has(v) && !m.namesIn(d).has(v)) bad(`${c.noun} 挑到這次呼叫用過的名字 ${s.choices[c.noun]}`) }
-            if (ban.has(v) || pickedEver.has(v) || fresh.includes(v)) { v = newName(v); mu.set(raw, v) } // 重複使用：換成沒用過的，之後一致地替換
+            const real = m.trueInt(v) !== null
+            if (real && ban.has(v)) bad(`${c.noun} 不是新的值`)
+            if (!real && m.base(t).type !== 'integer' && m.near.get(`n:${c.noun}`).has(decInt(raw) ?? raw)) bad(`${c.noun} 挑到規格裡寫出來、跟它有關的名字 ${s.choices[c.noun]}`)
+            if (!real && (paramNames.has(v) || fresh.includes(v))) { if (!pickedEver.has(v) && !m.namesIn(d).has(v)) bad(`${c.noun} 挑到這次呼叫用過的名字 ${s.choices[c.noun]}`) }
+            if (!real && (ban.has(v) || pickedEver.has(v) || fresh.includes(v))) { v = newName(v); mu.set(raw, v) } // 重複使用：換成沒用過的，之後一致地替換
           } else if (ban.has(v)) bad(`${c.noun} 不是新的值`)
           if (ban.unk) bad(`資料裡有不知道的值，不能確定 ${c.noun} 是新的`)
           if (name || typeof v === 'number') fresh.push(v)

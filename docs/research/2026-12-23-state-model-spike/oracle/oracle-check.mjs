@@ -789,7 +789,8 @@ const lim = (name, a, x, yes) => { if (a) check(`${name}：limits ${yes ? '有' 
   // fresh 的整數永遠不重複：一次一筆，做完刪掉再開
   const fr = (idt, init = []) => [items(idt, init), noun('no', idt), op('mk', [], ok(['items'], { choices: [{ noun: 'no', fresh: true }] }), no()), cond('mk', eq(count('items'), L(0))), eff('mk', { items: add({ no: N('no'), k: L(false) }) }), op('rm', [], ok(['items'])), eff('rm', { items: remove() })]
   t('1.1 fresh 的整數不重複', [...fr(Z), noun('p', Z), claim({ kind: 'absence', for: ['p'], after: hap('mk', 'ok', { no: N('p') }), never: hap('mk', 'ok', { no: N('p') }) })], { v: 'holds', vacuous: false }, { size: 1 })
-  t('1.1 fresh 的整數不撞起始值', [...fr(Z, [{ no: '5', k: false }]), claim({ kind: 'invariant', assert: not(hap('mk', 'ok', { no: L(5) })) })], 'holds', { size: 1 })
+  // 起始值只在還留在資料裡時避開（整數不避開寫死的）：rm 之後就挑得到
+  t('1.1 fresh 的整數，起始值刪掉之後挑得到', [...fr(Z, [{ no: '5', k: false }]), claim({ kind: 'invariant', assert: not(hap('mk', 'ok', { no: L(5) })) })], { v: 'fails', len: 2 }, { size: 1 })
   // 沒有上限的不會用完；上下限都有寫的（1、2）開第三次就用完 → 挑不到，之後都不知道
   const c1 = claim({ kind: 'invariant', assert: o('lte', count('items'), L(1)) })
   t('1.1 自動遞增的編號不會用完', [...fr(int(1)), c1], 'holds', { size: 1 })
@@ -2335,13 +2336,13 @@ const If = (condition, then, other) => ({ op: 'if', condition, then, else: other
   t('fresh 有不知道的值，可能挑不到', blur(E('A'), ...tie), 'unfinished')
   t('fresh 不知道的值在別組，沒有影響', blur(E('A')), 'holds')
 
-  // 用不完的照舊：不管是哪一個名詞，和這次的參數、規格裡寫出來的都不同
+  // 用不完的照舊：不管是哪一個名詞，和這次的參數都不同
   const mix = (q, x) => [noun('q', q), noun('x', x), noun('a', opt(x), nul), noun('b', opt(q), nul), op('go', ['q'], ok(['a', 'b'], fr('x')), no()), cond('go', not(pre('a'))), eff('go', { a: N('x'), b: N('q') }), inv(any(not(pre('a')), o('lt', N('a'), N('b')), o('gt', N('a'), N('b'))))]
   t('fresh 用不完的整數，和別的名詞的參數也不同', mix(int(), int(1)), 'holds')
   t('fresh 用得完的整數，和不同組的參數可以相同', mix(nine, nine), { v: 'fails', len: 1 }, { maxStates: 500 })
   const upTo = x => [noun('x', x), noun('a', opt(x), nul), op('go', [], ok(['a'], fr('x')), no()), cond('go', not(pre('a'))), choice('go', o('lte', N('x'), L(3))), eff('go', { a: N('x') }), reach(o('gte', N('a'), L(3)))].map(b => b.data.key === 'a' ? noun('a', x, { initial: '1' }) : b).filter(b => b.data.anchors?.[0].kind !== 'condition')
   t('fresh 用得完的挑得到規格裡寫的 3', upTo(nine), 'holds', { maxStates: 1000 })
-  t('fresh 用不完的挑不到規格裡寫的 3', upTo(int(1)), 'unfinished')
+  t('fresh 用不完的整數也挑得到規格裡寫的 3', upTo(int(1)), 'holds')
 
   // ── 七處定案的規則（2026-12-27）──
   // 用不用得完：boolean 算用得完；ref 看它指的識別欄位
@@ -2364,14 +2365,57 @@ const If = (condition, then, other) => ({ op: 'if', condition, then, else: other
   t('fresh ref 指到 enum，和比過的一樣也挑得到', lit(AB, { literal: { type: 'enum', value: 'A' } }), { v: 'holds', len: 1 })
   t('fresh ref 指到 text，和比過的一樣就挑不到', lit(T, L('A')), 'fails')
 
-  // 用不完的避開規格裡寫出來的，只算和它有關的。a + 1 = 2 就是 a 是 1，沒有拿 a 和 1 比
+  // 用不完的整數不避開規格裡寫死的，不管怎麼用到它；起始值還在資料裡時照「現在資料裡的」算。a + 1 = 2 就是 a 是 1
   const pick1 = (...more) => [noun('x', int(1)), noun('a', opt(int(1)), nul), noun('n', int(0), { initial: '0' }), noun('m', int(0), { initial: '0' }), op('go', [], ok(['a', 'n'], fr('x')), no()), cond('go', not(pre('a'))), eff('go', { a: N('x'), n: plus1('n') }), ...more, reach(all(pre('a'), eq(o('add', N('a'), L(1)), L(2))))]
   t('fresh 用不完的，只拿來計算的 1 挑得到', pick1(), { v: 'holds', len: 1 })
   t('fresh 用不完的，存進別的名詞的 1 挑得到', pick1(...dead('j', [], { m: L(1) })), { v: 'holds', len: 1 })
-  t('fresh 用不完的，存進同一組的 1 挑不到', pick1(...dead('j', [], { a: L(1) })), 'unfinished')
-  t('fresh 用不完的，和同一組比過的 1 挑不到', pick1(op('j', ['x'], ok(), no()), cond('j', eq(N('x'), L(1)))), 'unfinished')
-  t('fresh 用不完的，with 傳進同一組的 1 挑不到', pick1(rule({ expression: { claims: { other: { kind: 'invariant', assert: not(hap('go', 'ok', { x: L(1) })) } } } })), 'unfinished')
+  t('fresh 用不完的，存進同一組的 1 挑得到', pick1(...dead('j', [], { a: L(1) })), { v: 'holds', len: 1 })
+  t('fresh 用不完的，和同一組比過的 1 挑得到', pick1(op('j', ['x'], ok(), no()), cond('j', eq(N('x'), L(1)))), { v: 'holds', len: 1 })
+  t('fresh 用不完的，with 傳進同一組的 1 挑得到', pick1(rule({ expression: { claims: { other: { kind: 'invariant', assert: not(hap('go', 'ok', { x: L(1) })) } } } })), { v: 'holds', len: 1 })
   t('fresh 用不完的，同一組的起始值挑不到', pick1(noun('s', int(1), { initial: '1' }), op('j', ['x'], ok(), no()), cond('j', eq(N('x'), N('s')))), 'unfinished')
+
+  // 寫死的整數挑得到，可是其他要避開的照樣避開。只比相等的照名字處理（named），另外比過大小的照數字處理
+  const oid = noun('orderId', int(1)), abs = (after, never) => claim({ kind: 'absence', after, never }), one1 = { orderId: L(1) }
+  for (const [w, big] of [['照名字', []], ['照數字', dead('j', ['orderId'], {}).concat(cond('j', o('lt', N('orderId'), L(2))))]]) {
+    const ord = (type, init = []) => [noun('orderId', type), noun('orders', list('id', { id: type }), { initial: init }), noun('k', int(0), { initial: '0' }), op('add', [], ok(['orders', 'k'], fr('orderId')), no()), cond('add', o('lt', N('k'), L(2))), eff('add', { orders: add({ id: N('orderId') }), k: plus1('k') }), ...big], sz = { size: 3 }
+    const wipe = [op('wipe', [], ok(['orders'])), eff('wipe', { orders: remove() })], no1 = inv(not(some('orders', eq(F('id'), L(1)))))
+    t(`編號永遠不是 1，${w}`, [...ord(int(1)), no1], { v: 'fails', len: 1 }, sz)
+    t(`編號永遠不是 1，型別從 2 開始，${w}`, [...ord(int(2)), no1], 'holds', sz)
+    t(`挑過 1，刪掉之後也不能再挑，${w}`, [...ord(int(1)), ...wipe, abs(hap('add', 'ok', one1), hap('add', 'ok', one1))], 'holds', sz)
+    tn(`挑過 1，刪掉之後也不能再挑，另外有用名字指出來的主體，${w}`, [...ord(int(1)).map(b => ['orders', 'k'].includes(b.data.key) ? { ...b, data: { ...b.data, ...sys } } : b), ...wipe, noun('who', T), noun('seen', B, { initial: false, ...perN('who') }), op('see', ['who'], ok(['seen'])), eff('see', { seen: L(true) }), abs(hap('add', 'ok', one1), hap('add', 'ok', one1))], 'holds', sz)
+    t(`起始值 1 還在資料裡，挑不到，${w}`, [...ord(int(1), [{ id: '1' }]), inv(not(hap('add', 'ok', one1)))], 'holds', sz)
+    t(`起始值 1 刪掉之後挑得到，${w}`, [...ord(int(1), [{ id: '1' }]), ...wipe, reach(hap('add', 'ok', one1))], { v: 'holds', len: 2 }, sz)
+    // 別的名詞的參數、同一個結果挑的、以前挑過的 1，也都要避開
+    const q = noun('q', int(1)), two = (ps, r) => [oid, q, noun('k', int(0), { initial: '0' }), op('two', ps, ok(['k'], r), no()), cond('two', o('lt', N('k'), L(2))), eff('two', { k: plus1('k') }), ...big], both1 = { q: L(1), ...one1 }
+    t(`這次呼叫的別的參數是 1，挑不到 1，${w}`, [...two(['q'], fr('orderId')), inv(not(hap('two', 'ok', both1)))], 'holds')
+    t(`這次呼叫的別的參數是 2，挑得到 1，${w}`, [...two(['q'], fr('orderId')), inv(not(hap('two', 'ok', { ...both1, q: L(2) })))], { v: 'fails', len: 1 })
+    t(`同一個結果別的 fresh 是 1，${w}`, [...two([], fr('orderId', 'q')), inv(not(hap('two', 'ok', both1)))], 'holds')
+    t(`同一個結果別的不是 fresh 的是 1，${w}`, [...two([], { choices: [{ noun: 'orderId', fresh: true }, { noun: 'q' }] }), inv(not(hap('two', 'ok', both1)))], 'holds')
+    const then = [op('pq', [], ok(['k'], fr('q')), no()), cond('pq', o('lt', N('k'), L(2))), eff('pq', { k: plus1('k') })]
+    t(`別的名詞以前挑過 1，${w}`, [...two([], fr('orderId')), ...then, abs(hap('pq', 'ok', { q: L(1) }), hap('two', 'ok', one1))], 'holds')
+    t(`別的名詞以前挑過 2，${w}`, [...two([], fr('orderId')), ...then, abs(hap('pq', 'ok', { q: L(2) }), hap('two', 'ok', one1))], { v: 'fails', len: 2 })
+    // 重放
+    const R = (type, ...more) => [noun('orderId', type), noun('orders', list('id', { id: type }), { initial: [], ...sys }), op('add', [], ok(['orders'], fr('orderId'))), eff('add', { orders: add({ id: N('orderId') }) }), ...big, ...more], go = v => ({ kind: 'call', operation: 'add', params: {}, choices: { orderId: v }, outcome: 'ok' }), wp = { kind: 'call', operation: 'wipe', params: {}, choices: {}, outcome: 'ok' }, s1 = { start: { nouns: {}, for: {} } }
+    rn(`重放 挑到寫死的 1，${w}`, R(int(1), no1), { ...s1, steps: [go(1)] }, true)
+    rn(`重放 型別從 2 開始，挑到 1，${w}`, R(int(2), no1), { ...s1, steps: [go(1)] }, false)
+    rn(`重放 1 還在資料裡又挑 1，${w}`, R(int(1), inv(not(all(o('gte', count('orders'), L(2)), some('orders', eq(F('id'), L(1))))))), { ...s1, steps: [go(1), go(1)] }, false)
+    rn(`重放 1 還在資料裡，挑 2，${w}`, R(int(1), inv(not(all(o('gte', count('orders'), L(2)), some('orders', eq(F('id'), L(1))))))), { ...s1, steps: [go(1), go(2)] }, true)
+    rn(`重放 挑過 1 刪掉再挑 1，${w}`, R(int(1), ...wipe, abs(hap('wipe', 'ok'), some('orders', eq(F('id'), L(1))))), { ...s1, steps: [go(1), wp, go(1)] }, false)
+    rn(`重放 刪掉別的再挑 1，${w}`, R(int(1), ...wipe, abs(hap('wipe', 'ok'), some('orders', eq(F('id'), L(1))))), { ...s1, steps: [go(5), wp, go(1)] }, true)
+  }
+  t('n <= 3 而且 n >= 3，fresh 挑得到 3', [noun('x', int(1)), noun('a', opt(int(1)), nul), op('go', [], ok(['a'], fr('x')), no()), cond('go', not(pre('a'))), eff('go', { a: N('x') }), reach(all(pre('a'), o('lte', N('a'), L(3)), o('gte', N('a'), L(3))))], { v: 'holds', len: 1 })
+  // 指到這種整數識別欄位的 ref 也一樣
+  for (const [min, want] of [[1, { v: 'fails', len: 1 }], [2, 'holds']]) {
+    t(`fresh ref 指到用不完的整數，從 ${min} 開始`, [noun('orders', list('id', { id: int(min) }), { initial: [] }), noun('r', { type: 'ref', list: 'orders' }), op('add', [], ok(['orders'], fr('r')), no()), cond('add', eq(count('orders'), L(0))), eff('add', { orders: add({ id: N('r') }) }), inv(not(some('orders', eq(F('id'), L(1)))))], want)
+  }
+  // 編號不會是 0 要寫 min: 1
+  for (const [min, want] of [[undefined, { v: 'fails', len: 1 }], [1, 'holds']]) t(`編號不是 0，min ${min ?? '沒寫'}`, [noun('x', int(min)), noun('a', opt(int(min)), nul), op('go', [], ok(['a'], fr('x')), no()), cond('go', not(pre('a'))), eff('go', { a: N('x') }), inv(any(not(pre('a')), not(eq(N('a'), L(0)))))], want)
+  // 整數以外的用不完型別照舊避開有關的：時間點
+  { const day = { literal: { type: 'instant', value: '2026-01-02T00:00:00Z' } }, at2 = (...more) => [noun('now', I, { outside: 'increasing' }), noun('x', I), noun('a', opt(I), nul), op('go', [], ok(['a'], fr('x')), no()), cond('go', not(pre('a'))), eff('go', { a: N('x') }), ...more]
+    t('fresh 時間點避開有關的日期', at2(inv(any(not(pre('a')), not(eq(N('a'), day))))), 'holds', { tickSeconds: 3600 })
+    t('不是 fresh 的時間點不避開', at2(inv(any(not(pre('a')), not(eq(N('a'), day))))).map(b => b.data.key === 'go' ? op('go', [], ok(['a'], { choices: [{ noun: 'x' }] }), no()) : b), 'fails', { tickSeconds: 3600 }) }
+  // 文字照舊：寫出來的 "vip" 不會被挑到
+  t('fresh 文字照舊避開寫出來的', [noun('x', T), noun('a', opt(T), nul), op('go', [], ok(['a'], fr('x')), no()), cond('go', not(pre('a'))), eff('go', { a: N('x') }), inv(any(not(pre('a')), not(eq(N('a'), L('vip')))))], 'holds')
 
   // 名字也一樣：別組寫出來的 "vip" 挑得到，同一組寫出來的挑不到
   const nameP = (...more) => [noun('x', T), noun('a', opt(T), { initial: null, ...sys }), noun('c', T, { initial: 'other', ...sys }), op('go', [], ok(['a'], fr('x')), no()), cond('go', not(pre('a'))), eff('go', { a: N('x') }), ...more, reach(pre('a'))], took = { start: { nouns: {}, for: {} }, steps: [{ kind: 'call', operation: 'go', params: {}, choices: { x: 'vip' }, outcome: 'ok' }] }
