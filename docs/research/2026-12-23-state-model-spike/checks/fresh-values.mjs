@@ -14,6 +14,7 @@ const free=(key,{params=[],pick,set})=>[{kind:'operation',data:{key,params,outco
 const both=(a,b)=>op('all',op('isPresent',n(a)),op('isPresent',n(b)),op('eq',n(a),n(b))),apart=(a,b)=>say('invariant',not(both(a,b)));
 const rowsOf=N('jobs',{type:'list',identity:'id',fields:{id:A,who:opt(A)}},{initial:[],per:'system'}),who=x=>({jobs:{edit:{change:{as:'j',where:lit('boolean',true),set:{who:x}}}}}),addRow={jobs:{edit:{add:[{record:{id:n('y'),who:{absent:true}}}]}}};
 const ref={type:'ref',list:'jobs'},cntUp=[N('cnt',Id,{initial:'1',per:'system'}),...free('tick',{set:{cnt:op('add',n('cnt'),lit('integer','1'))}})],one=say('reachability',op('all',op('isPresent',n('m')),op('lt',n('m'),lit('integer','2'))));
+const Id2={type:'integer',min:'2'},i1=v=>lit('integer',String(v)),oid=(t,bad)=>[N('x',t),keep('m',t),...free('a',{pick:[fr('x')],set:{m:n('x')}}),say('invariant',not(op('all',op('isPresent',n('m')),bad)))];
 /** 房間 v 間，book 用 fresh 挑一間加進 rows；most 是條件寫的最多幾筆 */
 const book=(v,most,max)=>[N('room',E(...'ABCDEFGHI'.slice(0,v))),N('rows',{type:'list',identity:'id',...(max?{maxItems:max}:{}),fields:{id:E(...'ABCDEFGHI'.slice(0,v))}},{initial:[],per:'system'}),F('f'),{kind:'operation',data:{key:'book',params:[],outcomes:[{key:'full',kind:'failure',changes:[]},{key:'ok',kind:'success',changes:['rows','f'],choices:[fr('room')]}]}},{kind:'rule',data:{anchors:[...(most?[{operationId:'book',kind:'condition',outcome:'full',predicate:'few'}]:[]),{operationId:'book',kind:'effect',outcome:'ok'}],expression:{predicates:{few:{predicate:op('lt',{op:'count',list:'rows',as:'r'},lit('integer',String(most??1)))}},effects:[{outcome:'ok',set:{f:lit('boolean',true),...add('rows','room')}}]}}},C('f')];
 /** 每輛車只能占一間 */
@@ -65,7 +66,7 @@ const Q=[
  ['同上，挑兩次','§1.1',G(N('x',ref),list(A),...u(add('jobs','x')),...v({pick:[fr('x')],set:add('jobs','x')}),C('f','g')),'沒有查完'],
  ['fresh 挑 ref，識別欄位是文字：用不完','§1.1',G(N('x',ref),list(X),...u(add('jobs','x')),...v({pick:[fr('x')],set:add('jobs','x')}),C('f','g')),'成立'],
  ['加一的 1 不擋編號 1，無關的計數器起始是 1 也不擋','§1.1',[N('x',Id),keep('m',Id),F('f'),...cntUp,...u({m:n('x')}),one],'成立'],
- ['拿編號和 1 比過：挑不到 1','§1.1',[N('x',Id),keep('m',Id),F('f'),F('g'),...cntUp,...u({m:n('x')}),...O('v','g',{}).map(z=>z.kind==='rule'?{...z,data:{...z.data,expression:{...z.data.expression,predicates:{pv:{predicate:op('all',not(n('g')),op('isPresent',n('m')),op('eq',n('m'),lit('integer','1')))}}}}}:z),say('reachability',op('all',op('isPresent',n('m')),op('lt',n('m'),lit('integer','2')),op('any',n('g'),not(n('g')))))],'沒有查完'],
+ ['拿編號和 1 比過：照樣挑得到 1（2026-12-27 從沒有查完改的，§1.1「不避開規格裡寫出來的值」）','§1.1',[N('x',Id),keep('m',Id),F('f'),F('g'),...cntUp,...u({m:n('x')}),...O('v','g',{}).map(z=>z.kind==='rule'?{...z,data:{...z.data,expression:{...z.data.expression,predicates:{pv:{predicate:op('all',not(n('g')),op('isPresent',n('m')),op('eq',n('m'),lit('integer','1')))}}}}}:z),say('reachability',op('all',op('isPresent',n('m')),op('lt',n('m'),lit('integer','2')),op('any',n('g'),not(n('g')))))],'成立'],
  ['同一個結果：fresh 的 x 在前，y 不是 fresh','§1.1',[N('x',X),N('y',X),keep('m',X),keep('k',X),...free('a',{pick:[fr('x'),{noun:'y'}],set:{m:n('x'),k:n('y')}}),apart('m','k')],'成立'],
  ['同一個結果：y 在前，fresh 的 x 在後','§1.1',[N('x',X),N('y',X),keep('m',X),keep('k',X),...free('a',{pick:[{noun:'y'},fr('x')],set:{m:n('x'),k:n('y')}}),apart('m','k')],'成立'],
  ['同一個結果，用得完、不同組：可以一樣','§1.1',[N('x',I9),N('y',I9),keep('m',I9),keep('k',I9),...free('a',{pick:[fr('x'),{noun:'y'}],set:{m:n('x'),k:n('y')}}),apart('m','k')],'不成立'],
@@ -77,6 +78,18 @@ const Q=[
  ['房間 4 間，maxItems 是 2，條件也擋在 2：是規格寫的，不算被擋下來','§5.1',book(4,2,2),'成立'],
  ['房間 2 間，每輛車占一間：會用完','§5.1',park(2),'沒有查完'],
  ['房間 9 間，每輛車占一間：放不到那麼多車','§5.1',park(9),'沒有查完'],
+ ['編號永遠不是 1：從 1 遞增的真的會是 1','§1.1',oid(Id,op('eq',n('m'),i1(1))),'不成立'],
+ ['同上，型別寫 min: 2','§1.1',oid(Id2,op('eq',n('m'),i1(1))),'成立'],
+ ['編號不是 0，型別沒有寫下限','§1.1',oid({type:'integer'},op('eq',n('m'),i1(0))),'不成立'],
+ ['編號不是 0，型別寫 min: 1','§1.1',oid(Id,op('eq',n('m'),i1(0))),'成立'],
+ ['比大小，剛好等於 3','§1.1',oid(Id,op('all',op('gte',n('m'),i1(3)),op('lte',n('m'),i1(3)))),'不成立'],
+ ['同上，型別寫 min: 4','§1.1',oid({type:'integer',min:'4'},op('all',op('gte',n('m'),i1(3)),op('lte',n('m'),i1(3)))),'成立'],
+ ['文字編號永遠不是 a：照舊避開','§1.1',oid(X,op('eq',n('m'),lit('text','a'))),'成立'],
+ ['起始值還在資料裡：挑不到','§1.1',[N('old',Id,{initial:'1',per:'system'}),N('x',Id),keep('m',Id),...free('a',{pick:[fr('x')],set:{m:n('x')}}),...free('w',{params:['x'],set:{old:n('old')}}),say('invariant',op('any',not(op('isPresent',n('m'))),op('neq',n('m'),n('old'))))],'成立'],
+ ['編號用過 1，刪掉之後不會再是 1','§1.1',[N('x',Id),keep('m',Id),keep('k',Id),...free('a',{pick:[fr('x')],set:{k:n('m'),m:n('x')}}),say('invariant',not(op('all',op('isPresent',n('m')),op('isPresent',n('k')),op('eq',n('m'),i1(1)),op('eq',n('k'),i1(1)))))],'成立'],
+ ['ref 指到整數編號的清單：新的一筆也可以是 1','§1.1',[N('x',{type:'ref',list:'jobs'}),list(Id),...free('a',{pick:[fr('x')],set:add('jobs','x')}),say('invariant',not({op:'exists',list:'jobs',as:'j',where:op('eq',{field:'id',of:'j'},i1(1))}))],'不成立'],
+ ['超出 maxItems，也超出檢查的筆數：不合型別','§5.1',[F('f'),N('x',X),N('jobs',{type:'list',identity:'id',maxItems:2,fields:{id:X}},{initial:[],per:'system'}),...free('a',{pick:[fr('x')],set:add('jobs','x')}),say('invariant',op('any',op('gte',{op:'count',list:'jobs',as:'j'},i1(0)),n('f')))],'沒有查完'],
+ ['文字有拿來比先後，fresh 照樣不會重複','§1.1',[N('x',X),N('z',X),keep('m',X),keep('k',X),...O('a','f',{params:['z'],pick:[fr('x')],set:{k:n('m'),m:n('x')}}).map(z=>z.kind==='rule'?{...z,data:{...z.data,expression:{...z.data.expression,predicates:{pa:{predicate:op('lt',n('z'),lit('text','m'))}},effects:[{outcome:'ok',set:{k:n('m'),m:n('x')}}]}}}:z).map(z=>z.kind==='operation'?{...z,data:{...z.data,outcomes:z.data.outcomes.map(q=>({...q,changes:q.changes.filter(c=>c!=='f')}))}}:z),apart('m','k')],'成立'],
 ];
 const word={holds:'成立',fails:'不成立',unfinished:'沒有查完'};let wrong=0,differ=0
 for(const[name,where,b,want,note]of Q){const r=await check(load(b),'c',{pm:false,stages:true,size:2,maxStates:20000,maxMs:9000}),o=word[truth(b,'c',{},{subjects:2,size:2,ms:9000,maxStates:20000}).verdict],got=(r.notes??[]).find(x=>x.startsWith('不同的編號'))??'',ok=r.verdict===want&&(note===undefined||got===note);if(!ok)wrong++;if(o!==want)differ++;console.log(`${ok?o===want?' ✔':' ✗':'✘ '} ${where} ${name}：要 ${want}，引擎 ${r.verdict}${r.why?`（${r.why}）`:''}，第 ${r.stage} 段${note===undefined||got===note?'':`，提醒「${got}」`}；驗算 ${o}`)}

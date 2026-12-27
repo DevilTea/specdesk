@@ -58,6 +58,8 @@ const Q=[
  ['主張讀不到車的狀態，每小時開車不相關：照 §6 的例外，不管它做不做得完','§6',timed({top:null,c:{kind:'invariant',assert:not(n('late'))}}),'不成立'],
  ['同上，之後可能的走法也都沒有反例','§5.1',timed({top:null,c:{kind:'invariant',assert:op('any',n('late'),not(n('late')))}}),'成立'],
  ['車要有人先停過才需要每小時洗：沒動過的做不到，照一般的期限','§5.1',timed({top:null}).map(z=>z.kind==='lifecycle'?{...z,data:{...z.data,states:{idle:{on:{park:'off'}},off:{on:{drive:'off'}}}}}:z),'成立'],
+ ['每小時都要開，規格沒有讀時間：一直開下去的走法，時間過不了一小時','§5.1',timed({top:null,c:{kind:'eventually',assert:state('off')}}).filter(z=>!['now','since','late','begin','mark'].includes(z.data.key)&&!z.data.anchors?.some(a=>['begin','mark'].includes(a.operationId))),'沒有查完'],
+ ['同上，沒有期限','§3.4',JSON.parse(JSON.stringify(timed({top:null,c:{kind:'eventually',assert:state('off')}})).replaceAll(',"within":"PT1H"','')).filter(z=>!['now','since','late','begin','mark'].includes(z.data.key)&&!z.data.anchors?.some(a=>['begin','mark'].includes(a.operationId))),'不成立'],
  ['車由操作建立：任何時刻都只有有限個','§5.1',[...timed({top:null}),O('buy',[],yes([],{creates:'car'}))],'成立'],
  ...['eventually','any-one','recoverability','hourly'].map(k=>[`car-over-${k}`,'§5.3',JSON.parse(readFileSync(new URL(`../compare/cases/car-over-${k}.json`,import.meta.url),'utf8')),k==='eventually'?'不成立':'沒有查完']),
  ['同上，準備沒列是哪一個帳號：可以一直是同一個','§3.1',chainAcc({prep:{}}),'不成立'],
