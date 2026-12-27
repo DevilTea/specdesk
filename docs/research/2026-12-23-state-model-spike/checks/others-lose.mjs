@@ -1,0 +1,16 @@
+// 別的主體做了會走到「不知道會變成什麼」（§1.5）的操作，就算和主張看不到關係，也不能略過。答案照文件手推，引擎的兩種求值器和驗算都要相同。
+// 第 1 題是隨機對照編號 943 縮小的：prototype 原本把 poke 整個略過，說成立。第 2 題的 revoke 只在 active 才做，事件一定可用，所以略過是對的。第 3 題多一個讀別的主體資料的條件：產品的求值器只要有一個值不知道，整個條件就不知道，看不出一定是 active，所以要走到第 3 段才成立，多一項「每一種主體最多幾個」的限定；prototype 自己的求值在第 1 段就成立。第 4 題是別的主體可能挑不到值。
+import { load, check } from '../engine/model.mjs'; import { truth } from '../oracle/oracle.mjs'
+const n=noun=>({noun}),op=(o,...args)=>({op:o,args}),i=v=>({literal:{type:'integer',value:String(v)}}),b=v=>({literal:{type:'boolean',value:v}}),st=(l,...s)=>({state:{lifecycleId:l},in:s}),V={holds:'成立',fails:'不成立',unfinished:'沒有查完'}
+const N=(key,type,x={})=>({kind:'noun',data:{key,type,...x}}),O=(key,params,...outcomes)=>({kind:'operation',data:{key,params,outcomes}}),Q=(key,changes,x={})=>({key,kind:key==='no'?'failure':'success',changes,...x}),R=(anchors,expression={})=>({kind:'rule',data:{anchors,expression}}),A=(operationId,kind,outcome,predicate)=>({operationId,kind,...(outcome?{outcome}:{}),...(predicate?{predicate}:{})}),life=(key,states)=>({kind:'lifecycle',data:{key,initial:Object.keys(states)[0],states}})
+const order=life('order',{open:{on:{ship:'sent'}},sent:{type:'final'}}),token=life('token',{active:{on:{stop:'dead'}},dead:{on:{}}})
+// 主張說的是訂單；done 讀到 token 的狀態，所以 token 也相關
+const done=[O('done',[],Q('no',[]),Q('ok',[],{events:[{lifecycleId:'order',event:'ship',whenUnavailable:'no'}]})),R([A('done','condition','no','alive')],{predicates:{alive:{predicate:st('token','active')}}})],claim={kind:'rule',data:{expression:{claims:{c:{kind:'invariant',assert:st('order','open','sent')}}}}}
+const cases=[
+ ['事件不可用，沒有寫 whenUnavailable',[order,token,...done,O('poke',[],Q('ok',[],{events:[{lifecycleId:'token',event:'stop'}]})),claim],'沒有查完'],
+ ['只在 active 才觸發，事件一定可用',[order,token,...done,O('revoke',[],Q('no',[]),Q('ok',[],{events:[{lifecycleId:'token',event:'stop'}]})),R([A('revoke','condition','no','on')],{predicates:{on:{predicate:st('token','active')}}}),claim],'成立'],
+ ['只在 active、而且另一個條件也成立才觸發',[order,token,...done,N('left',{type:'integer',min:'0',max:'1'},{initial:'0',per:{lifecycleId:'token'}}),O('revoke',[],Q('no',[]),Q('ok',['left'],{events:[{lifecycleId:'token',event:'stop'}]})),R([A('revoke','condition','no','on'),A('revoke','effect','ok')],{predicates:{on:{predicate:op('all',st('token','active'),op('lt',n('left'),i(1)))}},effects:[{outcome:'ok',set:{left:i(1)}}]}),claim],'成立'],
+ ['挑的值沒有一個符合限制',[order,token,...done,N('left',{type:'integer',min:'0',max:'1'},{initial:'0',per:{lifecycleId:'token'}}),N('pick',{type:'integer',min:'0',max:'1'}),O('take',[],Q('ok',['left'],{choices:[{noun:'pick'}],events:[{lifecycleId:'token',event:'stop',whenUnavailable:'none'}]}),Q('none',[],{kind:'failure'})),R([A('take','choice','ok','fits'),A('take','effect','ok')],{predicates:{fits:{predicate:op('lt',n('pick'),n('left'))}},effects:[{outcome:'ok',set:{left:n('pick')}}]}),claim],'沒有查完'],
+];let bad=0
+for(const[t,batch,want]of cases){const r=[],where=[];for(const pm of[false,true]){const q=await check(load(batch),'c',{pm,stages:true});r.push(q.verdict);where.push(q.stage)}r.push(V[truth(batch,'c',{},{size:1,subjects:2}).verdict]);const ok=r.every(v=>v===want);if(!ok)bad++;console.log(ok?'✔':'✘',t,'→',want,'｜prototype、產品的求值器、驗算：',r.join('、'),'｜第幾段：',where.join('、'))}
+console.log(bad?`${bad} 題不對`:'全部符合')

@@ -1,0 +1,10 @@
+4	A4	消失過的名字還當成同一個	81001–81300	3	第 3 份抓到（seed 81003 eventually 成立）：驗算（1 個）說 fails 有一種公平的走法，when 成立之後 assert 一直不成立（32 個狀態，一格 —）{"start":{"nouns":{"flag":false,"jobs":[]},"for":{}},"steps":[],"loop":[{"kind":"call","operation":"addJob","params":{},"choice
+8	B6	時間點參數不試前後一格	82001–82300	4	第 4 份抓到（seed 82004 absence 成立）：驗算（1 個）說 fails after 之後發生了 never（8 個狀態，一格 360360）{"start":{"nouns":{"mark":null,"now":0},"for":{},"now":0},"steps":[{"kind":"call","operation":"book","params":{"when":-360360},"choices":{},
+10	§5.2	寫死日期時，只從日期之後開始	83001–83300	4	第 4 份抓到（seed 83004 absence 成立）：驗算（1 個）說 fails after 之後發生了 never（20 個狀態，一格 360360）{"start":{"nouns":{"closesAt":2882880,"flag":false,"now":2522520},"for":{},"now":2522520},"steps":[{"kind":"call","operation":"join","param
+22	§1.3	別的主體要先有人建立，卻當成確定	84001–84300	2	第 2 份抓到（seed 84002 recoverability 成立）：驗算（1 個）說 unfinished 試過的走法到不了 assert（1 個狀態，一格 —）
+24	§5.1	不看放幾個主體的門檻	85001–85300	10	第 10 份抓到（seed 85010 invariant 成立）：放大到 3 個主體就不成立：走得到不成立的時刻
+28	§6	被省略的 ref 指到的那一筆可能不在，不查	86001–86300	5	第 5 份抓到（seed 86005 invariant 成立）：驗算（1 個）說 unfinished assert 有不知道的時刻，或只靠推不出來的一步不成立（59 個狀態，一格 —）
+29	§6	省略資料之後，忘了操作還碰到別種主體	87001–87300	63	第 63 份抓到（seed 87063 eventually 成立）：驗算（1 個）說 fails 有一種公平的走法，when 成立之後 assert 一直不成立（8 個狀態，一格 —）{"start":{"nouns":{},"for":{},"subjects":{"order":1}},"steps":[{"kind":"event","lifecycleId":"order","event":"hold"}],"loop":[]
+30	§6	主張讀到的名詞靠省略的資料算出來，不查	88001–88300	5	第 5 份抓到（seed 88005 invariant 成立）：驗算（1 個）說 unfinished assert 有不知道的時刻，或只靠推不出來的一步不成立（4 個狀態，一格 —）
+31	§1.5	挑值的限制不知道，還當成一定挑得到	89001–89300	10	第 10 份抓到（seed 89010 invariant 成立）：驗算（1 個）說 unfinished assert 有不知道的時刻，或只靠推不出來的一步不成立（4 個狀態，一格 —）
+32	§1.1	清單不知道有沒有任何一筆，ref 參數還當成給得出來	90001–90300	7	第 7 份抓到（seed 90007 recoverability 成立）：驗算（1 個）說 fails 走得到、when 成立，之後怎麼走都到不了 assert（1 個狀態，一格 —）{"start":{"nouns":{"flag":false,"jobs":[]},"for":{}},"steps":[]}

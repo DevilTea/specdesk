@@ -1,0 +1,20 @@
+import { n,f,op,int,en,dur,bool,eq,not,all,any,T,Int,Nat,Inst,Dur,list,enumT,Bool,noun,rule,operation,A,ok,bad,happens,st,eff,cond,must,claim,run } from './b.mjs'
+console.log('== 8 有保證的操作，結果是「失敗但有改東西」')
+run('次數用完那一次回失敗並觸發「轉人工」，最後一定轉人工',[{kind:'lifecycle',data:{key:'payment',initial:'refundOwed',states:{refundOwed:{on:{escalate:'manual'}},manual:{type:'final'}}}},operation('sendRefund',[],[bad('notOwed'),bad('attemptsUsedUp',{events:[{lifecycleId:'payment',event:'escalate',whenUnavailable:'notOwed'}]}),ok('refunded')]),noun('attempts',Nat,{initial:'3'}),cond('sendRefund','attemptsUsedUp','left',op('lt',n('attempts'),int(3))),must('sendRefund'),claim({kind:'eventually',when:st('payment','refundOwed'),assert:st('payment','manual')})])
+console.log('== 13 for 列兩個名字')
+const people=[noun('friends',list({a:T,b:T},{identity:'a'}),{initial:[]}),noun('x',T),noun('y',T),noun('p',T),noun('q',T),operation('add',['x','y'],[bad('dup'),ok('added',['friends'])]),cond('add','dup','new',not({op:'exists',list:'friends',as:'r',holds:eq(f('r','a'),n('x'))})),eff('add','added',{friends:{edit:{add:[{record:{a:n('x'),b:n('y')}}]}}})]
+run('對每一對 p、q：p 不會連到「不是 p 的 q」',[...people,claim({kind:'invariant',for:['p','q'],assert:not({op:'exists',list:'friends',as:'r',holds:all(eq(f('r','a'),n('p')),eq(f('r','b'),n('q')),op('neq',n('p'),n('q')))})})],{names:2})
+console.log('== 14 保證沒有跟著 for 的那個值')
+const jobs=[noun('orders',list({id:T,buyer:T,open:Bool},{identity:'id'}),{initial:[]}),noun('newId',T),noun('who',T),noun('customer',T),noun('orderId',T),operation('place',['who'],[ok('placed',['orders'],{choices:[{noun:'newId',fresh:true}]})]),eff('place','placed',{orders:{edit:{add:[{record:{id:n('newId'),buyer:n('who'),open:bool(true)}}]}}}),
+ operation('ship',['orderId'],[bad('notOpen'),ok('shipped',['orders'])]),cond('ship','notOpen','isOpen',{op:'exists',list:'orders',as:'o',holds:all(eq(f('o','id'),n('orderId')),f('o','open'))}),eff('ship','shipped',{orders:{edit:{remove:{as:'o',where:eq(f('o','id'),n('orderId'))}}}}),must('ship')]
+const has={op:'exists',list:'orders',as:'o',holds:eq(f('o','buyer'),n('customer'))}
+run('每個客人的訂單最後都會出貨（for 是客人，保證寫在 ship(orderId)）',[...jobs,claim({kind:'eventually',for:['customer'],when:has,assert:not(has)})],{names:2})
+console.log('== 15 設定只有一個值，標成證明')
+run('最多重試 maxAttempts（設定 3，型別是任意非負整數）→ 次數不超過 5',[noun('attempts',Nat,{initial:'0'}),noun('maxAttempts',Nat,{initial:'3'}),operation('tryIt',[],[bad('usedUp'),ok('tried',['attempts'])]),cond('tryIt','usedUp','left',op('lt',n('attempts'),n('maxAttempts'))),eff('tryIt','tried',{attempts:op('add',n('attempts'),int(1))}),claim({kind:'invariant',assert:op('lte',n('attempts'),int(5))})])
+console.log('== 上一輪第 9 項：用新的狀態模型跑')
+const credit=(once)=>[noun('total',Nat,{initial:'0'}),noun('charged',Bool,{initial:false}),noun('price',Int),operation('charge',['price'],[bad('notPositive'),...(once?[bad('already')]:[]),ok('done',['total','charged'])]),cond('charge','notPositive','positive',op('gte',n('price'),int(1))),...(once?[cond('charge','already','first',not(n('charged')))]:[]),eff('charge','done',{total:op('add',n('total'),n('price')),charged:bool(true)}),claim({kind:'invariant',assert:op('lte',n('total'),int(500))})]
+const r=run('合計不超過 500，可以收很多次',credit(false),{maxStates:20000});run('合計不超過 500，只能收一次',credit(true))
+console.log('== 16 沒寫起始值，用猜的起點')
+run('庫存沒寫 initial，prototype 從 1 開始：不會到 0',[noun('left',Nat),operation('take',[],[bad('none'),ok('taken',['left'])]),cond('take','none','some',op('gt',n('left'),int(0))),eff('take','taken',{left:op('sub',n('left'),int(1))}),claim({kind:'invariant',assert:op('gt',n('left'),int(0))})])
+console.log('== 17 時間沒有人在等就不走')
+run('發出之後一定會到「過了 2 小時」（只有一個設定的時間點）',[noun('now',Inst,{outside:'increasing'}),noun('startedAt',{...Inst,optional:true},{initial:null}),noun('d',Dur,{initial:'PT1H'}),operation('start',['now'],[bad('again'),ok('started',['startedAt'])]),cond('start','again','fresh1',not(op('isPresent',n('startedAt')))),eff('start','started',{startedAt:n('now')}),claim({kind:'eventually',when:op('isPresent',n('startedAt')),assert:all(op('isPresent',n('startedAt')),op('gte',n('now'),op('add',n('startedAt'),n('d'))))})])

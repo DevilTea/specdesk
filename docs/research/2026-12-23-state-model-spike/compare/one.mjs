@@ -1,0 +1,4 @@
+// 看一份隨機規格：引擎的結論、反例和可能的反例。用法：run.sh compare/one.mjs <編號>
+import { make } from './gen-subjects.mjs'; import { load, check, word, whole } from '../engine/model.mjs'
+const seed=+process.argv[2],kind=['invariant','reachability','recoverability','eventually','absence'][seed%5],r=await check(load(make(seed,kind).batch),'c',{size:1+seed%2,maxStates:3000,maxMs:3000,maxMany:2,grow:1,stages:true,pm:false}),line=x=>x&&whole(x).steps.map(word).join(' → ')+(x.loop?' ｜一直重複：'+(whole(x).loop.map(word).join(' → ')||'停在這裡'):'')
+console.log(seed,kind,r.verdict,r.why??'',`第 ${r.stage} 段，${r.states} 個狀態`,r.limits?.join('；'));console.log('反例',line(r.cex)??'—');console.log('可能',line(r.maybe)??'—');console.log('說的',r.said);console.log('提醒',r.notes?.join('；'));if(process.env.RAWCEX)console.log(JSON.stringify(r.cex))

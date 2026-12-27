@@ -3,7 +3,7 @@ import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../d
 import type { ContributedResource, DerivedIndex, IndexContributor, IndexedResource, ValidationContext, ValidationDiagnostic, ValidationLevel } from '../derived-index/index'
 import type { ResourceRevision } from '../../application/dto/revisions'
 import { FIXTURE_RESOURCE_KIND } from '../fixtures/fixture'
-import { anchorAssumeReferences, anchorFindingsIn, anchorsOf, ANCHOR_NOUN_RELATION, ANCHOR_OPERATION_RELATION, indexedOperation, isOperationAnchor, ANCHOR_PREDICATE_RELATION, ANCHOR_RELATION, conditionEventFindings, resolveAnchorPredicates, resourceDeleted, type AnchorPredicateTarget } from './anchors'
+import { anchorAssumeReferences, anchorFindingsIn, anchorsOf, ANCHOR_NOUN_RELATION, ANCHOR_OPERATION_RELATION, indexedOperation, isOperationAnchor, ANCHOR_PREDICATE_RELATION, ANCHOR_RELATION, conditionEventFindings, resolveAnchorPredicates, resourceDeleted, type AnchorPredicateTarget, type OperationAnchor } from './anchors'
 import { breather } from './breather'
 import { LIFECYCLE_DIRECTORY, SEMANTIC_DIRECTORIES } from './collections'
 import { decisionTableElements, decisionTableReferences, decisionTableWhySlots, localDefinitionTypes, validateDecisionTable, type DecisionTableReference, type StoredDecisionTable } from './decision-table'
@@ -11,11 +11,14 @@ import { checkDecisionTable, type DecisionTableFindingLevel, type LifecycleDomai
 import { eventPathOf, replayEventPath, type EventPathLifecycle, type EventPathReplay } from './event-path'
 import { EXAMPLES_FIELD, examplesElements, examplesReferences, type ExamplesReference } from './examples'
 import { guardAbstraction, type GuardAbstraction } from './guard-abstraction'
-import { analyzeExamples, compileTableForExamples, definitionReadsLifecycle, EXAMPLES_VALIDATE_BUDGET, operationName, returnedOnlyAfter, type ExampleFixture, type ExamplesContext, type ExamplesFinding } from './examples-check'
+import { analyzeExamples, columnStatesRead, compileTableForExamples, EXAMPLES_VALIDATE_BUDGET, operationName, returnedOnlyAfter, statesReadBy, type ExampleFixture, type ExamplesContext, type ExamplesFinding, type StateRead } from './examples-check'
 import type { ExampleLifecycleLookup } from './examples-columns'
+import { decisionTableColumnNames } from './decision-table-key-view'
+import { columnsLookedAt, tableDecidesOutcome } from './operation-table'
 import { shapeAnchorFindings } from './shape-anchors'
 import { invariantAnchorIndex, type InvariantAnchorIndex } from './invariant-anchors'
 import { lifecycleModelOf } from './lifecycle-model'
+import { membersReached } from './lifecycle-touch'
 import { compileAnchorAssume, createEvaluationMemo, effectCompositionFindings, ruleCompositionFindings, worldResources, type EvaluationMemo, type SetOfTarget } from './expression-compile'
 import { expressionReferences, inlineTypeElements, isListChange, ruleDefinitions, ruleEffects, ruleProperties, type ExpressionReference } from './expression-format'
 import { anchorSamplingFindings, ruleSamplingFindings } from './expression-sampling'
@@ -24,7 +27,7 @@ import { borrowedIdentityIssues, holdsInnerList, loosenIssues, MAX_RECORD_DEPTH,
 import { checkLifecycle, lifecycleDomainResolver, lifecycleModelRefusals } from './lifecycle-check'
 import { validateLifecycleElements } from './lifecycle-elements'
 import { definedNames, NAME_SOURCE_KINDS } from './names'
-import { chosenNouns, OPERATION_CHANGES_RELATION, OPERATION_CHOICES_RELATION, OPERATION_CREATES_RELATION, OPERATION_EVENTS_RELATION, OPERATION_PARAMS_RELATION, OPERATION_RETURNS_RELATION, OUTCOME_ELEMENT_KIND, operationChoices, operationEventFindings, operationOutcomes, operationReferences, outcomeRepaired, outcomeReturns, returnedNouns } from './operation'
+import { chosenNouns, OPERATION_CHANGES_RELATION, OPERATION_CHOICES_RELATION, OPERATION_CREATES_RELATION, OPERATION_EVENTS_RELATION, OPERATION_PARAMS_RELATION, OPERATION_RETURNS_RELATION, OUTCOME_ELEMENT_KIND, operationChoices, operationEventFindings, operationOutcomes, operationReferences, outcomeEventsRepaired, outcomeRepaired, outcomeReturns, returnedNouns } from './operation'
 import { listEffectFindings } from './effect-values'
 import { changedValueFindings, computedParamFindings, NO_INNER_LIST, nounUses, returnedElsewhereFindings, returnedReadByCondition, returnedReadByEffect, returnedValueFindings, shownRead } from './operation-returns'
 import { outcomeSelectionFindings } from './outcome-selection'
@@ -393,9 +396,10 @@ async function checkRule(resource: IndexedResource, index: DerivedIndex, context
  * 錨在操作上的 Rule 要讀操作才知道的問題（B 級；Rule 實際上已刪除時降成 warning，D257）：
  * - 效果的 `set` 改了那個結果的 `changes`、`returns` 都沒列的名詞（`effect.change_unlisted`，11 §7.3〔共識：D463〕）。結果所在的操作照這條 Rule 的 `effect` 錨點找；
  *   操作或結果解析不到時由錨點的兩層解析報（`anchor.operation_*`、`anchor.outcome_*`），這裡不重複報。
- * - `condition`、`permission` 錨點連到的 Predicate 讀了這個操作的結果觸發的 Lifecycle 的狀態（不限寫法：閉包裡的 `{ state }`，或沿決策表的輸出、由定義算出的名詞讀到
+ * - `condition`、`permission` 錨點連到的 Predicate 讀了這個操作的結果會改到的 Lifecycle 狀態（不限寫法：閉包裡的 `{ state }`，或沿決策表的輸出、由定義算出的名詞讀到
  *   那份 Lifecycle 的欄或狀態）（`anchor.operation_reads_triggered_state`，
- *   11 §7.3〔推得：D463、D489〕）：條件在操作之前判斷，那份 Lifecycle 的狀態由這個操作改。
+ *   11 §7.3〔共識：D463、D503 (3)〕）：條件在操作之前判斷。決定結果的決策表（D489 (2)，錨點不寫 `predicate`）讀什麼就是條件讀什麼，位置是讀它的那一欄；操作欄確定不屬於這個操作的列看的欄不算
+ *   （{@link columnsLookedAt}），同一欄對好幾個錨點、操作都不對時是一筆。照 member 分：結果的任何一個事件送得到的 member（{@link membersReached}）不能讀，其他 member 可以讀，讀到的是操作之前的狀態；根是 FSM 時整份不能讀。
  * - 讀了這個操作會回傳（`returns`）、沒有 `definedBy` 的名詞（D515；有 `definedBy` 的操作前也照定義算）：`condition`、`permission` 的 Predicate 或決定結果的決策表（`anchor.operation_reads_returned_noun`），`effect` 的 `set`
  *   （`effect.reads_returned_noun`；list 的 `map` 讀它自己原來的值，也算）。都沿公式、`definedBy`、決策表的輸出往上找，訊息說出是經過哪個名詞讀到的。回傳的值操作之後才有，這些都用操作前的值算。
  * - 讀了系統挑的名詞、這裡卻沒有它的值（D524 (6)）：`condition`、`permission` 讀這個操作挑的任何名詞，`choice`、`invariant` 讀只有別的結果才挑的（`anchor.operation_reads_chosen_noun`），`effect` 讀它的結果沒有挑的
@@ -444,6 +448,15 @@ function operationRuleFindings(resource: IndexedResource, index: DerivedIndex): 
 			found.push({ level, code: 'effect.reads_returned_noun', path, target: noun, message: `The effect for the outcome ${outcome.key} reads ${shownRead(world, noun, through)}, which the operation ${anchor.operationId} returns: a returned value exists only after the outcome, and an effect reads the values before the operation. ${own ? `map and edit change the items the list already has, and ${shown} has none before the operation. ${replaceable(world.noun(noun)!.type as StoredListType) ? 'Set the whole list to a list formula ({ formula: <name> }) instead' : `The items of ${shown} hold a list, or a set of texts, integers or refs, and a list with such items cannot be replaced by a formula yet: take ${shown} out of the effect and say what it contains in the statement of a Rule`}` : `Read what ${shown} is computed from instead${holdsInnerList(world.noun(noun)?.type) ? `; for the list in it ${NO_INNER_LIST}` : ''}`} (11 §2, §7.3).`, file: resource.file, node: resource.id })
 		}
 	}
+	/** 決定結果的決策表（D489 (2)），和它的欄讀到的不能讀的狀態：同一欄、同一份 Lifecycle 一筆，記下是對哪些操作。 */
+	const deciding = tableDecidesOutcome(resource.data) ? world.decisionTableOf(resource.id) : undefined
+	const columnsRead = new Map<string, Readonly<{ column: ReadColumn; kind: 'triggered' | 'created'; lifecycleId: string; operations: Map<string, string> }>>()
+	const noteColumn = (column: ReadColumn, kind: 'triggered' | 'created', lifecycleId: string, operation: string, what: string) => {
+		const key = `${column.position}\u0000${kind}\u0000${lifecycleId}`
+		const entry = columnsRead.get(key) ?? { column, kind, lifecycleId, operations: new Map<string, string>() }
+		entry.operations.set(operation, what)
+		columnsRead.set(key, entry)
+	}
 	for (const [position, anchor] of anchors.entries()) {
 		if (!isOperationAnchor(anchor) || anchor.kind === 'effect') continue
 		const data = operationOf(anchor.operationId)
@@ -469,17 +482,82 @@ function operationRuleFindings(resource: IndexedResource, index: DerivedIndex): 
 			const shown = world.keyOf(noun) ?? noun
 			found.push({ level, code: 'anchor.operation_reads_returned_noun', path: `/anchors/${position}${anchor.predicate === undefined ? '' : '/predicate'}`, target: noun, message: `This ${anchor.kind} of the operation ${anchor.operationId} ${anchor.predicate === undefined ? 'is decided by a table that reads' : 'reads'} ${shownRead(world, noun, through)}, which an outcome of that operation returns; a condition or permission is judged before the operation, and a returned value exists only after it. Read what ${shown} is computed from instead (11 §2, §7.3).`, file: resource.file, node: resource.id })
 		}
-		if (anchor.predicate === undefined) continue
-		const triggered = new Set(operationReferences(data).filter(reference => reference.relation === OPERATION_EVENTS_RELATION).map(reference => reference.target))
-		// `creates` 的 Lifecycle（D493 (3)）：建立之前主體還不存在，同樣是 B 級；同一份也被觸發時只報觸發的那一種。
-		const created = new Set(operationReferences(data).filter(reference => reference.relation === OPERATION_CREATES_RELATION && !triggered.has(reference.target)).map(reference => reference.target))
-		for (const lifecycleId of [...created].filter(id => definitionReadsLifecycle(world, anchor.predicate!, id)).sort())
-			found.push({ level, code: 'anchor.operation_reads_created_state', path: `/anchors/${position}/predicate`, target: lifecycleId, message: `This ${anchor.kind} of the operation ${anchor.operationId} reads the state of the Lifecycle ${lifecycleId}, whose new subject an outcome of that operation creates; before the operation the subject does not exist, so this ${anchor.kind} cannot read its state (11 §7.3, D463, D493).`, file: resource.file, node: resource.id })
-		// 系統挑值時讀的是操作前的狀態，不是用狀態決定結果，所以可以讀被觸發的。
-		if (triggered.size === 0 || anchor.kind === 'choice') continue
+		if (anchor.predicate === undefined) {
+			if (deciding) {
+				for (const { states, ...column } of columnStatesRead(world, deciding, columnsLookedAt(deciding.table, resource.data.anchors, anchor.operationId))) {
+					const { changed, created } = forbiddenStates(world, data, anchor.kind, states)
+					for (const [lifecycleId, what] of changed) noteColumn(column, 'triggered', lifecycleId, anchor.operationId, what)
+					for (const lifecycleId of created) noteColumn(column, 'created', lifecycleId, anchor.operationId, '')
+				}
+			}
+			continue
+		}
 		// 不限寫法（D463 (2)）：直接讀狀態，或沿決策表的輸出、由定義算出的名詞讀到有那份 Lifecycle 的欄、讀它的狀態的上游。
-		for (const lifecycleId of [...triggered].filter(id => definitionReadsLifecycle(world, anchor.predicate!, id)).sort())
-			found.push({ level, code: 'anchor.operation_reads_triggered_state', path: `/anchors/${position}/predicate`, target: lifecycleId, message: `This ${anchor.kind} of the operation ${anchor.operationId} reads the state of the Lifecycle ${lifecycleId}, which an outcome of that operation triggers an event of; a condition or permission is judged before the operation, so it cannot depend on a state the operation changes (11 §7.3, D463, D489).`, file: resource.file, node: resource.id })
+		const { changed, created } = forbiddenStates(world, data, anchor.kind, statesReadBy(world, { kind: 'definition', id: anchor.predicate }))
+		for (const lifecycleId of created)
+			found.push({ level, code: 'anchor.operation_reads_created_state', path: `/anchors/${position}/predicate`, target: lifecycleId, message: `This ${anchor.kind} of the operation ${anchor.operationId} reads the state of the Lifecycle ${lifecycleId}, whose new subject an outcome of that operation creates; before the operation the subject does not exist, so this ${anchor.kind} cannot read its state (11 §7.3, D463, D493).`, file: resource.file, node: resource.id })
+		for (const [lifecycleId, what] of changed)
+			found.push({ level, code: 'anchor.operation_reads_triggered_state', path: `/anchors/${position}/predicate`, target: lifecycleId, message: `This ${anchor.kind} of the operation ${operationName(world, anchor.operationId)} reads ${what}. ${CHANGED_STATE_FIX}`, file: resource.file, node: resource.id })
+	}
+	const names = deciding && columnsRead.size > 0 ? decisionTableColumnNames(deciding.table, world, id => world.lifecycle(id)?.model, resource.data.anchors) : []
+	for (const { column, kind, lifecycleId, operations } of columnsRead.values()) {
+		const ids = [...operations.keys()]
+		const shown = names.find(item => item.id === column.id)?.display
+		const who = `The column${shown === undefined ? '' : ` ${shown}`} of the table that decides the operation${ids.length === 1 ? '' : 's'} ${ids.map(id => operationName(world, id)).join(', ')}`
+		const base = { level, path: `/decisionTable/inputs/${column.position}`, target: lifecycleId, file: resource.file, node: resource.id }
+		if (kind === 'created') found.push({ ...base, code: 'anchor.operation_reads_created_state', message: `${who} reads the state of the Lifecycle ${lifecycleId}, whose new subject an outcome creates; before the operation the subject does not exist, so its state cannot decide the outcome (11 §7.3, D463, D489, D493).` })
+		else found.push({ ...base, code: 'anchor.operation_reads_triggered_state', message: `${who} reads ${ids.length === 1 ? operations.get(ids[0]!)! : ids.map(id => `for ${operationName(world, id)}, ${operations.get(id)!}`).join('; ')}. ${CHANGED_STATE_FIX}` })
+	}
+	return found
+}
+
+/** 決策表的一欄：ID 和在 `inputs` 的位置。 */
+type ReadColumn = Readonly<{ id: string; position: number }>
+
+const CHANGED_STATE_FIX = 'A condition or permission is judged before the operation, so it cannot depend on a state the operation changes; whenUnavailable gives the outcome when an event is not available. A member that no event of the operation reaches can be read (11 §7.3, D463, D503).'
+
+/**
+ * 一個條件讀到的狀態（`reads`）裡不能讀的（依 Lifecycle 的 ID 排）。`changed`：會被這個操作改到的（{@link changedStatesRead}）；系統挑值（`choice`）時讀的是操作前的狀態，不是用狀態決定結果，所以可以讀。
+ * `created`：這個操作 `creates` 的 Lifecycle（D493 (3)），建立之前主體還不存在，哪一個 member 都不能讀；同一份也被觸發、讀到會改到的 member 時只算 `changed`。
+ */
+function forbiddenStates(world: ExpressionWorld, data: JsonObject, kind: OperationAnchor['kind'], reads: readonly StateRead[]): Readonly<{ changed: ReadonlyMap<string, string>; created: readonly string[] }> {
+	if (reads.length === 0) return { changed: new Map(), created: [] }
+	const targets = (relation: string) => [...new Set(operationReferences(data).filter(reference => reference.relation === relation).map(reference => reference.target))].sort()
+	const triggered = targets(OPERATION_EVENTS_RELATION)
+	const changed = kind === 'choice' ? new Map<string, string>() : changedStatesRead(world, data, triggered, reads)
+	const created = targets(OPERATION_CREATES_RELATION).filter(id => !(kind === 'choice' ? triggered.includes(id) : changed.has(id)) && reads.some(state => state.lifecycleId === id))
+	return { changed, created }
+}
+
+/**
+ * 操作的條件讀到的狀態裡，這個操作會改到的（D463 (2)、D503 (3)）：觸發的 Lifecycle → 讀到哪些 member、哪些事件送得到它們（訊息的一段）。Lifecycle、事件解析不到，或結果的 `events` 讀不懂時
+ * 不知道會改到哪裡，整份都算。
+ */
+function changedStatesRead(world: ExpressionWorld, data: JsonObject, triggered: readonly string[], reads: readonly StateRead[]): ReadonlyMap<string, string> {
+	const found = new Map<string, string>()
+	const outcomes = operationOutcomes(data)
+	for (const lifecycleId of triggered) {
+		const read = reads.filter(state => state.lifecycleId === lifecycleId)
+		if (read.length === 0) continue
+		const entry = world.lifecycle(lifecycleId)
+		const model = entry?.model
+		const shown = `the Lifecycle ${lifecycleId}`
+		const events = [...new Set(outcomes.flatMap(outcome => (outcome.events ?? []).filter(event => event.lifecycleId === lifecycleId).map(event => event.event)))]
+		if (!model || outcomes.some(outcomeEventsRepaired) || events.some(event => !model.publicEvents.has(event))) {
+			found.set(lifecycleId, `the state of ${shown}, and which part of it the events of the operation change is not known`)
+			continue
+		}
+		const names = (items: readonly string[]) => items.map(event => model.eventKey(event) ?? event).join(', ')
+		if (model.rootKind === 'fsm') {
+			found.set(lifecycleId, `the state of ${shown}, which the operation changes with ${names(events)}`)
+			continue
+		}
+		const reached = new Map(events.map(event => [event, new Set(membersReached(model, event).map(path => path.join('.')))]))
+		const members = read.flatMap(({ member }) => {
+			const by = events.filter(event => reached.get(event)!.has((member ?? []).join('.')))
+			return by.length === 0 ? [] : [`${model.displayMember(member ?? [])} (${names(by)} reach${by.length === 1 ? 'es' : ''} it)`]
+		})
+		if (members.length > 0) found.set(lifecycleId, `the state of ${members.length === 1 ? 'the member' : 'the members'} ${members.sort().join(', ')} of ${shown}, which the operation changes`)
 	}
 	return found
 }

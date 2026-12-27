@@ -177,7 +177,7 @@ Rule 的 `anchors[]` 可以指向操作：`{ operationId, kind, outcome? }`。�
 - 只有文字的 `effect`（「撤銷時記進操作紀錄」）取代 D451 (4) 的「錨在事件上的 `data` 文字 Rule」，證據層級是結構正確。
 - `effect` 改了那個結果的 `changes` 沒列的名詞，是 B 級的資料不一致（§13），擋 merge。列了、但沒有任何 `effect` 給值的名詞，比對時是「已表達、模型不可驗」（D455 (2)）。
 - 權限矩陣（D262 的「狀態 × 操作」、D365 的 `projectOperation`）：一條 Rule 錨在好幾個操作上時，它的決策表可以有一個輸入欄 `{ operation: true }`，值是錨定的那幾個操作。這樣一張表照舊管很多操作，不必再用 enum 名詞代表操作。
-- 運算式加一種節點 `{ state: { lifecycleId, member? }, in: [狀態 ID] }`，值是 boolean，寫得出「專案封存中不能發 token」。限制（推得：D232、QB）：操作的 `condition`、`permission` Rule 不能讀這個操作的結果會觸發的那幾份 Lifecycle 的狀態，那份 Lifecycle 的順序由模型管（§1.6）。
+- 運算式加一種節點 `{ state: { lifecycleId, member? }, in: [狀態 ID] }`，值是 boolean，寫得出「專案封存中不能發 token」。限制（推得：D232、QB）：操作的 `condition`、`permission` Rule 不能讀這個操作的結果會觸發的那幾份 Lifecycle 的狀態，那份 Lifecycle 的順序由模型管（§1.6）。（2026-12-23 由 D503 (3) 修訂：這個操作的事件送不到的 member 可以讀）
 
 ### 1.4 一個操作的結果怎麼合成（Q3，修訂 D326 (4)）
 

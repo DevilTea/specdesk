@@ -1,0 +1,7 @@
+// 反例共用的小工具
+export { run } from './r.mjs'
+export const n=noun=>({noun}),f=(of,field)=>({field,of}),op=(o,...args)=>({op:o,args}),int=v=>({literal:{type:'integer',value:String(v)}}),en=v=>({literal:{type:'enum',value:v}}),dur=v=>({literal:{type:'duration',value:v}}),bool=v=>({literal:{type:'boolean',value:v}}),eq=(a,b)=>op('eq',a,b),not=x=>op('not',x),all=(...a)=>op('all',...a),any=(...a)=>op('any',...a)
+export const T={type:'text'},Int={type:'integer'},Nat={type:'integer',min:'0'},Inst={type:'instant'},Dur={type:'duration'},list=(fields,x={})=>({type:'list',...x,fields}),enumT=(...values)=>({type:'enum',values}),Bool={type:'boolean'}
+export const noun=(key,type,x={})=>({kind:'noun',data:{key,type,...x}}),rule=data=>({kind:'rule',data}),operation=(key,params,outcomes)=>({kind:'operation',data:{key,params,outcomes}}),A=(operationId,kind,outcome,predicate,x={})=>({operationId,kind,...(outcome?{outcome}:{}),...(predicate?{predicate}:{}),...x})
+export const ok=(key,changes=[],x={})=>({key,kind:'success',changes,...x}),bad=(key,x={})=>({key,kind:'failure',changes:[],...x}),happens=(operationId,outcome,w)=>({happens:{operationId,...(outcome?{outcome}:{}),...(w?{with:w}:{})}}),st=(l,...s)=>({state:{lifecycleId:l},in:s})
+export const eff=(o,k,set)=>rule({anchors:[A(o,'effect',k)],expression:{effects:[{outcome:k,set}]}}),cond=(o,k,name,predicate)=>rule({anchors:[A(o,'condition',k,name)],expression:{predicates:{[name]:{predicate}}}}),must=(o,x={})=>rule({anchors:[A(o,'mustRun',undefined,undefined,x)]}),claim=(c)=>rule({expression:{claims:{c}}})

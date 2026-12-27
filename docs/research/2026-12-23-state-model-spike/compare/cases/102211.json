@@ -1,0 +1,208 @@
+[
+ {
+  "kind": "rule",
+  "data": {
+   "anchors": [
+    {
+     "operationId": "op1",
+     "kind": "condition",
+     "outcome": "no",
+     "predicate": "onlyState"
+    }
+   ]
+  }
+ },
+ {
+  "kind": "noun",
+  "data": {
+   "key": "amount",
+   "type": {
+    "type": "integer",
+    "min": "0"
+   }
+  }
+ },
+ {
+  "kind": "noun",
+  "data": {
+   "key": "person",
+   "type": {
+    "type": "text"
+   }
+  }
+ },
+ {
+  "kind": "noun",
+  "data": {
+   "key": "owner",
+   "type": {
+    "type": "text",
+    "optional": true
+   },
+   "initial": null,
+   "per": {
+    "lifecycleId": "life"
+   }
+  }
+ },
+ {
+  "kind": "lifecycle",
+  "data": {
+   "key": "life",
+   "initial": "s0",
+   "states": {
+    "s0": {
+     "on": {
+      "e2": "s2"
+     }
+    },
+    "s1": {
+     "on": {
+      "e0": "s1"
+     }
+    },
+    "s2": {
+     "on": {}
+    }
+   }
+  }
+ },
+ {
+  "kind": "operation",
+  "data": {
+   "key": "op0",
+   "params": [
+    "amount"
+   ],
+   "outcomes": [
+    {
+     "key": "no",
+     "kind": "failure",
+     "changes": []
+    },
+    {
+     "key": "no2",
+     "kind": "failure",
+     "changes": []
+    },
+    {
+     "key": "ok",
+     "kind": "success",
+     "changes": [],
+     "events": [
+      {
+       "lifecycleId": "life",
+       "event": "e0",
+       "whenUnavailable": "no"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "kind": "operation",
+  "data": {
+   "key": "op1",
+   "params": [],
+   "outcomes": [
+    {
+     "key": "no",
+     "kind": "failure",
+     "changes": []
+    },
+    {
+     "key": "ok",
+     "kind": "success",
+     "changes": [
+      "owner"
+     ],
+     "events": [
+      {
+       "lifecycleId": "life",
+       "event": "e2",
+       "whenUnavailable": "no"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "kind": "rule",
+  "data": {
+   "anchors": [
+    {
+     "operationId": "op0",
+     "kind": "condition",
+     "outcome": "no2",
+     "predicate": "p1"
+    }
+   ],
+   "expression": {
+    "effects": [
+     {
+      "outcome": "ok",
+      "set": {}
+     },
+     {
+      "outcome": "ok2",
+      "set": {}
+     }
+    ]
+   }
+  }
+ },
+ {
+  "kind": "rule",
+  "data": {
+   "expression": {
+    "predicates": {
+     "p1": {
+      "predicate": {
+       "op": "lt",
+       "args": [
+        {
+         "noun": "amount"
+        },
+        {
+         "literal": {
+          "type": "integer",
+          "value": "2"
+         }
+        }
+       ]
+      }
+     },
+     "onlyState": {
+      "predicate": {
+       "state": {
+        "lifecycleId": "life"
+       },
+       "in": [
+        "s2"
+       ]
+      }
+     }
+    },
+    "formulas": {},
+    "claims": {
+     "c": {
+      "kind": "reachability",
+      "for": [
+       "person"
+      ],
+      "assert": {
+       "op": "isPresent",
+       "args": [
+        {
+         "noun": "owner"
+        }
+       ]
+      }
+     }
+    }
+   }
+  }
+ }
+]

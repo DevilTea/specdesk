@@ -1,0 +1,153 @@
+第三批沒看過的 9,000 份（引擎 92c92054c、驗算 1491809ba）
+
+# 第三批
+| 編號 | 份數 | 成立 | 其中驗算確認過 | 不成立 | 其中驗算確認過 | 沒有查完 | 寫不完整 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 一般 | 1000 | 262 | 234 | 287 | 272 | 446 | 5 |
+| 20001–60001 的九組 | 900 | 350 | 319 | 376 | 375 | 174 | 0 |
+| 70001 起：很多主體共用資料 | 200 | 75 | 71 | 66 | 66 | 51 | 8 |
+| 95001 | 100 | 41 | 41 | 52 | 52 | 7 | 0 |
+| 100001 起：加新寫法 | 3800 | 1361 | 1340 | 1601 | 1555 | 767 | 71 |
+| 281001 | 200 | 80 | 80 | 120 | 120 | 0 | 0 |
+| 282001 | 200 | 90 | 90 | 107 | 107 | 3 | 0 |
+| 283001 | 200 | 57 | 57 | 119 | 119 | 24 | 0 |
+| 284001 | 200 | 60 | 60 | 111 | 109 | 29 | 0 |
+| 285001 | 200 | 61 | 43 | 66 | 66 | 73 | 0 |
+| 286001 | 200 | 84 | 84 | 34 | 34 | 82 | 0 |
+| 287001 | 200 | 15 | 15 | 51 | 48 | 134 | 0 |
+| 288001 | 200 | 110 | 110 | 30 | 30 | 60 | 0 |
+| 289001 | 200 | 116 | 116 | 13 | 13 | 71 | 0 |
+| 290001 | 200 | 91 | 91 | 108 | 108 | 1 | 0 |
+| 297001 | 1000 | 342 | 333 | 421 | 401 | 237 | 0 |
+| 合計 | 9000 | 3195 | 3084 | 3562 | 3475 | 2159 | 84 |
+
+分類（次數，後面是 invariant/reachability/recoverability/eventually/absence；「一份算一次」的是份數）
+4786	重放過	1184/1539/223/798/1042
+3562	不成立	1185/205/223/903/1046
+3475	一份算一次：不成立，驗算確認過	1185/179/223/843/1045
+3195	成立	312/1268/849/389/377
+3084	一份算一次：成立，驗算確認過	303/1266/801/357/357
+2159	沒有查完	287/311/713/487/361
+1855	驗算也說成立（2 個）	296/0/844/371/344
+1602	沒有查完：驗算也是（2 個）	217/238/541/348/258
+1553	成立：第 2 段	95/1111/183/72/92
+1520	驗算也說成立（1 個）	244/0/698/295/283
+1289	沒有查完：驗算也是（1 個）	176/202/408/272/231
+1257	成立：第 1 段	193/0/551/263/250
+452	驗算沒走完	40/35/192/93/92
+385	成立：第 3 段	24/157/115/54/35
+362	沒有查完：驗算沒走完（2 個）	37/41/129/85/70
+318	驗算也說不成立	0/318/0/0/0
+291	驗算放的主體個數不夠下結論，沒有反例（1 個）	50/0/109/76/56
+166	沒有查完：驗算沒走完（1 個）	16/18/67/39/26
+157	沒寫屬於誰：一樣	29/29/34/34/31
+141	整份走完說沒有查完，篩過才成立	39/0/50/26/26
+119	多放一個主體，仍然成立	14/0/59/23/23
+84	寫不完整	16/16/15/21/16
+77	寫法不對：一樣	14/14/13/21/15
+72	一份算一次：成立，沒有確認，驗算沒走完	6/2/36/13/15
+66	漏報	7/6/16/35/2
+65	一份算一次：不成立，沒有確認，驗算放的範圍不夠	0/17/0/48/0
+61	放 3 個也沒有確認：沒走完	6/0/31/9/15
+52	只差驗算放的主體個數（引擎用「別的主體」看完，驗算的範圍裡也走不到）	0/52/0/0/0
+52	驗算自己也得到	1/3/0/45/3
+43	反例的圈一直建立新的主體，驗算放的個數不夠	0/0/0/43/0
+42	驗算也說成立（3 個）	3/0/19/13/7
+39	多放一個主體，驗算沒有定論	1/0/20/16/2
+37	一份算一次：成立，沒有確認，驗算放的範圍不夠	3/0/10/19/5
+35	驗算放的主體個數不夠下結論，沒有反例（2 個）	3/0/9/19/4
+32	放 3 個也沒有確認：碰不到門檻：每一種主體最多 3 個，少放一個時比的兩邊沒有剛好相等過	3/0/7/18/4
+21	做不完的保證：一樣	1/6/5/5/4
+16	一份算一次：不成立，沒有確認，驗算沒走完	0/9/0/6/1
+16	名詞的值全部都放進來了，驗算仍然算限定	0/16/0/0/0
+10	只放直接讀到的就成立，別的沒寫	0/0/4/2/4
+9	不一致	0/0/3/6/0
+6	一份算一次：不成立，有不同	0/0/0/6/0
+4	放 3 個也沒有確認：試過的走法到不了 assert	0/0/4/0/0
+3	放 1 個主體沒有定論，多放幾個走不完，也沒有相反的	0/0/3/0/0
+3	放 2 個主體沒有定論，多放幾個走不完，也沒有相反的	0/0/3/0/0
+3	放 1 個主體沒有定論，多放幾個沒有相反的（也說成立，或碰不到門檻）	0/0/2/1/0
+3	反例裡，保證還要對無限多個別的主體各做一次，驗算放的個數不夠	0/0/0/3/0
+2	放 3 個也沒有確認：沒有寫屬於誰：cnt	0/0/0/1/1
+2	規格有時間但主張無關，驗算不下結論	0/0/0/2/0
+2	一份算一次：成立，有不同	0/0/2/0/0
+1	放 3 個也沒有確認：沒有寫屬於誰：jobs	0/0/1/0/0
+1	放 3 個也沒有確認：沒有寫屬於誰：flag	0/0/1/0/0
+1	整份沒走完，篩過才有定論	0/0/0/0/1
+
+不同的（同一份可能好幾行）
+✘ 漏報 seed 104893 eventually 沒有查完 有不確定的反例 第 3 段 own：驗算（1 個）說 fails 有一種公平的走法，when 成立之後 assert 一直不成立 {"start":{"nouns":{"cnt":0,"flag":false,"lim":1,"lo":1,"hi":1,"trips":0,"jobs":[]},"for":{"subject":"n1"},"subjects":{"life":1}},"steps":[{"kind":"event","lifecycleId":"life","event":"e0"},{"kind":"call
+✘ 漏報 seed 104893 eventually 沒有查完 有不確定的反例 第 3 段 own：驗算（2 個）說 fails 有一種公平的走法，when 成立之後 assert 一直不成立 {"start":{"nouns":{"cnt":0,"flag":false,"lim":1,"lo":1,"hi":1,"trips":0,"jobs":[],"trips#2":0,"jobs#2":[]},"for":{"subject":"n1"},"subjects":{"life":2}},"steps":[{"kind":"event","lifecycleId":"life","ev
+✘ 漏報 seed 104953 eventually 沒有查完 有不確定的反例 第 3 段 mix：驗算（1 個）說 fails 有一種公平的走法，when 成立之後 assert 一直不成立 {"start":{"nouns":{"flag":false,"trips":0,"cnt":1,"jobs":[]},"for":{"subject":"n1"},"subjects":{"life":1}},"steps":[],"loop":[]} 每一種主體最多 1 個；jobs 最多 3 筆 
+✘ 漏報 seed 104953 eventually 沒有查完 有不確定的反例 第 3 段 mix：驗算（2 個）說 fails 有一種公平的走法，when 成立之後 assert 一直不成立 {"start":{"nouns":{"flag":false,"trips":0,"cnt":1,"jobs":[],"trips#2":0,"cnt#2":1,"jobs#2":[]},"for":{"subject":"n1"},"subjects":{"life":2}},"steps":[],"loop":[]} 每一種主體最多 1 個；jobs 最多 3 筆 
+✘ 漏報 seed 104973 eventually 沒有查完 有不確定的反例 第 3 段 mix：驗算（1 個）說 fails 有一種公平的走法，when 成立之後 assert 一直不成立 {"start":{"nouns":{"cnt":0,"flag":true},"for":{},"subjects":{"life":1}},"steps":[{"kind":"call","operation":"op2","params":{},"choices":{},"outcome":"no","who":{"life":1}}],"loop":[]} 每一種主體最多 1 個 
+✘ 漏報 seed 104973 eventually 沒有查完 有不確定的反例 第 3 段 mix：驗算（2 個）說 fails 有一種公平的走法，when 成立之後 assert 一直不成立 {"start":{"nouns":{"cnt":0,"flag":true,"flag#2":true},"for":{},"subjects":{"life":2}},"steps":[{"kind":"call","operation":"op2","params":{},"choices":{},"outcome":"no","who":{"life":1}}],"loop":[]} 每一種主
+✘ 漏報 seed 20702 recoverability 沒有查完 試過的範圍裡沒有路 第 2 段 mix：驗算（1 個）說 holds 範圍全部看完，沒有反例  時間每 20 分鐘一格；設定 hold＝PT2H 
+✘ 漏報 seed 20702 recoverability 沒有查完 試過的範圍裡沒有路 第 2 段 mix：驗算（2 個）說 holds 範圍全部看完，沒有反例  時間每 20 分鐘一格；設定 hold＝PT2H 
+✘ 漏報 seed 284097 recoverability 沒有查完 試過的範圍裡沒有路 第 3 段 focus：驗算（2 個）說 fails 走得到、when 成立，之後怎麼走都到不了 assert {"start":{"nouns":{"cnt":0,"open":false},"for":{}},"steps":[]} 設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 297017 recoverability 沒有查完 試過的範圍裡沒有路 第 2 段 focus：驗算（1 個）說 fails 走得到、when 成立，之後怎麼走都到不了 assert {"start":{"nouns":{"flag":false},"for":{}},"steps":[{"kind":"call","operation":"build","params":{},"choices":{},"outcome":"ok","who":{"ship":1}},{"kind":"call","operation":"make","params":{},"choic
+✘ 漏報 seed 297017 recoverability 沒有查完 試過的範圍裡沒有路 第 2 段 focus：驗算（2 個）說 fails 走得到、when 成立，之後怎麼走都到不了 assert {"start":{"nouns":{"flag":false},"for":{}},"steps":[{"kind":"call","operation":"build","params":{},"choices":{},"outcome":"ok","who":{"ship":1}},{"kind":"call","operation":"make","params":{},"choic
+✘ 漏報 seed 297087 recoverability 沒有查完 試過的範圍裡沒有路 第 3 段 focus：驗算（2 個）說 fails 走得到、when 成立，之後怎麼走都到不了 assert {"start":{"nouns":{"flag":false},"for":{}},"steps":[{"kind":"call","operation":"build","params":{},"choices":{},"outcome":"ok","who":{"ship":1}},{"kind":"call","operation":"make","params":{},"choic
+✘ 漏報 seed 297223 eventually 沒有查完 有不確定的反例 第 2 段 focus：驗算（1 個）說 holds 範圍全部看完，沒有反例   
+✘ 漏報 seed 297223 eventually 沒有查完 有不確定的反例 第 2 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例   
+✘ 漏報 seed 297598 eventually 沒有查完 有不確定的反例 第 3 段 focus：驗算（1 個）說 fails 有一種公平的走法，when 成立之後 assert 一直不成立 {"start":{"nouns":{"flag":false,"took":false,"done":false,"mine":null},"for":{},"subjects":{"car":1}},"steps":[{"kind":"call","operation":"take","params":{},"choices":{"code":"X"},"outcome":"ok","who"
+✘ 漏報 seed 297598 eventually 沒有查完 有不確定的反例 第 3 段 focus：驗算（2 個）說 fails 有一種公平的走法，when 成立之後 assert 一直不成立 {"start":{"nouns":{"flag":false,"took":false,"done":false,"mine":null,"took#2":false,"done#2":false,"mine#2":null},"for":{},"subjects":{"car":2}},"steps":[{"kind":"call","operation":"take","params":{}
+✘ 不一致 seed 297707 recoverability 成立  第 1 段 focus：驗算（1 個）說 unfinished 試過的走法到不了 assert（for {"acc":"n1"}）（325 個狀態，一格 —）  
+✘ 漏報 seed 297793 eventually 沒有查完 有不確定的反例 第 3 段 focus：驗算（1 個）說 fails 有一種公平的走法，when 成立之後 assert 一直不成立 {"start":{"nouns":{"flag":false,"took":false,"done":false,"mine":null},"for":{},"subjects":{"car":1}},"steps":[{"kind":"call","operation":"take","params":{},"choices":{"code":1},"outcome":"ok","who":{
+✘ 漏報 seed 297793 eventually 沒有查完 有不確定的反例 第 3 段 focus：驗算（2 個）說 fails 有一種公平的走法，when 成立之後 assert 一直不成立 {"start":{"nouns":{"flag":false,"took":false,"done":false,"mine":null,"took#2":false,"done#2":false,"mine#2":null},"for":{},"subjects":{"car":2}},"steps":[{"kind":"call","operation":"take","params":{}
+✘ 漏報 seed 35738 eventually 沒有查完 有不確定的反例 第 3 段 mix：驗算（1 個）說 fails 有一種公平的走法，when 成立之後 assert 一直不成立 {"start":{"nouns":{"jobs#=n1":[]},"for":{"acc":"n1"}},"steps":[{"kind":"call","operation":"open","params":{"newJob":"K1"},"choices":{},"outcome":"ok","who":{"acc":"n1"}}],"loop":[]} 每一種主體最多 1 個 
+✘ 漏報 seed 35738 eventually 沒有查完 有不確定的反例 第 3 段 mix：驗算（2 個）說 fails 有一種公平的走法，when 成立之後 assert 一直不成立 {"start":{"nouns":{"jobs#=n1":[],"jobs#=n2":[]},"for":{"acc":"n1"}},"steps":[{"kind":"call","operation":"open","params":{"newJob":"K1"},"choices":{},"outcome":"ok","who":{"acc":"n1"}},{"kind":"call","ope
+✘ 漏報 seed 35753 eventually 沒有查完 有不確定的反例 第 3 段 own：驗算（1 個）說 fails 有一種公平的走法，when 成立之後 assert 一直不成立 {"start":{"nouns":{"jobs#=n1":[]},"for":{"acc":"n1"}},"steps":[{"kind":"call","operation":"open","params":{"newJob":"K1","acc":"n1"},"choices":{},"outcome":"ok"},{"kind":"call","operation":"pay","params"
+✘ 漏報 seed 35753 eventually 沒有查完 有不確定的反例 第 3 段 own：驗算（2 個）說 fails 有一種公平的走法，when 成立之後 assert 一直不成立 {"start":{"nouns":{"jobs#=n1":[],"jobs#=n2":[]},"for":{"acc":"n1"}},"steps":[{"kind":"call","operation":"open","params":{"newJob":"K1","acc":"n1"},"choices":{},"outcome":"ok"},{"kind":"call","operation":
+✘ 漏報 seed 491238 eventually 沒有查完 有不確定的反例 第 3 段 focus：驗算（2 個）說 fails 有一種公平的走法，when 成立之後 assert 一直不成立 {"start":{"nouns":{"cnt":0},"for":{"acc":"A"}},"steps":[{"kind":"call","operation":"register","params":{},"choices":{"acc":"A"},"outcome":"ok"}],"loop":[]}  
+✘ 漏報 seed 491448 eventually 沒有查完 有不確定的反例 第 3 段 focus：驗算（2 個）說 fails 有一種公平的走法，when 成立之後 assert 一直不成立 {"start":{"nouns":{"cnt":0},"for":{}},"steps":[{"kind":"call","operation":"register","params":{},"choices":{"acc":"A"},"outcome":"ok"},{"kind":"event","lifecycleId":"account","event":"close","subject"
+✘ 漏報 seed 493040 invariant 沒有查完 有不確定的反例 第 2 段 focus：驗算（1 個）說 holds 範圍全部看完，沒有反例  設定 on＝true 
+✘ 漏報 seed 493040 invariant 沒有查完 有不確定的反例 第 2 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 on＝true 
+✘ 漏報 seed 493126 reachability 沒有查完 試過的範圍裡走不到 第 2 段 focus：驗算（1 個）說 fails 全部看完也走不到 {"start":{"nouns":{"flag":false,"off":false,"on":true},"for":{}},"steps":[]} 設定 off＝false；設定 on＝true 
+✘ 漏報 seed 493126 reachability 沒有查完 試過的範圍裡走不到 第 2 段 focus：驗算（2 個）說 fails 全部看完也走不到 {"start":{"nouns":{"flag":false,"off":false,"on":true},"for":{}},"steps":[]} 設定 off＝false；設定 on＝true 
+✘ 漏報 seed 493252 recoverability 沒有查完 試過的範圍裡沒有路 第 2 段 focus：驗算（1 個）說 fails 走得到、when 成立，之後怎麼走都到不了 assert {"start":{"nouns":{"flag":false,"off":false,"on":true},"for":{}},"steps":[]} 設定 on＝true 
+✘ 漏報 seed 493252 recoverability 沒有查完 試過的範圍裡沒有路 第 2 段 focus：驗算（2 個）說 fails 走得到、when 成立，之後怎麼走都到不了 assert {"start":{"nouns":{"flag":false,"off":false,"on":true},"for":{}},"steps":[]} 設定 on＝true 
+✘ 漏報 seed 493471 reachability 沒有查完 試過的範圍裡走不到 第 2 段 focus：驗算（1 個）說 fails 全部看完也走不到 {"start":{"nouns":{"flag":false,"off":false,"on":true},"for":{}},"steps":[]} 設定 off＝false；設定 on＝true 
+✘ 漏報 seed 493471 reachability 沒有查完 試過的範圍裡走不到 第 2 段 focus：驗算（2 個）說 fails 全部看完也走不到 {"start":{"nouns":{"flag":false,"off":false,"on":true},"for":{}},"steps":[]} 設定 off＝false；設定 on＝true 
+✘ 漏報 seed 494143 eventually 沒有查完 有不確定的反例 第 3 段 focus：驗算（2 個）說 fails 有一種公平的走法，when 成立之後 assert 一直不成立 {"start":{"nouns":{"cnt":0},"for":{"acc":"A"}},"steps":[{"kind":"call","operation":"register","params":{},"choices":{"acc":"A"},"outcome":"ok"},{"kind":"call","operation":"promote","params":{"acc":"A"
+✘ 漏報 seed 494298 eventually 沒有查完 有不確定的反例 第 3 段 focus：驗算（2 個）說 fails 有一種公平的走法，when 成立之後 assert 一直不成立 {"start":{"nouns":{"cnt":0},"for":{}},"steps":[{"kind":"call","operation":"register","params":{},"choices":{"acc":"A"},"outcome":"ok"},{"kind":"call","operation":"promote","params":{"acc":"A"},"choice
+✘ 漏報 seed 496022 recoverability 沒有查完 試過的範圍裡沒有路 第 2 段 focus：驗算（1 個）說 fails 走得到、when 成立，之後怎麼走都到不了 assert {"start":{"nouns":{"flag":false,"tot":0},"for":{}},"steps":[{"kind":"call","operation":"buy","params":{},"choices":{},"outcome":"ok","who":{"car":1}},{"kind":"call","operation":"park","params":{},"
+✘ 漏報 seed 496022 recoverability 沒有查完 試過的範圍裡沒有路 第 2 段 focus：驗算（2 個）說 fails 走得到、when 成立，之後怎麼走都到不了 assert {"start":{"nouns":{"flag":false,"tot":0},"for":{}},"steps":[{"kind":"call","operation":"buy","params":{},"choices":{},"outcome":"ok","who":{"car":1}},{"kind":"call","operation":"buy","params":{},"c
+✘ 不一致 seed 496163 eventually 不成立  第 2 段 focus：重放：不公平：prep(1) 一直（可能）做得到，圈裡沒有做；驗算說 unfinished 只靠推不出來的一步、不知道的條件，或不能靠的保證（超出範圍，或沒列主體），才有反例   ｜
+✘ 漏報 seed 496198 eventually 沒有查完 有不確定的反例 第 3 段 focus：驗算（1 個）說 fails 有一種公平的走法，when 成立之後 assert 一直不成立 {"start":{"nouns":{"flag":false,"km":0},"for":{},"subjects":{"car":1}},"steps":[{"kind":"call","operation":"park","params":{},"choices":{},"outcome":"ok","who":{"car":1}}],"loop":[]} 每一種主體最多 1 個 
+✘ 漏報 seed 496198 eventually 沒有查完 有不確定的反例 第 3 段 focus：驗算（2 個）說 fails 有一種公平的走法，when 成立之後 assert 一直不成立 {"start":{"nouns":{"flag":false,"km":0,"km#2":0},"for":{},"subjects":{"car":2}},"steps":[{"kind":"call","operation":"go","params":{},"choices":{},"outcome":"ok","who":{"car":2}},{"kind":"call","operat
+✘ 漏報 seed 496238 eventually 沒有查完 別的主體有保證的事會走到不知道 第 3 段 focus：驗算（1 個）說 fails 有一種公平的走法，when 成立之後 assert 一直不成立 {"start":{"nouns":{"flag":false,"km":1},"for":{},"subjects":{"car":1}},"steps":[{"kind":"call","operation":"go","params":{},"choices":{},"outcome":"ok","who":{"car":1}},{"kind":"call","operati
+✘ 漏報 seed 496238 eventually 沒有查完 別的主體有保證的事會走到不知道 第 3 段 focus：驗算（2 個）說 fails 有一種公平的走法，when 成立之後 assert 一直不成立 {"start":{"nouns":{"flag":false,"km":1,"km#2":1},"for":{},"subjects":{"car":2}},"steps":[{"kind":"call","operation":"go","params":{},"choices":{},"outcome":"ok","who":{"car":1}},{"kind":"call"
+✘ 漏報 seed 496248 eventually 沒有查完 有不確定的反例 第 3 段 focus：驗算（1 個）說 fails 有一種公平的走法，when 成立之後 assert 一直不成立 {"start":{"nouns":{"flag":false,"tot":0,"km":2},"for":{},"subjects":{"car":1}},"steps":[{"kind":"call","operation":"park","params":{},"choices":{},"outcome":"ok","who":{"car":1}}],"loop":[]} 每一種主體最多 1
+✘ 漏報 seed 496248 eventually 沒有查完 有不確定的反例 第 3 段 focus：驗算（2 個）說 fails 有一種公平的走法，when 成立之後 assert 一直不成立 {"start":{"nouns":{"flag":false,"tot":0,"km":2,"km#2":2},"for":{},"subjects":{"car":2}},"steps":[{"kind":"call","operation":"go","params":{},"choices":{},"outcome":"ok","who":{"car":2}},{"kind":"call"
+✘ 不一致 seed 496338 eventually 不成立  第 2 段 focus：重放：第 1 圈之後不是同樣的狀態，不能一直重複；驗算說 unfinished 只靠推不出來的一步、不知道的條件，或不能靠的保證（超出範圍，或沒列主體），才有反例   ｜go〔acc：別的〕(n1)→ok
+✘ 不一致 seed 496353 eventually 不成立  第 2 段 focus：重放：不公平：prep(任何沒出現過的名字) 一直（可能）做得到，圈裡沒有做；驗算說 unfinished 只靠推不出來的一步、不知道的條件，或不能靠的保證（超出範圍，或沒列主體），才有反例   ｜
+✘ 不一致 seed 496373 eventually 不成立  第 2 段 focus：重放：不公平：park(任何沒出現過的名字) 一直（可能）做得到，圈裡沒有做；驗算說 unfinished 只靠推不出來的一步、不知道的條件，或不能靠的保證（超出範圍，或沒列主體），才有反例 設定 flag＝false park()→ok ｜
+✘ 漏報 seed 496398 eventually 沒有查完 有不確定的反例 第 3 段 focus：驗算（1 個）說 fails 有一種公平的走法，when 成立之後 assert 一直不成立 {"start":{"nouns":{"flag":false,"tot":0,"km":1},"for":{},"subjects":{"car":1}},"steps":[{"kind":"call","operation":"park","params":{},"choices":{},"outcome":"ok","who":{"car":1}}],"loop":[]} 設定 tot＝0；
+✘ 漏報 seed 496398 eventually 沒有查完 有不確定的反例 第 3 段 focus：驗算（2 個）說 fails 有一種公平的走法，when 成立之後 assert 一直不成立 {"start":{"nouns":{"flag":false,"tot":0,"km":1,"km#2":1},"for":{},"subjects":{"car":2}},"steps":[{"kind":"call","operation":"go","params":{},"choices":{},"outcome":"ok","who":{"car":2}},{"kind":"call"
+✘ 漏報 seed 496402 recoverability 沒有查完 試過的範圍裡沒有路 第 2 段 focus：驗算（1 個）說 fails 走得到、when 成立，之後怎麼走都到不了 assert {"start":{"nouns":{"flag":false,"tot":0,"km":0},"for":{},"subjects":{"car":1}},"steps":[{"kind":"call","operation":"park","params":{},"choices":{},"outcome":"ok","who":{"car":1}}]}  
+✘ 漏報 seed 496402 recoverability 沒有查完 試過的範圍裡沒有路 第 2 段 focus：驗算（2 個）說 fails 走得到、when 成立，之後怎麼走都到不了 assert {"start":{"nouns":{"flag":false,"tot":0,"km":0,"km#2":0},"for":{},"subjects":{"car":2}},"steps":[{"kind":"call","operation":"park","params":{},"choices":{},"outcome":"ok","who":{"car":1}},{"kind":"
+✘ 不一致 seed 496488 eventually 不成立  第 3 段 focus：重放：不公平：prep(任何沒出現過的名字) 一直（可能）做得到，圈裡沒有做；驗算說 unfinished 只靠推不出來的一步、不知道的條件，或不能靠的保證（超出範圍，或沒列主體），才有反例 每一種主體最多 1 個  ｜prep()→ok → run()→ok → prep()→ok → undo()→ok → reset()→ok
+✘ 漏報 seed 496493 eventually 沒有查完 別的主體有保證的事會走到不知道 第 3 段 focus：驗算（1 個）說 fails 有一種公平的走法，when 成立之後 assert 一直不成立 {"start":{"nouns":{"flag":false,"km":0},"for":{},"subjects":{"car":1}},"steps":[{"kind":"call","operation":"go","params":{},"choices":{},"outcome":"ok","who":{"car":1}},{"kind":"call","operati
+✘ 漏報 seed 496493 eventually 沒有查完 別的主體有保證的事會走到不知道 第 3 段 focus：驗算（2 個）說 fails 有一種公平的走法，when 成立之後 assert 一直不成立 {"start":{"nouns":{"flag":false,"km":0,"km#2":0},"for":{},"subjects":{"car":2}},"steps":[{"kind":"call","operation":"go","params":{},"choices":{},"outcome":"ok","who":{"car":1}},{"kind":"call"
+✘ 漏報 seed 496707 recoverability 沒有查完 試過的範圍裡沒有路 第 2 段 focus：驗算（1 個）說 fails 走得到、when 成立，之後怎麼走都到不了 assert {"start":{"nouns":{"flag":false,"tot":0,"km":0},"for":{},"subjects":{"car":1}},"steps":[{"kind":"call","operation":"park","params":{},"choices":{},"outcome":"ok","who":{"car":1}}]}  
+✘ 漏報 seed 496707 recoverability 沒有查完 試過的範圍裡沒有路 第 2 段 focus：驗算（2 個）說 fails 走得到、when 成立，之後怎麼走都到不了 assert {"start":{"nouns":{"flag":false,"tot":0,"km":0,"km#2":0},"for":{},"subjects":{"car":2}},"steps":[{"kind":"call","operation":"park","params":{},"choices":{},"outcome":"ok","who":{"car":1}},{"kind":"
+✘ 不一致 seed 496768 eventually 不成立  第 2 段 focus：重放：不公平：go(任何沒出現過的名字) 一直（可能）做得到，圈裡沒有做；驗算說 unfinished 只靠推不出來的一步、不知道的條件，或不能靠的保證（超出範圍，或沒列主體），才有反例   ｜
+✘ 漏報 seed 5006 reachability 沒有查完 試過的範圍裡走不到 第 3 段 mix：驗算（1 個）說 fails 全部看完也走不到 {"start":{"nouns":{"flag":true,"lim":1,"cnt#=n1":0,"jobs#=n1":[],"notes#=n1":[]},"for":{"subject":"n1","kindOf":"X","acc":"n1"}},"steps":[]} 設定 flag＝true；每一種主體最多 1 個 
+✘ 漏報 seed 5006 reachability 沒有查完 試過的範圍裡走不到 第 3 段 mix：驗算（2 個）說 fails 全部看完也走不到 {"start":{"nouns":{"flag":true,"lim":1,"cnt#=n1":0,"jobs#=n1":[],"notes#=n1":[]},"for":{"subject":"n1","kindOf":"X","acc":"n1"}},"steps":[]} 設定 flag＝true；每一種主體最多 1 個 
+✘ 漏報 seed 5014 absence 沒有查完 有推不出來的一步 第 3 段 mix：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 flag＝false；每一種主體最多 2 個 
+✘ 漏報 seed 5085 invariant 沒有查完 有推不出來的一步 第 3 段 mix：驗算（2 個）說 holds 範圍全部看完，沒有反例  時間每 20 分鐘一格；每一種主體最多 2 個 
+✘ 漏報 seed 50783 eventually 沒有查完 有不確定的反例 第 2 段 mix：驗算（1 個）說 holds 範圍全部看完，沒有反例   
+✘ 漏報 seed 50783 eventually 沒有查完 有不確定的反例 第 2 段 mix：驗算（2 個）說 holds 範圍全部看完，沒有反例   
+✘ 漏報 seed 5247 recoverability 沒有查完 試過的範圍裡沒有路 第 3 段 mix：驗算（1 個）說 fails 走得到、when 成立，之後怎麼走都到不了 assert {"start":{"nouns":{"cnt":1,"flag":true},"for":{},"subjects":{"life":1}},"steps":[]} 每一種主體最多 1 個 
+✘ 漏報 seed 5247 recoverability 沒有查完 試過的範圍裡沒有路 第 3 段 mix：驗算（2 個）說 fails 走得到、when 成立，之後怎麼走都到不了 assert {"start":{"nouns":{"cnt":1,"flag":true,"cnt#2":1,"flag#2":true},"for":{},"subjects":{"life":2}},"steps":[]} 每一種主體最多 1 個 
+✘ 漏報 seed 5308 eventually 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 mix：驗算（2 個）說 holds 範圍全部看完，沒有反例  每一種主體最多 2 個 
+✘ 漏報 seed 5374 absence 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 own：驗算（2 個）說 holds 範圍全部看完，沒有反例  時間每 12 分鐘一格；時間每 6 分鐘一格；設定 hold＝PT1H；每一種主體最多 2 個 
+✘ 漏報 seed 5593 eventually 沒有查完 有不確定的反例 第 3 段 mix：驗算（1 個）說 fails 有一種公平的走法，when 成立之後 assert 一直不成立 {"start":{"nouns":{"lim":1,"cnt#=n1":0,"flag#=n1":true,"jobs#=n1":[]},"for":{"subject":1,"acc":"n1"}},"steps":[{"kind":"call","operation":"op0","params":{"newJob":1,"cnt":0},"choices":{},"outcome":"ok","w
+✘ 漏報 seed 5593 eventually 沒有查完 有不確定的反例 第 3 段 mix：驗算（2 個）說 fails 有一種公平的走法，when 成立之後 assert 一直不成立 {"start":{"nouns":{"lim":1,"cnt#=n1":0,"flag#=n1":true,"jobs#=n1":[],"cnt#=n2":0,"flag#=n2":true,"jobs#=n2":[]},"for":{"subject":1,"acc":"n1"}},"steps":[{"kind":"call","operation":"op0","params":{"newJob"
+✘ 漏報 seed 60705 invariant 沒有查完 有不確定的反例 第 2 段 mix：驗算（1 個）說 fails 走得到不成立的時刻 {"start":{"nouns":{"hold":2,"b":null,"now":0},"for":{},"now":0},"steps":[{"kind":"call","operation":"second","params":{"at":-360360},"choices":{},"outcome":"ok"}]}  
+✘ 漏報 seed 60705 invariant 沒有查完 有不確定的反例 第 2 段 mix：驗算（2 個）說 fails 走得到不成立的時刻 {"start":{"nouns":{"hold":2,"b":null,"now":0},"for":{},"now":0},"steps":[{"kind":"call","operation":"second","params":{"at":-360360},"choices":{},"outcome":"ok"}]}  
+✘ 漏報 seed 60790 invariant 沒有查完 有不確定的反例 第 2 段 own：驗算（1 個）說 fails 走得到不成立的時刻 {"start":{"nouns":{"hold":2,"done":false,"now":0,"a#=n1":null,"b#=n1":null},"for":{"acc":"n1"},"now":0},"steps":[{"kind":"call","operation":"second","params":{"at":-360360,"acc":"n1"},"choices":{},"outcome":"ok"}]}  
+✘ 漏報 seed 60790 invariant 沒有查完 有不確定的反例 第 2 段 own：驗算（2 個）說 fails 走得到不成立的時刻 {"start":{"nouns":{"hold":2,"done":false,"now":0,"a#=n1":null,"b#=n1":null},"for":{"acc":"n1"},"now":0},"steps":[{"kind":"call","operation":"second","params":{"at":-360360,"acc":"n1"},"choices":{},"outcome":"ok"}]}  
+✘ 不一致 seed 71162 recoverability 成立  第 1 段 shared：驗算（1 個）說 unfinished 試過的走法到不了 assert（3 個狀態，一格 —） cnt 最多到 3 
+✘ 不一致 seed 71162 recoverability 成立  第 1 段 shared：驗算（2 個）說 unfinished 試過的走法到不了 assert（9 個狀態，一格 —） cnt 最多到 3 

@@ -1,0 +1,57 @@
+變更集｜拿掉條件 markReady.markReady_forbidden｜主張都沒有變｜｜
+變更集｜effect 不改 write.approvalsGiven｜抓到，不成立（C 級）｜A3｜
+變更集｜effect 不改 write.hasChanges｜主張都沒有變｜｜
+變更集｜effect 不改 write.changesOutsideWorkspace｜主張都沒有變｜｜
+變更集｜effect 不改 write.unconfirmedImpacts｜主張都沒有變｜｜
+變更集｜effect 不改 resolveConflicts.approvalsGiven｜抓到，不成立（C 級）｜A3｜
+變更集｜effect 不改 resolveConflicts.hasChanges｜主張都沒有變｜｜
+變更集｜拿掉條件 approve.approve_notReady｜主張都沒有變｜｜
+變更集｜拿掉條件 approve.approve_ownChange｜主張都沒有變｜｜
+變更集｜effect 不改 approve.approvalsGiven｜只變成沒有查完（D 級）｜｜A5：試過的範圍裡走不到
+變更集｜拿掉條件 withdrawApproval.withdrawApproval_notReady｜抓到，不成立（C 級）｜A1｜
+變更集｜拿掉條件 withdrawApproval.withdrawApproval_noApproval｜抓到，不合型別（C 級）｜｜A1：有推不出來的一步、A3：有推不出來的一步｜不合型別
+變更集｜effect 不改 withdrawApproval.approvalsGiven｜主張都沒有變｜｜
+變更集｜effect 不改 openThread.openBlockingThreads｜主張都沒有變｜｜
+變更集｜拿掉條件 resolveThread.resolveThread_none｜抓到，不合型別（C 級）｜｜A3：有推不出來的一步、A12：有推不出來的一步｜不合型別
+變更集｜effect 不改 resolveThread.openBlockingThreads｜主張都沒有變｜｜
+變更集｜拿掉條件 confirmImpact.confirmImpact_none｜抓到，不合型別（C 級）｜｜A3：有推不出來的一步、A12：有推不出來的一步｜不合型別
+變更集｜effect 不改 confirmImpact.unconfirmedImpacts｜主張都沒有變｜｜
+變更集｜拿掉條件 merge.merge_permission｜主張都沒有變｜｜
+變更集｜拿掉條件 merge.merge_empty｜抓到，不成立（C 級）｜A10｜
+變更集｜拿掉條件 merge.merge_outside｜主張都沒有變｜｜
+變更集｜拿掉條件 merge.merge_conflicts｜抓到，不成立（C 級）｜A2｜
+變更集｜拿掉條件 merge.merge_approvals｜抓到，不成立（C 級）｜A1,A3｜
+變更集｜拿掉條件 merge.merge_threads｜抓到，不成立（C 級）｜A12｜
+變更集｜拿掉條件 merge.merge_impacts｜抓到，不成立（C 級）｜A12｜
+變更集｜拿掉條件 merge.merge_result｜主張都沒有變｜｜
+變更集｜拿掉保證 fetchResult｜抓到，不成立（C 級）｜A6｜
+變更集｜拿掉條件 abandon.abandon_forbidden｜主張都沒有變｜｜
+token｜effect 不改 adjustToken.permissionSelected｜主張都沒有變｜｜
+token｜拿掉條件 revokeByAdmin.revokeByAdmin_forbidden｜主張都沒有變｜｜
+token｜effect 不改 setMaxLifetime.maxLifetimeDays｜主張都沒有變｜｜
+token｜effect 不改 setMaxLifetime.maxLifetimeDays｜主張都沒有變｜｜
+token｜拿掉條件 useToken.useToken_active｜抓到，不成立（C 級）｜B1｜
+token｜拿掉條件 useToken.useToken_selected｜主張都沒有變｜｜
+token｜拿掉條件 useToken.useToken_owner｜抓到，不成立（C 級）｜B7｜
+token｜拿掉條件 useToken.useToken_grantable｜抓到，不成立（C 級）｜B6｜
+主題和 Rule｜拿掉條件 createTopic.createTopic_closed｜抓到，不成立（C 級）｜C1｜
+主題和 Rule｜拿掉條件 archiveTopic.archiveTopic_missing｜主張都沒有變｜｜
+主題和 Rule｜拿掉條件 reopenTopic.reopenTopic_missing｜主張都沒有變｜｜
+主題和 Rule｜拿掉條件 mergeTopics.mergeTopics_closed｜主張都沒有變｜｜
+主題和 Rule｜effect 不改 abandonTopics.abandoned｜主張都沒有變｜｜
+主題和 Rule｜拿掉條件 deleteRule.deleteRule_missing｜主張都沒有變｜｜
+主題和 Rule｜拿掉條件 restoreRule.restoreRule_missing｜主張都沒有變｜｜
+主題和 Rule｜effect 不改 deleteFeature.featureDeleted｜主張都沒有變｜｜
+主題和 Rule｜effect 不改 restoreFeature.featureDeleted｜主張都沒有變｜｜
+豁免｜拿掉條件 waive.waive_forbidden｜抓到，不成立（C 級）｜D3｜
+豁免｜拿掉條件 waive.waive_nothingToWaive｜主張都沒有變｜｜
+豁免｜effect 不改 waive.waived｜主張都沒有變｜｜
+豁免｜effect 不改 waive.boundDigest｜主張都沒有變｜｜
+豁免｜effect 不改 editContent.nodeDigest｜抓到，不成立（C 級）｜D1｜
+證據和版本｜effect 不改 switchVersion.draftVersion｜抓到，不成立（C 級）｜E2｜
+證據和版本｜拿掉條件 capture.capture_packageBroken｜主張都沒有變｜｜
+證據和版本｜effect 不改 capture.capturedVersion｜只變成沒有查完（D 級）｜｜E4：試過的範圍裡沒有路
+證據和版本｜拿掉保證 capture｜主張都沒有變｜｜
+證據和版本｜拿掉條件 mergeVersion.mergeVersion_evidenceStale｜抓到，不成立（C 級）｜E1｜
+證據和版本｜effect 不改 mergeVersion.currentVersion｜主張都沒有變｜｜
+{"變更集":{"主張都沒有變":15,"抓到，不成立（C 級）":9,"只變成沒有查完（D 級）":1,"抓到，不合型別（C 級）":3},"token":{"主張都沒有變":5,"抓到，不成立（C 級）":3},"主題和 Rule":{"抓到，不成立（C 級）":1,"主張都沒有變":8},"豁免":{"抓到，不成立（C 級）":2,"主張都沒有變":3},"證據和版本":{"抓到，不成立（C 級）":2,"主張都沒有變":3,"只變成沒有查完（D 級）":1}}

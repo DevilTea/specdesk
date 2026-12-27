@@ -1,0 +1,176 @@
+[
+ {
+  "kind": "noun",
+  "data": {
+   "key": "subject",
+   "type": {
+    "type": "text"
+   }
+  }
+ },
+ {
+  "kind": "noun",
+  "data": {
+   "key": "freshId",
+   "type": {
+    "type": "text"
+   }
+  }
+ },
+ {
+  "kind": "noun",
+  "data": {
+   "key": "jobs",
+   "type": {
+    "type": "list",
+    "identity": "id",
+    "fields": {
+     "id": {
+      "type": "text"
+     },
+     "open": {
+      "type": "boolean"
+     }
+    }
+   },
+   "initial": [],
+   "per": {
+    "noun": "acc"
+   }
+  }
+ },
+ {
+  "kind": "operation",
+  "data": {
+   "key": "open",
+   "params": [],
+   "outcomes": [
+    {
+     "key": "no",
+     "kind": "failure",
+     "changes": []
+    },
+    {
+     "key": "ok",
+     "kind": "success",
+     "changes": [
+      "jobs"
+     ],
+     "choices": [
+      {
+       "noun": "freshId",
+       "fresh": true
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "kind": "rule",
+  "data": {
+   "anchors": [
+    {
+     "operationId": "open",
+     "kind": "effect",
+     "outcome": "ok"
+    },
+    {
+     "operationId": "open",
+     "kind": "condition",
+     "outcome": "no",
+     "predicate": "p0"
+    }
+   ],
+   "expression": {
+    "effects": [
+     {
+      "outcome": "ok",
+      "set": {
+       "jobs": {
+        "edit": {
+         "add": [
+          {
+           "record": {
+            "id": {
+             "noun": "freshId"
+            },
+            "open": {
+             "literal": {
+              "type": "boolean",
+              "value": true
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "kind": "rule",
+  "data": {
+   "expression": {
+    "predicates": {
+     "p0": {
+      "predicate": {
+       "op": "lt",
+       "args": [
+        {
+         "op": "count",
+         "list": "jobs",
+         "as": "c"
+        },
+        {
+         "literal": {
+          "type": "integer",
+          "value": "1"
+         }
+        }
+       ]
+      }
+     }
+    },
+    "claims": {
+     "c": {
+      "kind": "reachability",
+      "for": [
+       "subject"
+      ],
+      "assert": {
+       "op": "exists",
+       "list": "jobs",
+       "as": "j",
+       "holds": {
+        "op": "eq",
+        "args": [
+         {
+          "field": "id",
+          "of": "j"
+         },
+         {
+          "noun": "subject"
+         }
+        ]
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "noun",
+  "data": {
+   "key": "acc",
+   "type": {
+    "type": "text"
+   }
+  }
+ }
+]

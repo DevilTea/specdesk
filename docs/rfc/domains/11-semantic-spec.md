@@ -242,12 +242,14 @@
 - **操作**〔共識：D463〕：新的語意節點種類，一個操作一個檔案，不屬於 Feature。欄位是 `key`（進 Workspace 的名稱空間）、`title`、`params`（呼叫時帶進來的名詞，每次呼叫各自取值）、有順序的 `outcomes`、`notes`、`derivedFrom`。細節和例子見 [research/modeling-extension](../research/modeling-extension.md) §1。
   - 結果是元素 `{ id, key, code, title, kind, source?, changes, events?, creates? }`：`code` 是對外的代碼（任意不空的一行字串，比照 enum 的 `value`）；`kind` 是 `success` 或 `failure`；只有失敗的結果可以寫 `source: "environment"`（由外部系統決定）；`changes` 是這個結果會改的名詞，沒列的維持原值；`events` 是觸發的 Lifecycle 事件 `[{ lifecycleId, event, whenUnavailable? }]`，成功和失敗的結果都可以觸發，也可以同時觸發好幾份 Lifecycle；`creates` 建立一個新的主體〔共識：D463〕。
     - 失敗的結果也可以有 `creates`，例如失敗後開工單〔共識：D552〕。
+    - `creates` 旁邊可以加 `whenExists`：要建立的主體已經有了時，換成哪一個失敗結果。**還沒實作**〔共識：D557〕，見 [17](17-state-model.md) §1.4。
     - `params`、`changes` 沒有內容時可以省略，等於空的，讀回來是空的清單〔共識：D552〕。
     - `params` 不能列有 `definedBy` 的名詞，是 B 級（`operation.param_computed`；別的操作也回傳它時只報 `operation.param_computed_returned_noun`）：參數只能是呼叫的人給的值〔共識：D552〕。
     - `changes` 可以列有 `definedBy` 的名詞，表示它會跟著變，不用另外寫怎麼算〔共識：D552〕。例子：改了「已用」，「剩餘額度」也列進來，讀的人直接看得到。
     - `events` 只能列公開事件；寫 Lifecycle 內部的事件當成指錯事件，可以先存下來，擋 merge（B 級）〔共識：D552〕。
   - digest 比照名詞（D340），只排除 `notes`、`derivedFrom`〔共識：D463〕。交接把操作當成定義，照 D362 遞移展開〔推得：D362、D463〕。
   - 條件、權限、改了什麼寫成錨在操作上的 Rule（§7.3）；結果的合成和檢查見 §7.4「操作的結果」〔共識：D463〕。MCP 工具、沒有 HTTP 的平台行為也是操作，不必先寫成 API（16 章）〔推得：D463〕。
+    - 條件可以讀不會被這個操作改到的狀態：同一份 Lifecycle 裡，這個操作的事件送不到的 member〔共識：D503 (3)〕，見 §7.3。
   - 結果的唯一性〔推得：D358、D341、D374、D463、D472〕：`code` 在這個操作裡不重複、分大小寫（比照 enum 的 `value`，D358）；結果的 `key` 在這個操作裡不重複，比對用 ASCII 小寫（比照元素的 `key`，D341、D374）；操作和結果的 `key` 能用的字都照名詞的 `key`〔共識：D552〕；至少一個結果。違反都是同一個資源裡的欄位錯誤，寫入時拒絕（A 級，D472）。
   - 結果可以列出交給呼叫端的名詞〔共識：D515〕：`returns: [<名詞>…]`。例如檢查用完上限時，交回設定的名稱和現在的值。設計見 [research/logic-extension](../research/logic-extension.md) §4.1。
     - 寫法〔推得：D515、D463〕：選填，寫了就至少一個、不重複，是集合。
@@ -272,7 +274,8 @@
   - 結果可以列出系統自己挑的名詞〔共識：D524〕：`choices: [{ noun: <名詞>, fresh?: true }]`。模型不算它，也不該算，例如新的編號、最久沒被預約的不只一人時選到誰。挑到的值要符合什麼，寫成錨在這個結果上的 `choice` Rule（§7.3），或寫 `fresh`。設計見 [research/logic-extension](../research/logic-extension.md) §4.3。
     - 寫法〔共識：D524 (1)〕：選填，寫了就至少一個、不重複，是集合，每一項都是物件。MCP 可以把沒有 `fresh` 的簡寫成名詞的名稱，讀回照物件〔推得：D524〕。
     - 每一種結果都可以寫，包括失敗的和 `source: "environment"` 的，一樣要有限制。例如「逾時」的失敗結果也給一個新的追蹤編號〔推得：D463 (1)、D524 (1)(5)〕。
-    - `fresh: true`〔共識：D524 (2)〕：和這個結果的 `effect` 用 `edit.add` 加進去、直接拿它當識別值的那些清單，現有的識別值都不同；同一個結果加進同一份清單的好幾個 `fresh` 也彼此不同。「直接」是識別值沿公式和由定義算出的名詞解開之後正好是它〔推得：D524〕。和前面幾步挑過的不同要[狀態模型](../research/state-model.md)才查得到，這裡只管現有的識別值。
+    - `fresh: true`〔共識：D524 (2)〕：和這個結果的 `effect` 用 `edit.add` 加進去、直接拿它當識別值的那些清單，現有的識別值都不同；同一個結果加進同一份清單的好幾個 `fresh` 也彼此不同。「直接」是識別值沿公式和由定義算出的名詞解開之後正好是它〔推得：D524〕。和前面幾步挑過的不同要[狀態模型](17-state-model.md)才查得到，這裡只管現有的識別值。
+      - 2026-12-27 修訂，**還沒實作**〔共識：D556〕：要和哪些值不同，改看型別的值用不用得完（[17](17-state-model.md) §1.1）；enum、`boolean`、上下限都有寫的整數和 `ref` 也可以是 `fresh`。型別以外的只有走狀態時才用：只看一次呼叫的檢查、例子列和提醒，實作之後也照上面這一條和下面第二點（D556 (7)）。
       - 型別是一定有值的文字或整數，否則是 B 級（`operation.fresh_type`）〔共識：D524 (2)〕。enum 只有列出來的那幾個值，也不收；有樣式的文字可以寫，但是能不能挑到新的多半查不完〔推得：D524〕。
       - 沒有任何清單直接拿它當識別值，或某份清單的識別值是用它算出來的（`if` 的一支、加一、整份換掉的清單公式、改識別欄位）時，提醒（D 級，`operation.fresh_not_compared`）〔共識：D524 (2)〕〔推得：D472〕。同一份清單另外也有直接用它的，或識別值的型別和它不同、比不了的，也提醒〔推得：D524 (2)〕。算出來的識別值不給限制，也不當成已經不同。
     - 每個挑的名詞要有 `fresh`，或有讀到它的 `choice` Rule，否則是 B 級（`operation.choice_unconstrained`）〔共識：D524 (5)〕。
@@ -322,6 +325,7 @@
       - 2026-12-18 由 D472 修訂：形狀、同一條 Rule 裡重複的 `key`、引用的格式是 A 級，照舊寫入拒絕；型別、幣別、單位、scale 和循環錯誤不論閉包在不在這條 Rule 裡都是 B 級，不擋寫入、回應附診斷，validate 報 error、擋 merge〔共識：D472〕。
       - 實際上已刪除的 Rule（自己帶刪除標記或所屬的 Feature 已軟刪除）上的組合錯誤（型別、單位、幣別、scale、循環）由 validate 報 warning，不擋 merge；復原之後回到 error〔共識：D376〕。
     - 作者撰寫的性質也放在 `expression` 裡（`properties`），格式見 §6「公式的 property-based testing」〔共識：D361〕。
+    - 流程和資料一起檢查的主張放在 `expression.claims`，**還沒實作**〔共識：D560〕，見 [17](17-state-model.md) §2。名詞、Lifecycle 為了它另外加的欄位（`initial`、`outside`、`per`）也在那一章。
   - 結構化內容是權威、statement 是摘要的規則同樣適用〔推得：D261、D312〕。
   - 名詞是資料形狀的唯一來源；現在不擴充實體、關係和 aggregate 邊界，細節見 [26](../cross-cutting/26-packaging-migration.md) §8.1 第 6 題〔共識：D313〕。W-03 之後的 spike 研究跨 aggregate 的 `ref`、`forall` 和外層引用，結果可能修訂 D313 的時機，要 owner 確認〔共識：D345〕。
     - 2026-12-18 由 D467 修訂：list 可以宣告識別欄位、用 `ref` 欄位指向別的 list，加上 `forall`、`exists`、`count(list, where)`（上面「識別欄位和 ref」）；下一條「筆數和 0 的比較」的寫法改寫成 `forall`、`exists`，編譯結果相同〔共識：D467〕。
@@ -821,18 +825,23 @@
   | `permission` | 誰可以做 | 同上 |
   | `effect` | 某個結果把名詞改成什麼，或有什麼副作用 | `expression.effects`：`{ outcome, set }`，重用 `followUp` 的形狀；沒有運算式時是文字的副作用 |
   | `invariant` | 某個結果之後一定成立 | Predicate，用 `run: "followUp"` 讀操作後的值 |
+  | `mustRun`（**還沒實作**，D560） | 系統保證會做，見 [17](17-state-model.md) §3 | 沒有；`within`、`outcome`、`each` 選填 |
 
   - 事件錨點的 `data` 在操作上拆成兩種：資料合不合法屬於 `condition`，資料上的後果屬於 `effect`；只有文字的 `effect` 取代錨在事件上的 `data` 文字 Rule（D451 (4)）〔共識：D463〕。沒有操作觸發的事件照舊用 `data`；錨在由操作觸發的事件上是 B 級（`anchor.event_triggered_by_operation`）〔共識：D536〕。
   - 決策表可以有輸入欄 `{ operation: true }`，值是這條 Rule 錨定的那幾個操作，取代用 enum 名詞代表操作的權限矩陣（D262、D365）〔共識：D463〕。
     - 欄的值和輸出〔共識：D489〕：`{ operation: true }` 欄存操作 ID（MCP 寫 key），值只能是這條 Rule 錨定的操作；輸出型別寫 `{ outcome: true }`，值存結果 ID，表錨在好幾個操作上時，那一列的操作欄要只對到一個操作，MCP 寫的結果 key 依那個操作解析。輸出成功的結果就是通過；輸出好幾個成功結果的表就是 D463 (3) 要求的「決定它們的決策表」。實作在建模擴充第 4 步的第二部分。
-  - 運算式加 `{ state: { lifecycleId, member? }, in }`；操作的 condition、permission Rule 不能讀這個操作會觸發的 Lifecycle 的狀態〔共識：D463〕。
+  - 運算式加 `{ state: { lifecycleId, member? }, in }`；操作的 condition、permission Rule ~~不能讀這個操作會觸發的 Lifecycle 的狀態~~不能讀會被這個操作改到的狀態〔共識：D463、D503 (3)〕。
+    - 合成的 Lifecycle 照 member 分〔共識：D503 (3)〕：這個操作任何一個結果的任何一個事件送得到的 member 都算會被改到；其他 member 可以讀，讀到的是操作之前的狀態。單一狀態圖沒有 member，整份不能讀。例子：變更集的 merge 只送到進度，條件可以讀同步狀態是不是「沒有衝突」。
+      - 只看格式，不跑狀態圖〔推得：D503 (3)〕：事件送到了、但在那個狀態不會換狀態的也算；`dispatch` 送到的 member 發出的 signal 經過 `routes` 再送到的 member 也算，signal 可不可能發出照它的 `select` 判斷。事件或 Lifecycle 解析不到時整份都算。
+      - 訊息寫出讀到哪一個 member、哪些事件會送到它〔推得：D503 (3)〕。
+      - 現況：用輸出是結果的決策表決定時，表的欄讀什麼就是條件讀什麼，一樣是 B 級，讀 `creates` 的 Lifecycle 也是〔推得：D463、D489、D493 (3)、D503 (3)〕。位置是讀它的那一欄；同一欄對好幾個錨點、操作都不對時是一筆。表錨在好幾個操作上時，只有別的操作的列看的欄不算。同一個操作既建立又觸發同一份 Lifecycle 時，表照欄判斷，各欄報各自的（一欄讀建立的、另一欄讀觸發的，是兩筆）；Predicate 照舊只報觸發的一筆。
     - 錨點依種類定必填〔共識：D489〕：`condition`、`permission` 比照 invariant 錨點帶 `predicate`；寫 Predicate 或只有文字時，`outcome`（不通過時回的失敗結果）必填；用輸出是結果的決策表時，`predicate` 和 `outcome` 都不寫。`effect`、`invariant` 的 `outcome` 必填。組合不合是寫入拒絕（A 級）；`outcome` 不是這個操作的結果、`condition`／`permission` 的 `outcome` 是成功的結果，是 B 級。Predicate 是通過的條件，不成立時回 `outcome`（D489 的例子 `callerIsNotToken`）。
       - 2026-12-25 補充〔共識：D524 (3)(5)〕：錨在操作上的錨點多 `choice`：系統在這個結果挑的值要符合什麼（§2「操作」的 `choices`）。`outcome`、`predicate` 都必填（A 級，`semantic.anchor_choice_predicate`）；Predicate 要讀到這個結果挑的名詞，沿定義讀到也算，否則是 B 級（`anchor.choice_reads_no_choice`）。
         - 好幾條 `choice` 錨在同一個結果上時，挑到的值要符合每一條；一個 Predicate 可以讀好幾個挑的名詞〔推得：D524、D463〕。
         - Predicate 讀操作前的值、`params` 和這個結果挑的名詞。讀到這個操作回傳、沒有 `definedBy` 的名詞，或別的結果才挑的名詞，是 B 級〔共識：D524 (6)〕。可以讀這個操作觸發的 Lifecycle 操作前的狀態；讀 `creates` 建立的那份是 B 級，挑的時候主體還不存在〔推得：D493 (3)、D524〕。
     - 效果的 `operationId`〔共識：D535〕：`expression.effects` 的一項寫入時可以多帶選填的 `operationId`（操作的 `key`、`tmp:` 代號或 ID，和錨點同一個寫法），`outcome` 只在那個操作的結果裡解析；對不到操作，或結果不屬於它時拒絕寫入（A 級）。不存 `operationId`，讀回只有結果的 ID。沒有寫、結果的 `key` 對到好幾個操作時照舊拒絕（`semantic.ref_key_ambiguous`），訊息列出「操作.結果 = ID」。
-    - `{ state, in }` 在例子列和證明裡的值〔推得：D282、D312、D463〕：例子列先用同一份 Lifecycle、同一個 member 的狀態欄，沒有時用 `eventPath` 走完的最後快照，兩者都沒有時，照 D312 第 5 點是未完成（`example.not_evaluable`，D 級），和閉包裡其他不是輸入欄的名詞一樣（沿 ref 讀時目標 list 不是欄也是這樣，§2）；抽樣和證明把狀態當成那個 member 的狀態集合上的 enum 變數（比照 D282 的 Lifecycle 欄）。`eventPath` 路徑中間的 guard 讀到的狀態用那一步的快照，比照 Lifecycle 欄和 D486 的時點規則〔推得：D354、D486〕。condition、permission Rule 讀了自己的操作會觸發的 Lifecycle 的狀態是 B 級（指到的是操作之後才會變的值，D472）；讀法不限，沿決策表的輸出、由定義算出的名詞讀到那份 Lifecycle 的欄或狀態也算〔推得：D463、D468〕。
-      - 2026-12-21 補充〔共識：D493 (3)〕：讀這個操作 `creates` 的 Lifecycle 的狀態也是 B 級（建立之前主體還不存在）。現況〔實作：#298〕：`anchor.operation_reads_created_state`，位置是錨點的 `predicate`；同一份 Lifecycle 也被觸發時只報 `anchor.operation_reads_triggered_state`。
+    - `{ state, in }` 在例子列和證明裡的值〔推得：D282、D312、D463〕：例子列先用同一份 Lifecycle、同一個 member 的狀態欄，沒有時用 `eventPath` 走完的最後快照，兩者都沒有時，照 D312 第 5 點是未完成（`example.not_evaluable`，D 級），和閉包裡其他不是輸入欄的名詞一樣（沿 ref 讀時目標 list 不是欄也是這樣，§2）；抽樣和證明把狀態當成那個 member 的狀態集合上的 enum 變數（比照 D282 的 Lifecycle 欄）。`eventPath` 路徑中間的 guard 讀到的狀態用那一步的快照，比照 Lifecycle 欄和 D486 的時點規則〔推得：D354、D486〕。condition、permission Rule 讀了自己的操作會改到的狀態是 B 級（指到的是操作之後才會變的值，D472）；讀法不限，沿公式、Predicate、決策表的輸出、由定義算出的名詞讀到那個 member 的欄或狀態也算〔推得：D463、D468、D503 (3)〕。
+      - 2026-12-21 補充〔共識：D493 (3)〕：讀這個操作 `creates` 的 Lifecycle 的狀態也是 B 級（建立之前主體還不存在）。現況〔實作：#298〕：`anchor.operation_reads_created_state`，位置是錨點的 `predicate`；整份都不能讀，不照 member 分〔共識：D503 (3)〕；同一份 Lifecycle 也被觸發、讀到的 member 會被改到時只報 `anchor.operation_reads_triggered_state`。
     - 被取代的舊寫法〔共識：D489〕：D451 (4) 事件錨點上的 `data` 文字 Rule、D262／D365 用 enum 名詞代表操作的權限矩陣，這一步照舊可以寫；skill 改教操作的寫法、舊的標明已取代，第 8 步改寫 `specdesk-spec` 時一起拿掉（[spec-migration-record](../../plan/spec-migration-record.md) §4.8）。2026-12-26 由 D536 修訂：`data` 留給沒有操作觸發的事件，不拿掉〔共識：D536〕。
     - 現況〔實作：#292〕：錨點存 `operationId`、`outcome`（結果 ID）、`predicate`（Predicate ID），MCP 寫操作的 `key`、結果的 `key`、Predicate 的名稱，讀回 `operationId`、`outcome` 寫 ID、`predicate` 寫名稱。A 級：`semantic.anchor_outcome_required`、`semantic.anchor_predicate_kind`（`effect` 寫 `predicate`）、`semantic.anchor_kind_target`（錨在操作上的 `data`）、重複的錨點（同一個操作、種類、結果）。B 級：`anchor.operation_missing`、`anchor.operation_kind`、`anchor.outcome_missing`、`anchor.outcome_kind`、`anchor.operation_reads_triggered_state`；操作已軟刪除是 `anchor.operation_deleted`（warning；Rule 在交接範圍裡時擋 G2，D472 (F)）。`expression.effects` 的 `outcome` 要是同一條 Rule 某個 `effect` 錨點的結果（A 級，`semantic.effect_invalid`），`set` 的形狀照 `followUp`；改了 `changes` 沒列的名詞是 `effect.change_unlisted`，寫了有 `definedBy` 的名詞是 `effect.set_computed`，型別不合是 `expression.composition_invalid`（都是 B 級）。`{ state, in }` 存 Lifecycle、member 和狀態的 ID，MCP 寫 `key`，讀回寫 `{ id, key }`；Lifecycle、member 或狀態不存在是 `expression.reference_missing`。例子列缺狀態時是 `example.not_evaluable`（D 級）。試算（`evaluate_expressions`）的 `states` 也給公式和 Predicate 讀的狀態，key 和決策表的 Lifecycle 欄相同，也可以寫 Lifecycle ID；比照決策表，一個 key 對到兩個以上的狀態、或兩個 key 對到同一個狀態時拒絕（`expression.input_ambiguous`）。決策表的 `{ operation: true }` 欄、`{ outcome: true }` 輸出見下一點。錨在操作上的 invariant 的 Predicate 裡的 `run: "followUp"` 這一步不展開（`effect` 推出 invariant 的證明在第 7 步）。
     - 現況〔實作：#295〕：決策表的操作欄 `{ source: { operation: true } }` 存操作 ID、結果的輸出 `{ type: { outcome: true } }` 存結果 ID；MCP 寫操作的 `key`（ASCII 小寫比對，只在這條 Rule 的 `condition`、`permission` 錨點錨定的操作裡找）和結果的 `key`（依那一列的操作解析），讀回寫 `key`，原樣寫回存的內容不變。A 級（`semantic.decision_table_invalid`）：沒有 `condition`、`permission` 錨點卻有操作欄或結果的輸出、操作欄的值不是錨定的操作、一張表有兩個以上的結果的輸出、錨定兩個以上的操作時有結果的輸出的表某一列的操作欄沒有只對到一個操作；有結果的輸出時 `condition`、`permission` 錨點寫了 `predicate` 或 `outcome` 是 `semantic.anchor_decided_by_table`。B 級：結果不是那一列的操作的結果、或已經不在操作裡（`decision_table.outcome_missing`，交接列為失效的關聯）；操作不存在、已軟刪除照錨點的 `anchor.operation_*`。操作欄的值和結果不另外算引用，Impact 和交接沿錨點的 `anchor.operation` 走（實作細節）。試算（`evaluate_expressions`）的 `operation` 給操作欄的值（操作的 `key` 或 ID），結果的輸出寫結果的 `key`。顯示名稱是 `operation`、結果的輸出最多一個是實作細節〔推得：D463、D489〕。Workspace 有名詞也叫 `operation` 時，兩欄的顯示名稱相同，照 D377 處理：名詞用名稱寫是寫入拒絕，名詞用 ID 寫、`when` 寫欄的 ID 就寫得進去，讀回也寫 ID。例子表的操作欄的值是受測的操作（D464 (1)）：受測的操作是這張表決定的操作時算這一列給了操作欄，D380 和預期輸出的比對照用；沒有受測的操作時照舊當成這一列沒給（現況〔實作：#296〕）。
@@ -889,6 +898,7 @@
   - **留在 specdesk**〔推得：D325〕：fold 鏈的正規化（D301，〔推得：D343、D344〕）；缺用語、過渡步驟只有一種結果、只有中斷事件離開（欄位是 specdesk 的）；條件事件沒有 condition Rule（錨點）；選出「使用者能無條件發動的事件」、排除過渡步驟、D296 的資訊歸屬；跨模型 guard 檢查的組合（guard、條件事件、D282 的假設說明，D307）；衍生 Scenario 的文字和 mermaid；編譯器；四種診斷的歸屬。測試計畫照舊在 bedrock。
   - 細化檢查（D250 第 1 階段不做）、比較時隱藏事件、數量不固定的主體（D250 時機已定）不在這份清單裡〔推得：D250〕。
 - ~~不做 data-aware 的 model checking〔共識：D263〕。~~ 2026-12-14 改寫：Lifecycle 的模型不含資料；guard 抽象（下面）是模型外的一層〔共識：D263、D405〕。
+  - 2026-12-27 修訂，**還沒實作**〔共識：D501、D562〕：流程和資料一起檢查改成做，在[狀態模型](17-state-model.md)。Lifecycle 的格式照舊不含資料，guard 抽象照舊存在，只有三種主張在條件符合時改由狀態模型回答（17 章 §8.2）。在那之前照這一節。
   - W-03 之後的 spike 研究有限資料變數（列舉、有上限的計數器）和 guard 抽象（決策表條件當布林狀態一起探索）；時間仍用事件表示，不做 timed automata。spike 的結果可能修訂這一條和 D243，要 owner 確認；在那之前這一條照舊〔共識：D345〕。
     - 2026-12-15：有限資料變數的結論是不改模型，有上限的計數器寫成合成裡的 member，是狀態，不是資料，「模型不含資料」照舊；寫法和成本見 §7.5「次數和時間」〔共識：D416、D419〕。
   - 2026-12-13：guard 抽象不等 spike，排進計畫補做（W-05，[plan/phase-1](../../plan/phase-1.md)）；有限資料變數照舊留在 spike。做在 specdesk 的整合層，和跨模型 guard 檢查同一層，Lifecycle 的撰寫格式和 `bedrock/lifecycle` 的模型不改，資料不進模型；上面條件事件是環境的自由選擇的分析照舊，guard 抽象是另外加的一層，附自己的假設〔共識：D396〕。~~結果的歸類、假設說明的文字和上限還沒有定，在 W-05 的設計階段由 owner 確認〔待討論〕。~~ 2026-12-14 定下〔共識：D405〕：
@@ -898,7 +908,8 @@
         - 2026-12-15 修訂〔共識：D418〕：固定說明的第三句改寫成「不算次數，除非作者把次數寫成模型裡的狀態；沒有時間」，見 §7.5「次數和時間」；guard 抽象另外附的那一句不變。
     - guard 的組合設上限，超過時是檢查沒有完成，寫出查了幾組、共幾組，原本的分析結果照舊；上限的數值等量過再定（D414），之後改成可以調整（D415）。
     - 2026-12-15 實作（W-05，`src/platform/semantic/guard-abstraction.ts`）的判讀〔推得：D405〕：
-      - **值**：guard 所在的表的輸入欄依來源合成變數（同一個名詞、公式、Predicate 是同一個變數；讀這份 Lifecycle 自己的狀態的欄從快照讀，不是變數）。表的區域把每個變數的值分成幾類，每一類取一個代表值；公式和 Predicate 當成獨立的變數，不展開它們讀的名詞（可能多算組合，不會少算）。
+      - **值**：guard 所在的表的輸入欄依來源合成變數（同一個名詞、公式、Predicate 是同一個變數；讀這份 Lifecycle 自己的狀態的欄從快照讀，不是變數；沿定義讀到它的狀態的見下面「跟著狀態變的值」）。表的區域把每個變數的值分成幾類，每一類取一個代表值；公式和 Predicate 當成獨立的變數，不展開它們讀的名詞（可能多算組合，不會少算）。
+      - **跟著狀態變的值**〔推得：D405、D503 (3)、D523〕：欄沿公式、Predicate、決策表的輸出或由定義算出的名詞讀到這份 Lifecycle 的狀態時（操作的條件讀不會被它改到的 member，或決策表的 guard），值在路徑上會變，不能當成不變的變數。在每個快照把那時的狀態代進去：狀態就決定的是一個值，`if` 的條件由狀態決定時取那一支，`all` 有一項不成立、`any` 有一項成立就決定了（照求值的順序，前面的求不出值時整條也求不出；讀到的決策表輸出在那個狀態沒有答案時不看順序，整條都求不出）；還要看名詞的，剩下的條件是變數；還要看操作的 `params` 的投影掉。代不出來的（例如決策表同時用狀態和名詞算出一個數）在 guard 抽象裡，讀到 `params` 的也投影掉（只會放寬），其他的是 `lifecycle.guard_check_incomplete`。例子列的 `eventPath` 經過被操作觸發的事件時，也用那一步的狀態判斷：狀態就決定不成立的是 `example.mismatch`，剩下的還要看 `params` 的不限，代不出來或不確定求不求得出值的是 `example.not_evaluable`，不管讀不讀 `params`（D523）。
       - **組合**：每一組值在整條路徑上不變（D355）。guard 落在「不產生」的區域時那條邊不存在；表沒有決定（缺口、矛盾、不可能）時照原本的分析留著那條邊。一組值落在某張不讀這份 Lifecycle 狀態的表的不可能區域時，那一組不算。
       - **結論**：invariant、轉移、可恢復、回應類的 assertion 在任何一組不成立就是不成立；可達類的在任何一組成立就成立。巢狀 `defs` 的 assertion 照原本的結果。反例的值寫出那一組的代表值。~~狀態的謂詞（`enabled`、`deadEnd`）照模型本身的可用事件判斷：guard 讓一個不是終點的狀態所有出口都不產生時，「之後一定會」的 assertion 會在那裡失敗，「不會卡住」（`deadEnd`）的 invariant 抓不到。~~ 2026-12-16 改成：狀態的謂詞也照那一組的 guard 判斷，被拿掉的邊上的事件在那個快照不算可用，所有出口都被拿掉的非終點狀態是 `deadEnd`〔共識：D429〕。2026-12-16 實作：`bedrock/lifecycle` 的邊過濾 `allowTransition` 本身照這個規則判斷每個被分析的宣告自己的狀態謂詞，guard 只拿掉根宣告的邊，所以這裡只影響根上的謂詞；用 `member` 選的謂詞照那個 member 自己的模型判斷，不看 guard（guard 拿掉的是根的邊，對不上 member 的模型）〔推得：D429〕。`specdesk-spec` 的「有未解的衝突時不能 merge」在 guard 之下改成成立。
       - **其他地方**：交接的 Lifecycle 加上這一句假設，assertion 附 guard 之下的結論，衍生路徑標 `unreachableUnderGuards`（MCP 的衍生 Scenario 也標）；覆蓋的「必要 assertion 失敗」照 guard 之下的結論；已知矛盾的豁免範圍（D410）加上當 guard 的決策表和它們的依賴。~~寫入的回應照舊只附原本的分析。~~（2026-12-18 由 D472 修訂：寫入回應改用和 validate 相同的結論，同一筆問題只有一個級別，見 [research/modeling-extension](../research/modeling-extension.md) §13.4）
@@ -906,7 +917,7 @@
         - 2026-12-21 改寫「路徑上某個結果」〔推得：D463 (4)、D405 (3)〕：D463 (4) 寫「guard 讀的名詞在某個結果的 `changes` 裡時加註『這個值會被操作改』」，D405 (3) 寫「guard 讀的名詞在某個操作結果的 `changes` 裡」，都沒有限在路徑上；guard 抽象把名詞固定在整張圖上，也不知道哪個結果發生在路徑上。guard 讀的名詞沿 Predicate、公式和 `definedBy` 遞移；列成這份 Lifecycle 的 validate 的資訊。
         - 建立主體的結果〔共識：D533〕：結果 `creates` 這份 Lifecycle 時，它的 `changes` 是新主體的初值（D493 (3)），不加註。這個操作的 condition、permission（連到的 Predicate 或決定結果的決策表）、這個結果的 `effect` 或 `choice` 讀到那個名詞操作前的值時（沿定義讀到也算）照舊加註；`creates` 的是別的 Lifecycle 時也照舊。直接設定、沒有讀舊值的共用值會漏報（[plan/strictness](../../plan/strictness.md)）。
         - 被觸發的事件都套用〔共識：D493 (4)〕：不論有沒有標成條件事件。
-        - 區域的細節〔推得：D463 (1)(3)(4)〕：結果 W 被選中的區域是合成時給出 W 的區域，加上觸發的事件的 `whenUnavailable` 是 W 的結果被選中的區域（不可用的條件投影掉，遞移）。只有文字的錨點的欄是固定的變數（和其他 guard 一樣在整條路徑上不變）。讀到 `params` 的欄投影掉，包括讀到參數的公式、Predicate 和決策表的輸出。
+        - 區域的細節〔推得：D463 (1)(3)(4)〕：結果 W 被選中的區域是合成時給出 W 的區域，加上觸發的事件的 `whenUnavailable` 是 W 的結果被選中的區域（不可用的條件投影掉，遞移）。只有文字的錨點的欄是固定的變數（和其他 guard 一樣在整條路徑上不變）。讀到 `params` 的欄投影掉，包括讀到參數的公式、Predicate 和決策表的輸出；也讀這份 Lifecycle 狀態的，狀態就決定得出值時不投影掉；例子列代不出來的也不投影掉（見上面「跟著狀態變的值」）〔推得：D503 (3)、D523〕。
         - 現況〔實作：#298〕：推出的區域取代 `guards[]`，邊在區域外時拿掉；推出的 guard 讀的名詞和 `guards[]` 讀的同一個名詞是同一個變數。值會被操作改是 `lifecycle.guard_value_changed_by_operation`（資訊，一個名詞一筆，列出 `操作.結果`）；推不出區域（合成沒有完成）時是 `lifecycle.guard_check_incomplete`。好幾個 `success` 的合成沒有定下來的部分，每個 `success` 都算被選中（放寬）。
           - `lifecycle.guard_value_changed_by_operation` 也出現在沒有事件被操作觸發的 Lifecycle 上：決策表的 `guards[]` 讀的名詞被某個操作的結果改掉時也報（D463 (4)、D405 (3) 的加註不限推出的 guard）。
           - guard 抽象的訊息分「決策表的 guard」「由觸發事件的操作推出的 guard」或兩種都有，照實際套用的 guard 寫（不受限的事件、併成一個值後每組值都在區域裡的事件不套用，不算）；推出的 guard 實際套用時另外附一句假設：被操作觸發的事件只在觸發它的操作的 condition、permission Rule 選到觸發的結果（包括經過 `whenUnavailable` 換過來的結果）時發生，操作的 `params` 不固定〔推得：D405 (3)、D463 (3)(4)〕。決策表 guard 的那一句不變。
@@ -941,6 +952,7 @@
           - 證明了選不到、卻有列算出它，是工具的錯：兩個檢查一定有一個不對，`operation.outcome_never_selected` 照樣報，不拿列去蓋掉證明〔推得：D531〕。主張的結果不看例子列，改例子不會重算主張〔推得：D499〕。只看幾個資源的驗證寫到操作時，測它的 Scenario 和它們的檢查要讀的東西也讀進來，結果才和整份驗證相同〔推得：D464、D531〕。例外是例子列共用的求值預算用完時：兩邊檢查的例子表不同，用完的地方也不同，沒有檢查到的列不算數，所以整份驗證可能多報這一種〔推得：D276、D531〕。
     - 已知矛盾：同一個操作、同一個結果對同一個名詞的兩個 `effect` 算得出不同的值；`effect` 之後違反同一個結果的 invariant（條件都通過、before 滿足 invariant 時，照 D361 的性質證明）；例子列的結果或 after 不符（D464）；Flow 照 Lifecycle 重放走不通、Variant 的範例資料不符合 `represents`（D469，[14](14-ui-spec.md)）；i18n 的語系漏了宣告的變數、`select` 沒涵蓋 enum 值（D470，[15](15-i18n.md)）。
       - **結論衝突的比對**（建模擴充第 7 步）：
+        - 2026-12-27 修訂，**還沒實作**〔共識：D561〕：`effect` 之後違反 invariant 的，狀態模型查得出走不到時才降成未完成（[17](17-state-model.md) §5.4）；在那之前一律照下面。
         - 前提〔共識：D495 (1)〕：兩個 `effect` 的比對和 `effect` 之後 invariant 的證明，前提都是 D463 (3) 合成選到這個結果的區域（單一 `success` 是條件都通過；失敗的結果是它是第一個被給出的失敗；好幾個 `success` 是決策表選到它；`source: "environment"` 的結果不受限；`whenUnavailable` 換成的結果併進換到它的區域），invariant 另外加上 before 滿足 invariant（讀到的值全部只屬於這一次呼叫時不加，D521）；合成求不出時是檢查沒有完成。
           - `source: "environment"` 的結果，前提加上這個操作的決策表沒有宣告為不可能的組合（`infeasible`）〔共識：D517〕，補充上面的「不受限」。它發不發生仍然由外部系統決定，不受表的其他列限制。例如表寫明「訪客」不可能「已付款」，檢查「付款閘道逾時」之後的 invariant 時，不拿「已付款的訪客」當反例。
             - 兩個 `effect` 的比對、invariant 的證明、讀到沒有給的值，和操作後的值合不合型別（D519）都用這個前提，和例子列落在宣告的組合是 `example.infeasible` 一致〔推得：D517、D379〕。這裡的一致只指這個操作的表：別的操作的表宣告的組合，例子列照 D380 會報 `example.infeasible`，這個檢查不算。
@@ -1190,6 +1202,7 @@
     - 2026-12-15 上限改成設定之後〔推得：D421〕：預設的工作量是 4,000,000（§7.2「上限」）。同樣的量法重跑，做完：[10,10,10]（0.6 秒）、[12,12,12]（0.8 秒）、[13,13,13]（1.2 秒）、[15,15,15]（4,096；1.5 秒）、[6,6,6,6]（2,401；1.2 秒）、[2]×7（1.8 秒）、[1]×10（1.1 秒）、[50,50]（0.6 秒）。檢查沒有完成：[20,20,20]（9,261）、[100,100]（10,201）、[5]×5、[3]×6、[1]×11（2,048）。會歸零的計數器沒有在新的預設下重跑。
   - 沒有驗證的：計數器加上 guard 抽象（W-05；guard 抽象關掉引擎的分解，報告 1.5 的「決策表可以讀計數器的值」是讀程式的推論）；計數器經過 MCP 寫入、Workbench 顯示和 Gherkin 匯出；彼此會互相影響（共用事件）的計數器。
   - 專用的計數器語法等 dogfood 再決定，會看資料的 model checking 照舊不做（[backlog](../backlog.md) §11）〔共識：D419〕。
+  - 2026-12-27 修訂，**還沒實作**〔共識：D562〕：次數和時間預設寫成名詞，由[狀態模型](17-state-model.md)檢查；具名事件和計數器 member 照舊能用；專用的計數器語法不做。在那之前照上面。
 - **數量不固定的主體**（例如 N 個變更集）由 specdesk 的整合層處理（D234）；做法在重寫 specdesk 自己的規格時決定〔時機已定：D250〕。
 
 ### 7.6 改名〔共識：D250〕

@@ -1,0 +1,144 @@
+[
+ {
+  "kind": "noun",
+  "data": {
+   "key": "acc",
+   "type": {
+    "type": "text"
+   }
+  }
+ },
+ {
+  "kind": "noun",
+  "data": {
+   "key": "newJob",
+   "type": {
+    "type": "text"
+   }
+  }
+ },
+ {
+  "kind": "noun",
+  "data": {
+   "key": "n",
+   "type": {
+    "type": "integer",
+    "min": "0"
+   },
+   "initial": "0",
+   "per": "system"
+  }
+ },
+ {
+  "kind": "lifecycle",
+  "data": {
+   "key": "account",
+   "initial": "active",
+   "states": {
+    "active": {
+     "on": {}
+    }
+   },
+   "per": {
+    "noun": "acc"
+   }
+  }
+ },
+ {
+  "kind": "operation",
+  "data": {
+   "key": "turn",
+   "params": [
+    "acc"
+   ],
+   "outcomes": [
+    {
+     "key": "had",
+     "kind": "failure",
+     "changes": []
+    },
+    {
+     "key": "ok",
+     "kind": "success",
+     "changes": [],
+     "creates": "account",
+     "whenExists": "had"
+    }
+   ]
+  }
+ },
+ {
+  "kind": "operation",
+  "data": {
+   "key": "open",
+   "params": [],
+   "outcomes": [
+    {
+     "key": "ok",
+     "kind": "success",
+     "changes": [
+      "n"
+     ],
+     "choices": [
+      {
+       "noun": "newJob",
+       "fresh": true
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "kind": "rule",
+  "data": {
+   "anchors": [
+    {
+     "operationId": "open",
+     "kind": "effect",
+     "outcome": "ok"
+    }
+   ],
+   "expression": {
+    "effects": [
+     {
+      "outcome": "ok",
+      "set": {
+       "n": {
+        "literal": {
+         "type": "integer",
+         "value": "1"
+        }
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "kind": "rule",
+  "data": {
+   "expression": {
+    "claims": {
+     "c": {
+      "kind": "reachability",
+      "for": [
+       "acc"
+      ],
+      "assert": {
+       "happens": {
+        "operationId": "open",
+        "with": {
+         "newJob": {
+          "noun": "acc"
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ }
+]
