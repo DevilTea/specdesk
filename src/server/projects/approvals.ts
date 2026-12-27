@@ -20,7 +20,7 @@ import {
 } from '../../platform/change-sets/approvals'
 import { ChangeSetError, UNKNOWN_CATEGORY, type ChangeSetRecord, type ChangeSetStore } from '../../platform/change-sets/store'
 import type { Via } from '../../platform/change-sets/trailers'
-import type { ContentCategory } from '../../platform/projects/permissions'
+import { CONTENT_CATEGORIES, type ContentCategory } from '../../platform/projects/permissions'
 import type { ApprovalCondition as WorkspaceApprovalCondition } from '../../platform/workspace/settings'
 import type { WorkspaceSettingsRead, WorkspaceSettingsService } from './workspace-settings'
 import { ProjectError, type ProjectActor, type ProjectService } from '../../platform/projects/service'
@@ -46,7 +46,8 @@ import type { ProjectWriteGate } from './write-gate'
  *   D178），或職責沒有改到的分類的核准權限（`approval.role_not_applicable`）；
  * - 讀不到目標分支上的核准規則（`approval.rules_unavailable`）。目標分支上的設定讀不到或不合法、但有最後一份有效設定時用那一份
  *   （D225），不拒絕。
- * 同一個人再核准一次就取代原本的核准。核准人可以撤回自己的核准，不能撤回別人的（{@link ApprovalService.withdraw}，D212）。
+ * 同一個人再核准一次就取代原本的核准。核准人可以撤回自己的核准，不能撤回別人的（{@link ApprovalService.withdraw}，D212）。撤回和核准
+ * 的限制一樣（D546 (1)）：登入的人，或帶任何一個分類的核准權限的個人 token；登入的人不必還有核准權限。
  * 核准前先照 Git 補齊變更集（`reconcileHeld`）：中斷的寫入讓寫入序號加一，看過舊版本的核准就過時。核准人被移出專案或帳號
  * 被停用時，他的核准在那個交易裡刪掉（`approval-rows.ts` 的 `deleteMemberApprovals`，〔推得：D123、D177〕）。
  *
@@ -195,6 +196,16 @@ export function createApprovalService(options: ApprovalServiceOptions): Approval
 		if (who.tokenType === 'agent') throw new ApprovalError('approval.agent_token', 'Agent tokens cannot approve change sets (22 §1.2). Approve in the Workbench, or with a personal token through the API.')
 	}
 
+	/**
+	 * 透過個人 token 撤回時，那個 token 現在要有任何一個分類的核准權限（D546 (1)）。不看變更集改到哪些分類：核准之後內容可能換過，
+	 * 撤回的是自己的整份核准。
+	 */
+	function requireApproveKey(who: Approver): void {
+		const keys = CONTENT_CATEGORIES.map(category => `${category}.approve`)
+		if (who.tokenType !== null && !keys.some(key => who.permissions.includes(key)))
+			throw new ProjectError('auth.scope_denied', 'Withdrawing an approval with a personal token needs the approve permission of at least one category on that token (D546). Withdraw it signed in to the Workbench, or use a token that can approve.', { requiredKeys: keys })
+	}
+
 	async function requireChangeSet(projectId: string, id: string, open: boolean): Promise<ChangeSetRecord> {
 		const record = isUuidLike(id) ? await (await options.changeSets()).get(projectId, id) : undefined
 		if (!record) throw new ChangeSetError('change_set.not_found', `No change set ${JSON.stringify(id)} in this project.`)
@@ -329,10 +340,14 @@ export function createApprovalService(options: ApprovalServiceOptions): Approval
 
 	async function withdraw(idOrSlug: string, id: string, actor: ProjectActor): Promise<Readonly<{ evaluation: ApprovalEvaluation }>> {
 		const projectId = await requireProjectId(idOrSlug)
-		refuseAgentToken(await resolveApprover(projectId, actor))
-		return guarded(projectId, id, async () => {
-			const who = await resolveApprover(projectId, actor)
+		const allowed = (who: Approver): Approver => {
 			refuseAgentToken(who)
+			requireApproveKey(who)
+			return who
+		}
+		allowed(await resolveApprover(projectId, actor))
+		return guarded(projectId, id, async () => {
+			const who = allowed(await resolveApprover(projectId, actor))
 			const record = await requireChangeSet(projectId, id, true)
 			await (await options.approvals()).withdraw(projectId, id, who.accountId, who.audit)
 			return { evaluation: await evaluate(projectId, await contextOf(projectId, record)) }

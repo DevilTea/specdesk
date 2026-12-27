@@ -158,6 +158,10 @@ describe.each(TEST_DATABASE_KINDS)('project tokens over HTTP on %s', (kind: Data
 			expect(revoked.status).toBe(200)
 			expect(await revoked.json()).toMatchObject({ token: { id: created.token.id, status: 'revoked', revokedReason: 'owner' } })
 			expect((await read(bearer(created.secret))).status).toBe(401)
+			// 已經撤銷：再撤銷一次是失敗（D545 (7)）。
+			const again = await send('DELETE', `/api/projects/${slug}/tokens/${created.token.id}`, withOrigin(ux))
+			expect(again.status).toBe(409)
+			expect(await again.json()).toMatchObject({ code: 'token.not_active' })
 		})
 
 		it('parses expiresAt as an ISO date, with or without a time and offset, and refuses anything else', async () => {

@@ -648,6 +648,74 @@ describe.each(TEST_DATABASE_KINDS)('project tokens on %s', (kind) => {
 			expect((await tokens.revoke(p.id, other.token.id, CLI)).status).toBe('revoked')
 		})
 
+		it('refuses to revoke a token that is already revoked or expired, and records nothing (D545 (7))', async () => {
+			const p = await project()
+			const member = await account()
+			await projects.addMember(p.id, { accountId: member.id, roleIds: [] }, CLI)
+			const revoked = await create(p.id, member.actor, { type: 'agent' })
+			const expired = await create(p.id, member.actor, { type: 'agent' })
+			const revocations = async (tokenId: string) => (await listAudit(database.db, { scope: 'project', projectId: p.id, targetId: tokenId })).filter(event => event.action === 'project.token_revoked').length
+			const stored = (tokenId: string) => database.db.selectFrom('project_tokens').select(['revoked_at', 'revoked_by', 'revoked_reason']).where('id', '=', tokenId).executeTakeFirstOrThrow()
+			await tokens.revoke(p.id, revoked.token.id, member.actor)
+			const before = await stored(revoked.token.id)
+			await database.db.updateTable('project_tokens').set({ created_at: Date.now() - 2 * DAY_MS, expires_at: Date.now() - 1 }).where('id', '=', expired.token.id).execute()
+			for (const actor of [member.actor, p.owner.actor, CLI]) {
+				await expect(tokens.revoke(p.id, revoked.token.id, actor)).rejects.toMatchObject({ code: 'token.not_active' })
+				await expect(tokens.revoke(p.id, expired.token.id, actor)).rejects.toMatchObject({ code: 'token.not_active' })
+			}
+			expect(await stored(revoked.token.id)).toEqual(before)
+			expect(await revocations(revoked.token.id)).toBe(1)
+			// 到期就是終點：沒有變成撤銷，也沒有紀錄。
+			expect(await stored(expired.token.id)).toEqual({ revoked_at: null, revoked_by: null, revoked_reason: null })
+			expect(await revocations(expired.token.id)).toBe(0)
+			expect((await tokens.list(p.id, member.actor)).find(token => token.id === expired.token.id)).toMatchObject({ status: 'expired' })
+			// 別人的 token 照舊是找不到，不透露它已經結束。
+			const other = await account()
+			await projects.addMember(p.id, { accountId: other.id, roleIds: [] }, CLI)
+			await expect(tokens.revoke(p.id, revoked.token.id, other.actor)).rejects.toMatchObject({ code: 'token.not_found' })
+		})
+
+		it('leaves tokens that already ended alone when their owner is removed or deactivated (D545 (7))', async () => {
+			const p = await project()
+			for (const reason of ['member_removed', 'account_deactivated'] as const) {
+				const member = await account()
+				await projects.addMember(p.id, { accountId: member.id, roleIds: [] }, CLI)
+				const [revoked, expired, active] = [await create(p.id, member.actor, { type: 'agent' }), await create(p.id, member.actor, { type: 'agent' }), await create(p.id, member.actor, { type: 'agent' })]
+				await tokens.revoke(p.id, revoked.token.id, member.actor)
+				await database.db.updateTable('project_tokens').set({ created_at: Date.now() - 2 * DAY_MS, expires_at: Date.now() - 1 }).where('id', '=', expired.token.id).execute()
+				if (reason === 'member_removed') await projects.removeMember(p.id, member.id, CLI)
+				else await accounts.deactivate(member.id, { kind: 'cli', label: 'ops' })
+				const reasons = async (tokenId: string) => (await listAudit(database.db, { scope: 'project', projectId: p.id, targetId: tokenId })).filter(event => event.action === 'project.token_revoked').map(event => event.details?.reason)
+				expect([await reasons(revoked.token.id), await reasons(expired.token.id), await reasons(active.token.id)]).toEqual([['owner'], [], [reason]])
+				expect(await database.db.selectFrom('project_tokens').select(['revoked_at']).where('id', '=', expired.token.id).executeTakeFirstOrThrow()).toEqual({ revoked_at: null })
+			}
+		})
+
+		it('still revokes a token that is only unusable for now: over the maximum lifetime, or its owner left and came back (D545 (7), D199)', async () => {
+			const p = await project()
+			const member = await account()
+			await projects.addMember(p.id, { accountId: member.id, roleIds: [] }, CLI)
+			// 平台之後調低最長效期、還沒撤銷：把上限調回去就又能用，所以還撤銷得了。
+			const long = await create(p.id, member.actor, { type: 'agent', expiresAt: inDays(300) })
+			const lowered = new TokenService({ db: database.db, projects, policy: () => ({ tokenMaxLifetimeDays: 100, personalTokenElevatedPermissions: 'allow' }) })
+			expect((await lowered.list(p.id, member.actor))[0]).toMatchObject({ status: 'over_lifetime' })
+			expect(await lowered.revoke(p.id, long.token.id, member.actor)).toMatchObject({ status: 'revoked', revokedReason: 'owner' })
+			const inactive = await create(p.id, member.actor, { type: 'agent' })
+			await database.db.updateTable('project_tokens').set({ created_at: 1, expires_at: inDays(1) }).where('id', '=', inactive.token.id).execute()
+			const roomy = new TokenService({ db: database.db, projects, policy: () => ({ tokenMaxLifetimeDays: 100_000, personalTokenElevatedPermissions: 'allow' }) })
+			expect((await roomy.list(p.id, member.actor)).find(token => token.id === inactive.token.id)).toMatchObject({ status: 'inactive' })
+			expect(await roomy.revoke(p.id, inactive.token.id, member.actor)).toMatchObject({ status: 'revoked', revokedReason: 'owner' })
+		})
+
+		it('lets exactly one of two concurrent revocations succeed, with one record (D545 (7))', async () => {
+			const p = await project()
+			const created = await create(p.id, p.owner.actor, { type: 'agent' })
+			const outcomes = await Promise.allSettled([tokens.revoke(p.id, created.token.id, p.owner.actor), tokens.revoke(p.id, created.token.id, CLI), tokens.revoke(p.id, created.token.id, p.owner.actor)])
+			expect(outcomes.filter(item => item.status === 'fulfilled')).toHaveLength(1)
+			for (const outcome of outcomes) if (outcome.status === 'rejected') expect(outcome.reason).toMatchObject({ code: 'token.not_active' })
+			expect((await listAudit(database.db, { scope: 'project', projectId: p.id, targetId: created.token.id })).map(event => event.action)).toEqual(['project.token_revoked', 'project.token_created'])
+		})
+
 		it('works only on its own project, stores only a hash, and records creation and revocation without the secret', async () => {
 			const p = await project()
 			const q = await project()

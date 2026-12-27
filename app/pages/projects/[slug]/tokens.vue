@@ -179,7 +179,13 @@ async function revoke(): Promise<void> {
 	const token = revoking.value
 	if (!token) return
 	const done = await revocation.run(() => $fetch(context.api(`/tokens/${encodeURIComponent(token.id)}`), { method: 'DELETE' }), t('tokens.revoke.failed'))
-	if (!done) return
+	if (!done) {
+		// 例如專案管理者剛撤銷、或剛到期（D545 (7)）：重讀清單，已經不能撤銷時關掉確認框；別的失敗留著，可以再試。
+		await listing.refresh()
+		const status = listing.data.value?.tokens.find(item => item.id === token.id)?.status
+		if (status === 'revoked' || status === 'expired') revoking.value = undefined
+		return
+	}
 	revoking.value = undefined
 	feedback.success(t('tokens.revoke.done', { name: token.name }))
 	await listing.refresh()
