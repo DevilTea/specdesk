@@ -734,7 +734,8 @@
       "per_deleted": "The per of a Lifecycle names a deleted Lifecycle or noun.",
       "per_target_stored": "The per of a Lifecycle names a stored noun. The noun that says which subject it is must be given by the caller or picked by the system.",
       "per_cycle": "The per of a Lifecycle names itself, or leads back to itself through others, so it never says whose it is. A Lifecycle that is its own kind of subject needs no per.",
-      "per_target_unsuitable": "The per of a Lifecycle names a list, a record, a set, a noun computed from other data, or a noun with no type. Name a noun with one plain value that says which subject it is."
+      "per_target_unsuitable": "The per of a Lifecycle names a list, a record, a set, a noun computed from other data, or a noun with no type. Name a noun with one plain value that says which subject it is.",
+      "per_duplicate": "The per of several Lifecycles names the same noun, so they are all about the same subject, and only one of them could ever be created. Keep it on one; the others say per that Lifecycle, or name an ID of their own."
     },
     "event_path": {
       "lifecycle_missing": "The Scenario's event path names a Lifecycle that does not exist.",

@@ -15,6 +15,7 @@ These fields are optional. Write them when the requirement says so. No check of 
 
 - The noun in `per` says which subject is meant: a param or a picked noun with one plain value, never stored data, a list, a record, a set or a noun with `definedBy`.
 - Following `per` never leads back to where it starts: a Lifecycle that is its own kind of subject has none.
+- At most one Lifecycle names a given noun in `per`. Two that do are the same subject, so only one could ever be created (`lifecycle.per_duplicate`). For another side of that subject, such as the payment of an order, write `"per": { "lifecycleId": <the order Lifecycle> }`: it starts with the order and has no `creates`, so "not paid yet" is one of its states. A payment that is a subject of its own has its own ID noun. Any number of nouns may name the same noun.
 - A noun with `definedBy` takes none of the three.
 
 ```json batch
