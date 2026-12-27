@@ -677,13 +677,19 @@ describe('PR #298 review round 2', () => {
 	})
 
 	it('does not fold a region that reads the state of the Lifecycle itself (M-self)', async () => {
+		// 條件讀的是 arm 不會改到的 member（11 §7.3，D503 (3)）：保險由環境事件開關。
+		const both = keyViewOf({ subject: { title: '閘和保險', summary: '保險打開才能上膛' }, model: { kind: 'composition', id: 'gate', defs: {
+			bolt: { kind: 'fsm', id: 'bolt', initial: 'idle', states: { idle: { on: { arm: 'armed' } }, armed: { on: { fire: 'fired' } }, fired: {} } },
+			safety: { kind: 'fsm', id: 'safety', initial: 'locked', states: { locked: { on: { unlock: 'unlocked' } }, unlocked: {} } },
+		}, members: { bolt: 'bolt', safety: 'safety' }, events: { arm: [{ member: 'bolt', event: 'arm' }], fire: [{ member: 'bolt', event: 'fire' }], unlock: [{ member: 'safety', event: 'unlock' }] } } } as never)
 		const { engine, ids } = await workspace([
-			{ op: 'create', kind: 'lifecycle', alias: 'tmp:gate', data: GATE },
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:gate', data: both },
 			armGate,
-			armTable([{ lifecycleId: 'tmp:gate' }], [{ key: 'idle', when: { gate: 'idle' }, then: { result: 'armed' } }, { key: 'other', then: { result: 'refused' } }]),
+			armTable([{ lifecycleId: 'tmp:gate', member: ['safety'] }], [{ key: 'open', when: { safety: 'unlocked' }, then: { result: 'armed' } }, { key: 'other', then: { result: 'refused' } }]),
 		])
+		expect((await validate(engine)).filter(item => item.code.startsWith('anchor.operation_reads_'))).toEqual([])
 		const result = await analyzeGate(engine, ids)
-		// arm 只在 idle 發生，本來就只在 idle 可用：armed、fired 都走得到。
+		// 保險打開之後就能上膛：armed、fired 都走得到。
 		expect([result.applied, guardCodes(result)]).toEqual([true, []])
 	})
 
