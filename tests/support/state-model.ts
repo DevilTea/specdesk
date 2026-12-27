@@ -34,6 +34,12 @@ export const rule = (alias: string, data: Json): SemanticOperation => create('ru
 /** 只有兩個狀態的 Lifecycle。 */
 export const lamp = (key = 'lamp', extra: Json = {}): SemanticOperation => create('lifecycle', `tmp:${key}`, { ...keyViewOf({ subject: { title: key, summary: `${key} 的狀態` }, model: { kind: 'fsm', id: key, initial: 'off', states: { off: { on: { turnOn: 'on' } }, on: { on: { turnOff: 'off' } } } } } as never), ...extra })
 
+/** 兩個 `lamp` 合成的 Lifecycle；`flipLeft` 只動左邊，`flipBoth` 兩邊都動。 */
+export const pair = (key: string, extra: Json = {}): SemanticOperation => create('lifecycle', `tmp:${key}`, { ...keyViewOf({ subject: { title: key, summary: `${key} 的狀態` }, model: {
+	kind: 'composition', id: key, defs: { toggle: { kind: 'fsm', id: 'toggle', initial: 'off', states: { off: { on: { flip: 'on' } }, on: { on: { flip: 'off' } } } } },
+	members: { left: 'toggle', right: 'toggle' }, events: { flipLeft: [{ member: 'left', event: 'flip' }], flipBoth: [{ member: 'left', event: 'flip' }, { member: 'right', event: 'flip' }] },
+} } as never), ...extra })
+
 export const lit = (type: string, value: unknown): Json => ({ literal: { type, value } })
 export const int = (value: number): Json => lit('integer', String(value))
 export const yes = (node: unknown): Json => ({ op: 'eq', args: [node, lit('boolean', true)] })

@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { environmentEvents } from '../src/platform/semantic/state-model/parts'
 import { claimSubjectsOf, environmentTouches, operationTouches, ownerOf } from '../src/platform/semantic/state-model/subjects'
-import { cmp, effect, failure, field, int, type Json, lamp, lit, noun, operation, outcome, predicated, rule, TEXT, yes } from './support/state-model'
+import { ExpressionWorld } from '../src/platform/semantic/expression-world'
+import { cmp, effect, failure, field, int, type Json, lamp, lit, noun, operation, outcome, pair, predicated, rule, TEXT, yes } from './support/state-model'
 import { relevanceSpace } from './support/state-relevance'
 
 // 資料屬於誰、操作碰到哪幾種主體、知不知道是哪一對，和主張說的是誰（17 §1.1、§1.3、§2；D554、D560）。答案照 17 章手推。
@@ -128,6 +129,97 @@ describe('用參數去找整個系統一份的清單', () => {
 		expect(await touch([...does('go', { total: plus('total') }, ['who']), condition('go', found())])).toEqual(clear(''))
 		expect(await touch([...does('go', { trips: plus('trips') }, ['who']), condition('go', found(), 'permission')])).toEqual(clear('car'))
 		expect(await touch([noun('age', NUMBER), ...does('go', { trips: plus('trips') }, ['age']), condition('go', { op: 'exists', list: 'people', holds: cmp('eq', { field: 'age' }, n('age')) })])).toEqual(clear('car'))
+	})
+})
+
+describe('怎麼算用參數去找（D572 (3)(4)）', () => {
+	const ID = { field: 'id' }
+	const WHO = noun('person', { type: 'record', fields: [field('pid', TEXT), field('note', TEXT)] })
+	const PIDS = noun('pids', { type: 'set', of: TEXT })
+	const inPeople = (holds: Json): Json => ({ op: 'exists', list: 'people', as: 'p', holds })
+	/** `go` 改車的趟數，帶一個參數，條件是這樣寫。 */
+	const unclear = async (param: string, holds: Json, ...more: readonly SemanticOperation[]) => (await touch([WHO, PIDS, ...more, ...does('go', { trips: plus('trips') }, [param]), condition('go', holds)])).unclear
+	const FOUND = ['lookup: car people']
+	const fold = (arg: Json) => ({ op: 'foldCase', arg, letters: 'ascii' })
+
+	it('參數包在 record 或清單裡，兩邊的先後和運算都不影響', async () => {
+		expect(await unclear('person', inPeople(cmp('eq', ID, { noun: 'person', follow: ['pid'] })))).toEqual(FOUND)
+		expect(await unclear('who', inPeople(cmp('neq', n('who'), ID)))).toEqual(FOUND)
+		expect(await unclear('pids', inPeople(cmp('contains', n('pids'), ID)))).toEqual(FOUND)
+		const wanted = noun('wanted', { type: 'list', fields: [field('pid', TEXT)] })
+		expect(await unclear('wanted', { op: 'exists', list: 'wanted', as: 'w', holds: inPeople(cmp('eq', { field: 'id', of: 'p' }, { field: 'pid', of: 'w' })) }, wanted)).toEqual(FOUND)
+	})
+
+	it('經過 foldCase、if、公式都算', async () => {
+		expect(await unclear('who', inPeople(cmp('eq', fold(ID), fold(n('who')))))).toEqual(FOUND)
+		expect(await unclear('who', inPeople(cmp('eq', ID, { op: 'if', condition: cmp('gt', n('cap'), int(1)), then: n('who'), else: lit('text', 'a') })))).toEqual(FOUND)
+		const formula = rule('tmp:folded', { expression: { formulas: { folded: { type: TEXT, expression: fold(n('who')) }, names: { type: { type: 'list', fields: [field('k', TEXT)] }, expression: { op: 'collect', list: 'people', of: { record: { k: fold(ID) } } } } } } })
+		expect(await unclear('who', inPeople(cmp('eq', ID, { formula: 'folded' })), formula)).toEqual(FOUND)
+		// 清單公式先把識別值換過，再拿來比。
+		expect(await unclear('who', { op: 'exists', list: { formula: 'names' }, holds: cmp('eq', { field: 'k' }, n('who')) }, formula)).toEqual(FOUND)
+	})
+
+	it('和指到那份清單的 ref 比也算；和參數沒有關係的、別的欄位不算', async () => {
+		const picks = noun('picks', { type: 'list', fields: [field('of', { type: 'ref', list: 'people' })] }, { initial: [], ...SYSTEM })
+		const use = does('use', { picks: { edit: { remove: { where: cmp('eq', int(1), int(1)) } } } })
+		expect(await unclear('who', { op: 'exists', list: 'picks', holds: cmp('eq', { field: 'of' }, n('who')) }, picks, ...use)).toEqual(FOUND)
+		expect(await unclear('who', { op: 'all', args: [inPeople(cmp('eq', ID, lit('text', 'a'))), cmp('eq', n('who'), lit('text', 'b'))] })).toEqual([])
+		expect(await unclear('person', inPeople(cmp('gt', { field: 'age' }, int(3))))).toEqual([])
+		// 集合裡的 `ref` 參數。
+		expect(await unclear('several', cmp('gte', n('cap'), int(0)), noun('several', { type: 'set', of: { type: 'ref', list: 'people' } }))).toEqual(FOUND)
+	})
+
+	it('沒有操作會改的清單也是整個系統一份', async () => {
+		const catalog = noun('catalog', { type: 'list', identity: 'sku', fields: [field('sku', TEXT)] }, { initial: [{ sku: 'a' }] })
+		const holds = { op: 'exists', list: 'catalog', holds: cmp('eq', { field: 'sku' }, n('who')) }
+		expect(await unclear('who', holds, catalog)).toEqual(['lookup: car catalog'])
+		// 屬於主體的清單，找的是那個主體自己的一筆。
+		const own = noun('stops', { type: 'list', identity: 'at', fields: [field('at', TEXT)] }, { initial: [], ...of('car') })
+		expect(await unclear('who', { op: 'exists', list: 'stops', holds: cmp('eq', { field: 'at' }, n('who')) }, own, ...does('park', { stops: { edit: { add: [{ record: { at: n('newId') } }] } } }, ['newId']))).toEqual([])
+	})
+
+	it('挑的值和參數一樣，只影響挑它的結果；fresh 的不算', async () => {
+		const go = (choice: Json) => [operation('go', [failure('refused'), outcome('done', { changes: ['trips'], choices: [choice] })]), effect('tmp:goEffect', 'go', 'done', { trips: plus('trips') }), rule('tmp:limit', { anchors: [{ operationId: 'go', kind: 'choice', outcome: 'done', predicate: 'limit' }], expression: { predicates: { limit: { predicate: inPeople(cmp('eq', ID, n('who'))) } } } })]
+		const { world, id } = await relevanceSpace(cleanup, [...BASE, ...go({ noun: 'who' })], ANY)
+		expect([...operationTouches(world, id('go')).unclear.values()].map(found => found.map(item => item.why))).toEqual([[], ['lookup']])
+		expect((await touch(go({ noun: 'who', fresh: true }))).unclear).toEqual([])
+	})
+
+	it('主體寫了是哪一個名詞、這個操作卻沒有這個參數時也不知道（D572 (2)）', async () => {
+		const person = inPeople(cmp('eq', ID, n('who')))
+		expect((await touch([...does('go', { fails: plus('fails') }, ['who']), condition('go', person)])).unclear).toEqual(['lookup: account people'])
+		expect((await touch([...does('go', { fails: plus('fails') }, ['who', 'account']), condition('go', person)])).unclear).toEqual([])
+	})
+})
+
+describe('合成的 Lifecycle、whenExists、操作欄和已刪除的', () => {
+	it('合成的 Lifecycle 讀哪一個 member 都是同一種主體', async () => {
+		expect(await touch([pair('duo'), ...does('go', { total: plus('total') }), condition('go', { state: { lifecycleId: 'tmp:duo', member: ['left'] }, in: ['on'] })])).toEqual(clear('duo'))
+	})
+
+	it('whenExists 換成的結果沒有碰到別的', async () => {
+		const visit = lamp('visit', { per: { nounId: 'account' } })
+		expect(await touch([visit, operation('go', [failure('taken'), outcome('done', { creates: 'tmp:visit', whenExists: 'taken' })], ['account'])])).toEqual(clear('account', { created: 'account' }))
+	})
+
+	it('好幾個操作共用的表，只算適用這個操作的列會看的欄', async () => {
+		const table = rule('tmp:table', { anchors: [{ operationId: 'go', kind: 'condition' }, { operationId: 'stay', kind: 'condition' }], decisionTable: { key: 'decides', inputs: [{ operation: true }, 'sent', 'trips'], outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy: 'unique', rules: [
+			{ key: 'a', when: { operation: 'go', sent: true }, then: { result: 'done' } }, { key: 'b', when: { operation: 'go', sent: false }, then: { result: 'refused' } },
+			{ key: 'c', when: { operation: 'stay', trips: { gt: '2' } }, then: { result: 'done' } }, { key: 'd', when: { operation: 'stay', trips: { lte: '2' } }, then: { result: 'refused' } },
+		] } })
+		const both = [...does('go', {}), ...does('stay', {}), table]
+		expect(await touch(both)).toEqual(clear('order'))
+		expect(await touch(both, 'stay')).toEqual(clear('car'))
+	})
+
+	it('已刪除的操作和 Rule 不算', async () => {
+		const { world, id, names } = await relevanceSpace(cleanup, [...BASE, ...does('go', { trips: plus('trips') }), condition('go', yes(n('sent')))], ANY)
+		const without = (...gone: readonly string[]) => new ExpressionWorld(world.resources.map(item => gone.some(name => item.id === id(name)) ? { ...item, deleted: true } : item))
+		expect(names(operationTouches(world, id('go')).subjects)).toEqual(['car', 'order'])
+		expect(names(operationTouches(without('goCheckcondition'), id('go')).subjects)).toEqual(['car'])
+		expect(names(operationTouches(without('go'), id('go')).subjects)).toEqual([])
+		// 唯一會改它的操作刪掉之後，就不是有操作會改的了。
+		expect(ownerOf(without('changeAll', 'changeAllEffect'), id('bare')).kind).toBe('shared')
 	})
 })
 

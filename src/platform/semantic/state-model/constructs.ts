@@ -7,11 +7,11 @@ import { formulaValueType } from '../expression-compile'
 import { worldOutputs, type ExpressionWorld } from '../expression-world'
 import { isListEdit, isListMap } from '../expression-format'
 import { INITIAL_FIELD, OUTSIDE_FIELD, PER_FIELD, PER_SYSTEM } from '../noun-state'
-import type { StoredFieldType, StoredNounType } from '../noun-type'
+import { refReferences, type StoredFieldType, type StoredNounType } from '../noun-type'
 import { operationParts, type OperationParts } from './parts'
 import { tableColumns, type Reads } from './reads'
 import type { Relevant } from './relevant'
-import { bodyOf } from './subjects'
+import { bodyOf, ownersAlong } from './subjects'
 import { enter, itemOf, nounPlace, placeField, visit, type Item } from './terms'
 
 /**
@@ -56,9 +56,17 @@ export function constructsUsed(world: ExpressionWorld, relevant: Relevant, claim
 	const listed = claimSubjects(claim.claim)
 	const choices = parts.flatMap(item => item.outcomes.flatMap(({ outcome }) => outcome.choices ?? []))
 	const withNouns = claimReferences(claim).filter(reference => reference.kind === 'with').map(reference => reference.target)
-	for (const noun of new Set([...relevant.nouns.keys(), ...reads.flatMap(item => [...item.given]), ...listed, ...choices.map(choice => choice.noun), ...withNouns])) nounConstructs(world, noun, construct => use(construct, { resource: noun }))
-	for (const id of relevant.lifecycles.keys()) lifecycleConstructs(world, id, construct => use(construct, { resource: id }))
-	for (const id of new Set([...relevant.subjects.keys()].filter(subject => world.lifecycle(subject)))) lifecycleConstructs(world, id, construct => use(construct, { resource: id }))
+	// `ref` 的參數要看現在有哪幾筆（17 §1.3），沒有地方讀也牽連到那份清單。
+	const refParams = parts.flatMap(item => [...item.params].filter(noun => refReferences(world.noun(noun)?.type).length > 0))
+	const nouns = new Set([...relevant.nouns.keys(), ...reads.flatMap(item => [...item.given]), ...listed, ...choices.map(choice => choice.noun), ...withNouns, ...refParams])
+	// 主體：資料、Lifecycle 和 `creates` 沿 `per` 走到最後，經過的每一份和指出它的名詞。值不放的名詞只看它屬於誰。
+	const created = parts.flatMap(item => item.outcomes.flatMap(({ outcome }) => outcome.creates ?? []))
+	const lifecycles = new Set([...relevant.lifecycles.keys(), ...created])
+	const along = [...new Set([...nouns, ...relevant.unplaced])].flatMap(noun => ownersAlong(world, world.noun(noun)?.data[PER_FIELD]))
+	for (const id of [...relevant.subjects.keys(), ...along, ...[...lifecycles, ...relevant.subjects.keys()].flatMap(lifecycle => ownersAlong(world, { lifecycleId: lifecycle }))]) (world.noun(id) ? nouns : lifecycles).add(id)
+	for (const noun of nouns) nounConstructs(world, noun, construct => use(construct, { resource: noun }))
+	for (const noun of relevant.unplaced) if (Object.hasOwn(world.noun(noun)?.data ?? {}, PER_FIELD)) use(`noun.per:${perKind(world.noun(noun)!.data.per)}`, { resource: noun })
+	for (const id of lifecycles) lifecycleConstructs(world, id, construct => use(construct, { resource: id }))
 
 	const tables = new Set(reads.flatMap(item => [...item.tables]))
 	for (const id of tables) tableConstructs(world, id, construct => use(construct, { resource: world.decisionTable(id)?.rule ?? id, element: id }))
@@ -107,12 +115,13 @@ function typeConstructs(world: ExpressionWorld, at: string, stored: unknown, typ
 	if (!type) return use(`${at}:${stored === undefined ? 'none' : 'unresolved'}`)
 	use(`${at}:${type.type}`)
 	for (const setting of Object.keys(type)) if (!TYPE_PARTS.has(setting)) use(`${at}.setting:${type.type}.${setting}`)
-	if (type.type === 'set') use(`${at}.set_of:${typeof type.of === 'string' ? 'enum' : type.of.type}`)
-	if (type.type === 'ref') {
-		const target = world.noun(type.list)?.type
-		// 對方那一筆又有 `ref`：一份接一份指下去，或互指。
-		if (target?.type === 'list' && target.fields.some(field => holdsRef(field.type))) use(`${at}.ref:chain`)
-	}
+	const element = type.type === 'set' && typeof type.of !== 'string' ? type.of : undefined
+	if (type.type === 'set') use(`${at}.set_of:${element?.type ?? 'enum'}`)
+	for (const setting of Object.keys(element ?? {})) if (!TYPE_PARTS.has(setting)) use(`${at}.set_of.setting:${element!.type}.${setting}`)
+	const ref = type.type === 'ref' ? type : element?.type === 'ref' ? element : undefined
+	const target = ref && world.noun(ref.list)?.type
+	// 對方那一筆又有 `ref`：一份接一份指下去，或互指。
+	if (target?.type === 'list' && refReferences(target).length > 0) use(`${at}.ref:chain`)
 	if (type.type !== 'list' && type.type !== 'record') return
 	if (type.type === 'list' && type.identity === undefined) use(`${at}.list:no_identity`)
 	const inside = isRecord(stored) && Array.isArray(stored.fields) ? stored.fields as readonly unknown[] : []
@@ -121,8 +130,6 @@ function typeConstructs(world: ExpressionWorld, at: string, stored: unknown, typ
 		typeConstructs(world, at === 'noun' ? `${type.type}.field` : `${at}.field`, isRecord(written) ? written.type : undefined, field.type, use)
 	}
 }
-
-const holdsRef = (type: StoredFieldType): boolean => type.type === 'ref' || ((type.type === 'record' || type.type === 'list') && type.fields.some(field => holdsRef(field.type)))
 
 function lifecycleConstructs(world: ExpressionWorld, id: string, use: Use): void {
 	const model = world.lifecycle(id)?.model
@@ -217,10 +224,14 @@ function entryConstructs(world: ExpressionWorld, noun: string | undefined, entry
 	for (const record of Array.isArray(add) ? add : []) expressionConstructs(world, isRecord(record) && isRecord(record.record) ? Object.values(record.record) : record, undefined, use)
 }
 
-/** 拿來比的運算，名稱要帶比的型別；其他的帶第一個運算元的型別。 */
+/** 運算的名稱帶每一個運算元的型別，和其他的設定。 */
 function expressionConstructs(world: ExpressionWorld, value: unknown, items: Item | undefined, use: Use): void {
 	visit(world, value, items, (node, scope) => {
-		if (isRecord(node.literal)) return use(`literal:${String(node.literal.type)}`)
+		if (isRecord(node.literal)) {
+			use(`literal:${String(node.literal.type)}`)
+			for (const setting of Object.keys(node.literal)) if (setting !== 'type' && setting !== 'value') use(`literal.setting:${String(node.literal.type)}.${setting}`)
+			return
+		}
 		if (Object.hasOwn(node, 'absent')) return use('literal:absent')
 		if (Array.isArray(node.follow)) use('read:follow')
 		if (typeof node.op === 'string') return operatorConstructs(world, node, scope, use)
@@ -236,7 +247,7 @@ function expressionConstructs(world: ExpressionWorld, value: unknown, items: Ite
 }
 
 function operatorConstructs(world: ExpressionWorld, node: Readonly<Record<string, unknown>>, scope: Item | undefined, use: Use): void {
-	const { op, args } = node
+	const { op } = node
 	const inner = Object.hasOwn(node, 'list') ? enter(world, node, scope) : scope
 	if (Object.hasOwn(node, 'list')) {
 		use(`op:${String(op)}:list`)
@@ -244,14 +255,23 @@ function operatorConstructs(world: ExpressionWorld, node: Readonly<Record<string
 		if (scope) use('list.inside_item')
 		for (const setting of Object.keys(node)) if (!['op', 'list', 'as', 'where', 'of', 'holds'].includes(setting)) use(`op:${String(op)}.setting:${setting}`)
 		if (node.of !== undefined) use(`op:${String(op)}:of:${typeName(world, node.of, inner)}`)
+		const orders = Array.isArray(node.orderBy) ? node.orderBy : []
+		for (const order of orders) if (isRecord(order)) use(`op:${String(op)}.order:${String(order.direction ?? 'asc')}:${typeName(world, order.by, inner)}`)
+		if (orders.length > 1) use(`op:${String(op)}.order:several`)
 		return
 	}
-	const operands = Array.isArray(args) ? args : []
+	// 進位方式和大小寫的換法，每一種各自是一種寫法。
+	for (const [setting, value] of Object.entries(node)) if (!OPERANDS.has(setting)) use(`op:${String(op)}.setting:${setting}${setting === 'rounding' || setting === 'letters' ? `:${String(value)}` : ''}`)
+	const operands = operandsOf(node)
 	const names = new Set(operands.flatMap(item => Array.isArray(item) ? item : [item]).map(item => typeName(world, item, scope)))
 	// 判斷式合起來的（`all`、`not`）只有 `boolean`；型別不同的（時間點加期間）每一種都寫。沒有值的那一邊不影響比的是什麼型別。
 	names.delete('absent')
 	use(`op:${String(op)}:${[...names].sort().join('+')}`)
 }
+
+const OPERANDS: ReadonlySet<string> = new Set(['op', 'args', 'arg', 'condition', 'then', 'else'])
+/** 不是逐筆的運算算的那幾個；`if` 的條件只決定選哪一支，不算。 */
+const operandsOf = (node: Readonly<Record<string, unknown>>): readonly unknown[] => node.op === 'if' ? [node.then, node.else] : [...Array.isArray(node.args) ? node.args : [], ...node.arg === undefined ? [] : [node.arg]]
 
 /** 判斷式算出來的都是 `boolean`。 */
 const PREDICATES: ReadonlySet<string> = new Set(['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'in', 'all', 'any', 'not', 'isPresent', 'matches', 'contains', 'subset', 'isEmpty', 'forall', 'exists'])
@@ -269,16 +289,17 @@ function typeName(world: ExpressionWorld, value: unknown, scope: Item | undefine
 	if (typeof value.formula === 'string') return follow.length === 0 ? formulaTypeOf(world, value.formula)?.type ?? 'other' : 'other'
 	if (typeof value.output === 'string') return String((worldOutputs(world).get(value.output)?.type as Readonly<{ type?: unknown }> | undefined)?.type ?? 'other')
 	if (typeof value.field === 'string') return fieldName(world, value, scope)
-	const args = Array.isArray(value.args) ? value.args : []
+	const args = operandsOf(value)
 	const { op } = value
 	if (typeof op !== 'string') return 'other'
 	if (PREDICATES.has(op)) return 'boolean'
-	if (op === 'count' || op === 'round') return 'integer'
-	if (op === 'if') return typeName(world, value.then, scope)
-	if (op === 'add' || op === 'sub' || op === 'min' || op === 'max' || op === 'coalesce') {
+	if (op === 'count') return 'integer'
+	if (op === 'foldCase') return 'text'
+	// `if` 的兩支、`min` 的每一個型別不同時看不出來。
+	if (op === 'if' || op === 'round' || op === 'add' || op === 'sub' || op === 'min' || op === 'max' || op === 'coalesce') {
 		const kinds = new Set(args.map(item => typeName(world, item, scope)).filter(name => name !== 'absent'))
 		if (kinds.size === 1) return op === 'sub' && kinds.has('instant') ? 'duration' : [...kinds][0]!
-		return kinds.size === 2 && kinds.has('instant') && kinds.has('duration') ? 'instant' : 'other'
+		return (op === 'add' || op === 'sub') && kinds.size === 2 && kinds.has('instant') && kinds.has('duration') ? 'instant' : 'other'
 	}
 	return 'other'
 }

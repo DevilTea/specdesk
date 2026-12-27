@@ -1,15 +1,15 @@
 import { isRecord } from '../../../domain/validation'
 import { claimConditions, claimReferences, claimSubjects, mapHappens, type RuleClaim } from '../claim-format'
 import { definedByOf } from '../defined-by'
-import type { ExpressionWorld } from '../expression-world'
+import { worldOutputs, type ExpressionWorld } from '../expression-world'
 import { listChange, MAPPED_ITEM } from '../list-map'
 import { OUTSIDE_FIELD, PER_FIELD, PER_SYSTEM } from '../noun-state'
 import { finalSubject } from '../noun-state-check'
 import { refReferences } from '../noun-type'
 import { nounUses } from '../operation-returns'
-import { effectReads, guardReads, operationParts, type EnvironmentEvent, type OperationParts } from './parts'
+import { effectReads, guardReads, operationParts, type EnvironmentEvent, type OperationParts, type OutcomePart } from './parts'
 import { readsOf, type Reads } from './reads'
-import { itemOf, origins, visit, type Item } from './terms'
+import { itemOf, leaves, nounPlace, origins, placeField, visit, type Item, type Place } from './terms'
 
 /**
  * 主體：資料屬於誰、操作碰到哪幾種、是不是知道是哪一對（17 §1.1、§1.3、§2〔共識：D554、D560〕）。
@@ -45,6 +45,21 @@ export function lifecycleSubject(world: ExpressionWorld, lifecycle: string): str
 	return subject === PER_SYSTEM ? undefined : subject
 }
 
+/**
+ * 從一份 `per` 一路走到最後的主體，經過的每一份 Lifecycle 和最後的名詞（ID）。走法和 {@link finalSubject} 相同；指不到或繞圈時停在那裡。
+ */
+export function ownersAlong(world: ExpressionWorld, per: unknown): readonly string[] {
+	const found: string[] = []
+	let at = per
+	while (isRecord(at)) {
+		const id = at.lifecycleId ?? at.nounId
+		if (typeof id !== 'string' || found.includes(id)) break
+		found.push(id)
+		at = at.lifecycleId === undefined ? undefined : world.lifecycle(id)?.model?.doc.per
+	}
+	return found
+}
+
 /** 這些讀到的資料屬於哪幾種主體，和沒有寫屬於誰的名詞。 */
 export function subjectsOf(world: ExpressionWorld, { nouns, lifecycles }: Pick<Reads, 'nouns' | 'lifecycles'>): Readonly<{ subjects: ReadonlySet<string>; unwritten: ReadonlySet<string> }> {
 	const subjects = new Set<string>()
@@ -65,7 +80,7 @@ export function subjectsOf(world: ExpressionWorld, { nouns, lifecycles }: Pick<R
 export type Unclear =
 	/** 碰到兩種以上，不是每一種都有參數或挑的值指出來。 */
 	| Readonly<{ why: 'pair'; subjects: readonly string[] }>
-	/** 碰到一種主體，又用參數去找整個系統一份的清單，不知道怎麼對應。 */
+	/** 碰到一種主體，又用參數（或挑的值）去找整個系統一份的清單，不知道怎麼對應（D572）。 */
 	| Readonly<{ why: 'lookup'; subject: string; lists: readonly string[] }>
 	/** 讀到或改到沒有寫屬於誰的名詞，不知道有沒有碰到別種主體。 */
 	| Readonly<{ why: 'unwritten'; nouns: readonly string[] }>
@@ -114,8 +129,8 @@ function touchesOf(world: ExpressionWorld, parts: OperationParts): Touches {
 
 	// 會建立的那一種，這次碰到的是新的那一個（沒有建立成功的那一次一個都沒有碰到），不用和別的配對。
 	const existing = [...subjects].filter(subject => !created.has(subject))
-	const lists = existing.length === 0 ? [] : systemLookups(world, parts)
-	const unclear = new Map(outcomes.map(({ outcome, given }) => [outcome.id, unclearOf(existing, unwritten, given, lists)]))
+	const lists = existing.length === 0 ? undefined : systemLookups(world, parts)
+	const unclear = new Map(outcomes.map(({ outcome, given }) => [outcome.id, unclearOf(existing, unwritten, given, lists?.(outcome.id) ?? [])]))
 	return { subjects, created, createdAndChanged, unwritten, unclear }
 }
 
@@ -124,7 +139,7 @@ function unclearOf(existing: readonly string[], unwritten: ReadonlySet<string>, 
 	return [
 		...(unwritten.size > 0 ? [{ why: 'unwritten' as const, nouns: [...unwritten].sort() }] : []),
 		...(existing.length > 1 && unnamed.length > 0 ? [{ why: 'pair' as const, subjects: [...existing].sort() }] : []),
-		// 這次沒有指出是哪一個，而參數指到了清單的某一筆：那一筆和這個主體怎麼對應，看不出來。
+		// 這次沒有指出是哪一個（寫了名詞、但不是這個操作的參數的也是，D572 (2)），而參數指到了清單的某一筆：那一筆和這個主體怎麼對應，看不出來。
 		...(lists.length > 0 ? unnamed.map(subject => ({ why: 'lookup' as const, subject, lists })) : []),
 	]
 }
@@ -136,31 +151,50 @@ export function environmentTouches(world: ExpressionWorld, event: EnvironmentEve
 	return { subjects, unwritten, unclear: unclearOf([...subjects], unwritten, new Set(), []) }
 }
 
+/** 比較兩個值、或看一個值在不在另一個裡面的運算。 */
+const COMPARISONS: ReadonlySet<unknown> = new Set(['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'in', 'contains', 'subset', 'intersect', 'difference'])
+
 /**
- * 用參數去找其中一筆、寫了 `"system"` 的清單（17 §1.3）：`ref` 型別的參數指的，或拿參數和識別欄位（或指到那份清單的 `ref` 欄位）比相等。只有 `permission` 讀到的不算，那是做的人。
- * `neq` 也算：`not` 反過來就是相等，看不出來時寧可說不知道。
+ * 每一個結果用參數（或它挑的值）去找其中一筆的清單，只列整個系統一份的（17 §1.3〔共識：D572 (3)(4)〕）：`ref` 型別的參數指的，或一個比較的一邊讀到參數、另一邊讀到清單的識別欄位或 `ref` 欄位。
+ *
+ * - 看兩邊各讀到什麼，不看寫法：經過 `foldCase`、`if`、公式、`record` 或參數裡的欄位都算。`neq`、大小也算：反過來就是相等，看不出來時寧可說不知道。
+ * - 只有 `permission` 讀到的參數不算，那是做的人。`fresh` 挑的也不算：它和用過的值都不同，找不到已經有的那一筆。
  */
-function systemLookups(world: ExpressionWorld, parts: OperationParts): readonly string[] {
-	const found = new Set<string>()
+function systemLookups(world: ExpressionWorld, parts: OperationParts): (outcome: string) => readonly string[] {
 	const permissions = parts.conditions.filter(part => part.kind === 'permission').map(part => part.reads)
-	const others = [...parts.conditions.filter(part => part.kind === 'condition').map(part => part.reads), ...parts.outcomes.flatMap(outcome => outcome.limits.map(limit => limit.reads)), ...effectReads(parts)]
+	const checks = parts.conditions.filter(part => part.kind === 'condition').map(part => part.reads)
+	const own = parts.outcomes.map(part => ({ part, reads: [...part.limits.map(limit => limit.reads), ...[...part.changes.values()].flat().map(effect => effect.reads)] }))
 	const isRead = (by: readonly Reads[], noun: string) => by.some(reads => reads.given.has(noun))
-	for (const param of parts.params) {
-		if (isRead(permissions, param) && !isRead(others, param)) continue
-		for (const { target } of refReferences(world.noun(param)?.type)) found.add(target)
+	const others = [...checks, ...own.flatMap(item => item.reads)]
+	const params = new Set([...parts.params].filter(param => !isRead(permissions, param) || isRead(others, param)))
+	const wholeSystem = (list: string): boolean => {
+		const { kind } = ownerOf(world, list)
+		return kind === 'system' || kind === 'shared' || (kind === 'none' && definedByOf(world.noun(list)?.data) === undefined)
 	}
-	const look = (value: unknown, items?: Item) => visit(world, value, items, (node, scope) => {
-		if ((node.op !== 'eq' && node.op !== 'neq' && node.op !== 'in') || !Array.isArray(node.args)) return
-		const sides = node.args.map(side => sideOf(world, side, scope))
-		if (sides.some(side => side.nouns.some(noun => parts.params.has(noun)))) for (const side of sides) for (const list of side.lists) found.add(list)
-	})
-	for (const id of new Set(others.flatMap(reads => [...reads.definitions]))) look(bodyOf(world, id))
-	for (const { changes } of parts.outcomes) for (const [noun, effects] of changes) for (const { entry } of effects) {
-		const change = listChange(entry)
-		if (change) look([change.remove, change.change?.where, change.change?.set], itemOf(world, noun, MAPPED_ITEM))
-		look(change ? change.add : entry)
+	/** 這幾個名詞是這次給的時，這些地方找的清單。 */
+	const lookups = (given: ReadonlySet<string>, reads: readonly Reads[], outcomes: readonly OutcomePart[]): readonly string[] => {
+		const found = new Set([...given].flatMap(noun => refReferences(world.noun(noun)?.type).map(reference => reference.target)))
+		const look = (value: unknown, items?: Item) => visit(world, value, items, (node, scope) => {
+			if (!COMPARISONS.has(node.op) || !Array.isArray(node.args)) return
+			const sides = node.args.map(side => sideOf(world, side, scope, given))
+			sides.forEach((side, index) => {
+				if (sides.some((other, at) => at !== index && other.given)) for (const list of side.lists) found.add(list)
+			})
+		})
+		for (const id of new Set(reads.flatMap(item => [...item.definitions]))) look(bodyOf(world, id))
+		for (const { changes } of outcomes) for (const [noun, effects] of changes) for (const { entry } of effects) {
+			const change = listChange(entry)
+			if (change) look([change.remove, change.change?.where, change.change?.set], itemOf(world, noun, MAPPED_ITEM))
+			look(change ? change.add : entry)
+		}
+		return [...found].filter(list => !given.has(list) && wholeSystem(list))
 	}
-	return [...found].filter(list => ownerOf(world, list).kind === 'system').sort()
+	const shared = lookups(params, others, parts.outcomes)
+	const byOutcome = new Map(own.map(({ part, reads }) => {
+		const picked = new Set((part.outcome.choices ?? []).filter(choice => !choice.fresh).map(choice => choice.noun))
+		return [part.outcome.id, picked.size === 0 ? shared : [...shared, ...lookups(picked, reads, [part])]]
+	}))
+	return outcome => [...new Set(byOutcome.get(outcome) ?? shared)].sort()
 }
 
 export function bodyOf(world: ExpressionWorld, definition: string): unknown {
@@ -168,17 +202,45 @@ export function bodyOf(world: ExpressionWorld, definition: string): unknown {
 	return element?.formula?.expression ?? element?.predicate?.predicate
 }
 
-/** 比較的一邊：讀到的名詞，和它是哪幾份清單的識別欄位（或指到那份清單的 `ref`）。 */
-function sideOf(world: ExpressionWorld, side: unknown, items: Item | undefined): Readonly<{ nouns: readonly string[]; lists: readonly string[] }> {
-	const places = (Array.isArray(side) ? side : [side]).flatMap(item => origins(world, item, items))
-	return {
-		nouns: places.filter(place => place.fields.length === 0).map(place => place.noun),
-		lists: places.flatMap((place) => {
-			if (place.type?.type === 'ref' && place.fields.length > 0) return [place.type.list]
-			const list = world.noun(place.noun)?.type
-			return list?.type === 'list' && place.fields.length === 1 && place.fields[0] === list.identity ? [place.noun] : []
-		}),
+/** 比較的一邊讀到的，不管中間經過什麼：有沒有讀到這次給的，和讀到哪幾份清單的識別欄位或指到它的 `ref`。 */
+function sideOf(world: ExpressionWorld, side: unknown, items: Item | undefined, given: ReadonlySet<string>): Readonly<{ given: boolean; lists: ReadonlySet<string> }> {
+	const lists = new Set<string>()
+	const seen = new Set<unknown>()
+	let taken = false
+	const read = (place: Place) => {
+		if (given.has(place.noun)) {
+			taken = true
+			return
+		}
+		// 讀整筆、整份的，也讀到裡面的識別欄位和 `ref`。
+		for (const steps of leaves(place.type)) {
+			const at = steps.reduce<Place | undefined>((known, step) => known && placeField(world, known, step), place)
+			if (!at) continue
+			for (const { target } of refReferences(at.type)) lists.add(target)
+			const list = world.noun(at.noun)?.type
+			if (list?.type === 'list' && at.fields.length === 1 && at.fields[0] === list.identity) lists.add(at.noun)
+		}
 	}
+	/** 同一段看過就不再看：引用繞圈（B 級）時也停得下來。 */
+	const look = (value: unknown, scope?: Item): void => {
+		if (Array.isArray(value)) value.forEach(item => look(item, scope))
+		if (!isRecord(value) || seen.has(value)) return
+		seen.add(value)
+		visit(world, value, scope, (node, inner) => {
+			// 這次給的蓋過存下來的，由定義算出的也一樣。
+			if (typeof node.noun === 'string' && given.has(node.noun)) taken = true
+			else if (typeof node.noun === 'string' || typeof node.field === 'string' || typeof node.formula === 'string') for (const place of origins(world, node, inner, [], [], look)) read(place)
+			else if (typeof node.predicate === 'string') look(bodyOf(world, node.predicate))
+			else if (typeof node.output === 'string') {
+				const table = worldOutputs(world).get(node.output)?.table.id
+				if (table !== undefined && readsOf(world, [{ table }], given).given.size > 0) taken = true
+			}
+			// 從一份清單取整筆的，沒有寫是哪個欄位。
+			else if (typeof node.list === 'string' && node.op === 'collect' && node.of === undefined) read(nounPlace(world, node.list))
+		})
+	}
+	look(side, items)
+	return { given: taken, lists }
 }
 
 /** 主張說的是哪幾種主體（17 §2）。 */

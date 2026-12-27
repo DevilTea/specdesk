@@ -28,8 +28,11 @@ export function placeField(world: ExpressionWorld, place: Place, step: Step): Pl
 	return field && { noun: place.noun, fields: [...place.fields, field.id], type: field.type }
 }
 
+/** 遇到不是原封不動搬過來的部分：算出來的運算式（和它讀得到的那一筆）。 */
+export type Computed = (value: unknown, items: Item | undefined) => void
+
 /** 逐筆求值時讀得到的一筆：`read` 給這一筆的一個欄位（走幾步）是哪些地方的值。 */
-export type Item = Readonly<{ as: unknown; read: (steps: readonly Step[]) => readonly Place[]; outer: Item | undefined }>
+export type Item = Readonly<{ as: unknown; read: (steps: readonly Step[], computed?: Computed) => readonly Place[]; outer: Item | undefined }>
 
 /** 名詞的一筆（`effect` 的 `map`、`edit` 讀的那一筆）。 */
 export const itemOf = (world: ExpressionWorld, list: string, as: unknown): Item => ({ as, read: steps => walk(world, nounPlace(world, list), steps), outer: undefined })
@@ -48,48 +51,60 @@ function itemFor(items: Item | undefined, of: unknown): Item | undefined {
 
 /** 進到逐筆的運算的一筆裡面。 */
 export function enter(world: ExpressionWorld, operator: Readonly<Record<string, unknown>>, items: Item | undefined, seen: readonly string[] = []): Item {
-	return { as: operator.as, read: steps => listed(world, operator.list, items, steps, seen), outer: items }
+	return { as: operator.as, read: (steps, computed) => listed(world, operator.list, items, steps, seen, computed), outer: items }
 }
 
 /** 一份清單（逐筆的運算的 `list`）每一筆的一個欄位。 */
-function listed(world: ExpressionWorld, list: unknown, items: Item | undefined, steps: readonly Step[], seen: readonly string[]): readonly Place[] {
-	return typeof list === 'string' ? origins(world, { noun: list }, undefined, steps, seen) : origins(world, list, items, steps, seen)
+function listed(world: ExpressionWorld, list: unknown, items: Item | undefined, steps: readonly Step[], seen: readonly string[], computed?: Computed): readonly Place[] {
+	return typeof list === 'string' ? origins(world, { noun: list }, undefined, steps, seen, computed) : origins(world, list, items, steps, seen, computed)
 }
 
 /**
  * 這個運算式算出來的值，原封不動來自哪些地方：直接讀的、經過公式、`definedBy`、`if` 的任何一支得到的（17 §1.1）。算出來的（加減、`count`、比較）和寫死的不是。
  * `coalesce`、`min`、`max`、排序取第一筆，也是把其中一個的值原封不動給出來，一樣算；集合的運算把裡面的值照抄過去，也算。`steps` 是再往結果裡面走的欄位。
+ * `onComputed` 給要知道「讀到什麼」的用：其他算出來的部分，和 `if` 的條件。
  */
-export function origins(world: ExpressionWorld, value: unknown, items: Item | undefined = undefined, steps: readonly Step[] = [], seen: readonly string[] = []): readonly Place[] {
+export function origins(world: ExpressionWorld, value: unknown, items: Item | undefined = undefined, steps: readonly Step[] = [], seen: readonly string[] = [], onComputed?: Computed): readonly Place[] {
 	if (!isRecord(value)) return []
 	const into = [...stepsOf(world, value.follow), ...steps]
-	const formula = (id: string): readonly Place[] => seen.includes(id) ? [] : origins(world, world.definition(id)?.element.formula?.expression, undefined, into, [...seen, id])
+	const formula = (id: string): readonly Place[] => seen.includes(id) ? [] : origins(world, world.definition(id)?.element.formula?.expression, undefined, into, [...seen, id], onComputed)
 	if (typeof value.noun === 'string') {
 		const computed = definitionGraph(world).computed(value.noun)
-		if (computed) return computed.kind === 'formula' ? formula(computed.target) : []
+		if (computed?.kind === 'formula') return formula(computed.target)
+		if (computed) {
+			onComputed?.({ [computed.kind]: computed.target }, undefined)
+			return []
+		}
 		return walk(world, nounPlace(world, value.noun), into)
 	}
 	if (typeof value.formula === 'string') return formula(value.formula)
-	if (typeof value.field === 'string') return itemFor(items, value.of)?.read([stepOf(world, value.field), ...into]) ?? []
+	if (typeof value.field === 'string') return itemFor(items, value.of)?.read([stepOf(world, value.field), ...into], onComputed) ?? []
 	if (isRecord(value.record)) {
 		const [first, ...rest] = into
-		if (!first) return []
+		if (!first) {
+			for (const field of Object.values(value.record)) onComputed?.(field, items)
+			return []
+		}
 		const field = Object.keys(value.record).find(id => id === first.id) ?? Object.keys(value.record).find(id => first.key !== undefined && world.fieldOf(id)?.key === first.key)
-		return field === undefined ? [] : origins(world, value.record[field], items, rest, seen)
+		return field === undefined ? [] : origins(world, value.record[field], items, rest, seen, onComputed)
 	}
 	switch (value.op) {
-		case 'if': return [value.then, value.else].flatMap(branch => origins(world, branch, items, into, seen))
+		case 'if':
+			onComputed?.(value.condition, items)
+			return [value.then, value.else].flatMap(branch => origins(world, branch, items, into, seen, onComputed))
 		case 'coalesce':
 		case 'min':
 		case 'max':
 		case 'concat':
 		case 'union':
 		case 'intersect':
-		case 'difference': return (Array.isArray(value.args) ? value.args : []).flatMap(item => origins(world, item, items, into, seen))
+		case 'difference': return (Array.isArray(value.args) ? value.args : []).flatMap(item => origins(world, item, items, into, seen, onComputed))
 		case 'unionOver':
-		case 'intersectOver': return origins(world, value.of, enter(world, value, items, seen), into, seen)
-		case 'collect': return value.of === undefined ? listed(world, value.list, items, into, seen) : origins(world, value.of, enter(world, value, items, seen), into, seen)
-		default: return []
+		case 'intersectOver': return origins(world, value.of, enter(world, value, items, seen), into, seen, onComputed)
+		case 'collect': return value.of === undefined ? listed(world, value.list, items, into, seen, onComputed) : origins(world, value.of, enter(world, value, items, seen), into, seen, onComputed)
+		default:
+			onComputed?.(value, items)
+			return []
 	}
 }
 

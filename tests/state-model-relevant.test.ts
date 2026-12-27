@@ -3,7 +3,7 @@ import { rm } from 'node:fs/promises'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import type { SemanticOperation } from '../src/platform/semantic/batch'
-import { cmp, effect, failure, field, int, type Json, lamp, lit, noun, operation, outcome, predicated, rule, TEXT, yes } from './support/state-model'
+import { cmp, effect, failure, field, int, type Json, lamp, lit, noun, operation, outcome, pair, predicated, rule, TEXT, yes } from './support/state-model'
 import { ExpressionWorld } from '../src/platform/semantic/expression-world'
 import { relevantTo } from '../src/platform/semantic/state-model/relevant'
 import { relevanceSpace } from './support/state-relevance'
@@ -293,5 +293,29 @@ describe('什麼時候要寫 per', () => {
 		const claim = (operationId: string) => always({ op: 'any', args: [yes(n('sent')), { op: 'not', args: [{ happens: { operationId } }] }] })
 		expect((await about(operations, claim('drive'))).ownerMissing).toBe('y')
 		expect((await about(operations, claim('send'))).ownerMissing).toBeUndefined()
+	})
+})
+
+describe('存下來的 ref 集合、合成的 Lifecycle 和已刪除的', () => {
+	const people = noun('people', { type: 'list', identity: 'id', fields: [field('id', TEXT)] }, { initial: [], ...SYSTEM })
+	const chosen = noun('chosen', { type: 'set', of: { type: 'ref', list: 'people' } }, { initial: [], ...SYSTEM })
+	const leave = does('leave', { people: { edit: { remove: { where: cmp('eq', { field: 'id' }, n('who')) } } } }, ['who'])
+
+	it('集合指到的清單，和會讓它少一筆的操作都放', async () => {
+		const space = await at([people, chosen, noun('who', TEXT), ...leave], always({ op: 'isEmpty', args: [n('chosen')] }))
+		expect(space.about()).toEqual({ nouns: 'chosen people', operations: 'leave' })
+		expect(space.why('people')).toBe('6 chosen')
+	})
+
+	it('合成的 Lifecycle，觸發任何一個 member 的都放', async () => {
+		const flip = (event: string) => operation(event, [outcome('done', { events: [{ lifecycleId: 'tmp:duo', event }] })])
+		expect(await about([pair('duo', SYSTEM), flip('flipLeft'), flip('flipBoth')], always({ state: { lifecycleId: 'tmp:duo', member: ['right'] }, in: ['off'] }))).toEqual({ lifecycles: 'duo', operations: 'flipBoth flipLeft' })
+	})
+
+	it('已刪除的操作不放，已刪除的 Rule 讀到的不算', async () => {
+		const { world, id, names, claim } = await at([number('x'), number('y'), ...does('go', { x: plus('x') }), condition('go', cmp('gt', n('y'), int(0)))], always(cmp('gte', n('x'), int(0))))
+		const without = (name: string) => relevantTo(new ExpressionWorld(world.resources.map(item => item.id === id(name) ? { ...item, deleted: true } : item)), claim())
+		expect(names(without('goCheckcondition').nouns.keys())).toEqual(['x'])
+		expect(names(without('go').operations.keys())).toEqual([])
 	})
 })

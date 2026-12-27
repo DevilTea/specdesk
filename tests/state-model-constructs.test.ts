@@ -6,7 +6,7 @@ import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { ExpressionWorld } from '../src/platform/semantic/expression-world'
 import { COMPARED, constructsUsed, notCompared } from '../src/platform/semantic/state-model/constructs'
 import { relevantTo } from '../src/platform/semantic/state-model/relevant'
-import { cmp, effect, failure, field, int, type Json, lamp, lit, noun, operation, outcome, predicated, rule, TEXT, yes } from './support/state-model'
+import { cmp, effect, failure, field, int, type Json, lamp, lit, noun, operation, outcome, pair, predicated, rule, TEXT, yes } from './support/state-model'
 import { relevanceSpace, type RelevanceSpace } from './support/state-relevance'
 
 // 主張用到哪些寫法（17 §7；D558）：沒有對照過的一律沒有查完，所以每一種都要有名稱，不認得的也要。
@@ -78,6 +78,90 @@ describe('用到的寫法', () => {
 	it('漏寫的 effect 和好幾個 effect', async () => {
 		expect(await used([number('x'), operation('go', [outcome('done', { changes: ['x'] })])])).toContain('outcome.effect:missing')
 		expect(await used([number('x'), ...does('go', { x: plus('x') }), effect('tmp:again', 'go', 'done', { x: plus('x') })])).toContain('outcome.effect:several')
+	})
+})
+
+describe('只有牽連到、沒有讀到值的，也有名稱', () => {
+	const NAME = { type: 'text', pattern: '[a-z]+' }
+	it('指出主體的名詞', async () => {
+		const found = await used([noun('acc', NAME), number('x', { per: { nounId: 'acc' } }), ...does('go', { x: plus('x') }, ['acc'])])
+		expect(found).toEqual(expect.arrayContaining(['noun.per:nounId', 'noun:text', 'noun.setting:text.pattern']))
+	})
+
+	it('per 一路經過的每一份 Lifecycle，和最後的名詞', async () => {
+		const chain = [noun('acc', NAME), lamp('first', { per: { nounId: 'acc' } }), lamp('second', { per: { lifecycleId: 'tmp:first' } }), lamp('third', { per: { lifecycleId: 'tmp:second' } })]
+		const space = await relevanceSpace(cleanup, [...chain, number('x', { per: { lifecycleId: 'tmp:third' } }), ...does('go', { x: plus('x') }, ['acc'])], POSITIVE)
+		const found = usedIn(space)
+		expect(space.names(found.get('lifecycle:fsm')!.map(place => place.resource))).toEqual(['first', 'second', 'third'])
+		expect(space.names(found.get('lifecycle.per:lifecycleId')!.map(place => place.resource))).toEqual(['second', 'third'])
+		expect(space.names(found.get('noun.setting:text.pattern')!.map(place => place.resource))).toEqual(['acc'])
+	})
+
+	it('只有 creates 用到的 Lifecycle，和 whenExists', async () => {
+		const made = [noun('acc', TEXT), pair('visit', { per: { nounId: 'acc' } }), number('x'), operation('go', [failure('taken'), outcome('done', { creates: 'tmp:visit', whenExists: 'taken', changes: ['x'] })], ['acc'])]
+		expect(await used(made)).toEqual(expect.arrayContaining(['lifecycle:composition', 'lifecycle.per:nounId', 'outcome.creates', 'outcome.setting:whenExists']))
+	})
+
+	it('改到但值不放的名詞，看它屬於誰', async () => {
+		const found = await used([lamp('car', { per: { lifecycleId: 'tmp:garage' } }), lamp('garage'), number('x'), number('trips', { per: { lifecycleId: 'tmp:car' } }), ...does('go', { x: plus('x'), trips: plus('trips') })])
+		expect(found).toEqual(expect.arrayContaining(['noun.per:lifecycleId', 'noun.per:system', 'lifecycle.per:lifecycleId', 'lifecycle.per:none']))
+	})
+
+	it('沒有地方讀的 ref 參數，清單欄位和集合裡的也是', async () => {
+		const people = noun('people', { type: 'list', identity: 'id', fields: [field('id', TEXT)] }, { initial: [], ...SYSTEM })
+		const go = (type: Json) => [number('x'), people, noun('who', type), ...does('go', { x: plus('x') }, ['who'])]
+		expect(await used(go({ type: 'list', fields: [field('of', { type: 'ref', list: 'people' })], maxItems: 2 }))).toEqual(expect.arrayContaining(['list.field:ref', 'noun.setting:list.maxItems', 'noun.list:no_identity']))
+		expect(await used(go({ type: 'set', of: { type: 'ref', list: 'people' } }))).toContain('noun.set_of:ref')
+	})
+
+	it('已刪除的操作和 Rule 不列', async () => {
+		const space = await relevanceSpace(cleanup, [number('x'), ...does('go', { x: plus('x') }), ...does('fold', { x: cmp('min', n('x'), int(3)) })], POSITIVE)
+		const without = (name: string) => new ExpressionWorld(space.world.resources.map(item => item.id === space.id(name) ? { ...item, deleted: true } : item))
+		expect([...usedIn(space).keys()]).toContain('op:min:integer')
+		expect([...usedIn(space, without('fold')).keys()]).not.toContain('op:min:integer')
+		const loose = [...usedIn(space, without('foldEffect')).keys()]
+		expect(loose).not.toContain('op:min:integer')
+		expect(loose).toContain('outcome.effect:missing')
+	})
+})
+
+describe('型別和運算的設定', () => {
+	it('集合每一個值的設定，存下來的 ref 集合', async () => {
+		const tags = (of: Json, extra: Json = {}) => [noun('people', { type: 'list', identity: 'id', fields: [field('id', TEXT)] }, { initial: [], ...SYSTEM }), noun('tags', { type: 'set', of, ...extra }, { initial: [], ...SYSTEM }), ...does('go', { tags: n('tags') })]
+		const claims = always({ op: 'isEmpty', args: [n('tags')] })
+		expect(await used(tags({ type: 'text', pattern: '[a-z]+', maxLength: 5 }, { maxItems: 3 }), claims)).toEqual(expect.arrayContaining(['noun.set_of:text', 'noun.set_of.setting:text.pattern', 'noun.set_of.setting:text.maxLength', 'noun.setting:set.maxItems']))
+		expect(await used(tags({ type: 'integer', min: '0', max: '9' }), claims)).toEqual(expect.arrayContaining(['noun.set_of.setting:integer.min', 'noun.set_of.setting:integer.max']))
+		expect(await used(tags({ type: 'ref', list: 'people' }), claims)).toEqual(expect.arrayContaining(['noun.set_of:ref', 'noun:list']))
+	})
+
+	it('進位、小數位數、字面值的單位和 foldCase 的換法', async () => {
+		const price = (key: string) => noun(key, { type: 'decimal', scale: 2 }, { initial: '0.00', ...SYSTEM })
+		const half = { literal: { type: 'decimal', value: '0.5' } }
+		const up = { op: 'round', arg: { op: 'mul', args: [n('w'), half] }, scale: 2, rounding: 'up' }
+		const found = await used([price('w'), ...does('go', { w: up })], always(cmp('gte', n('w'), { literal: { type: 'decimal', value: '0' } })))
+		expect(found).toEqual(expect.arrayContaining(['op:round.setting:rounding:up', 'op:round.setting:scale', 'op:mul:decimal']))
+		const weight = [noun('w', { type: 'integer', unit: 'kg' }, { initial: '0', ...SYSTEM }), ...does('go', { w: n('w') })]
+		expect(await used(weight, always(cmp('gte', n('w'), { literal: { type: 'integer', value: '0', unit: 'kg' } })))).toEqual(expect.arrayContaining(['literal.setting:integer.unit', 'noun.setting:integer.unit']))
+		const word = [noun('word', TEXT, { initial: 'a', ...SYSTEM }), ...does('go', { word: n('word') })]
+		expect(await used(word, always(cmp('eq', { op: 'foldCase', arg: n('word'), letters: 'ascii' }, lit('text', 'a'))))).toEqual(expect.arrayContaining(['op:foldCase:text', 'op:foldCase.setting:letters:ascii', 'op:eq:text']))
+	})
+
+	it('if 的兩支型別不同時看不出來', async () => {
+		const pick = (otherwise: Json) => ({ op: 'if', condition: cmp('gt', n('x'), int(3)), then: n('x'), else: otherwise })
+		const base = [number('x'), noun('price', { type: 'decimal', scale: 2 }, { initial: '0.00', ...SYSTEM }), ...does('go', { x: plus('x') })]
+		expect(await used(base, always(cmp('gte', pick(int(3)), int(0))))).toEqual(expect.arrayContaining(['op:gte:integer', 'op:if:integer']))
+		const space = await relevanceSpace(cleanup, base, POSITIVE)
+		const claim = { ...space.claim(), claim: { ...space.claim().claim, assert: { op: 'gte', args: [{ op: 'if', condition: yes(lit('boolean', true)), then: { noun: space.id('x') }, else: { noun: space.id('price') } }, int(0)] } } } as unknown as ReturnType<typeof space.claim>
+		expect([...constructsUsed(space.world, space.relevant(), claim, space.id('claims')).keys()]).toEqual(expect.arrayContaining(['op:if:decimal+integer', 'op:gte:integer+other']))
+	})
+
+	it('決策表的操作欄', async () => {
+		const table = rule('tmp:table', { anchors: [{ operationId: 'go', kind: 'condition' }], decisionTable: { key: 'decides', inputs: [{ operation: true }, 'x'], outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy: 'unique', rules: [{ key: 'low', when: { operation: 'go', x: { lte: '2' } }, then: { result: 'done' } }, { key: 'high', when: { operation: 'go', x: { gt: '2' } }, then: { result: 'refused' } }] } })
+		expect(await used([number('x'), ...does('go', { x: plus('x') }), table])).toEqual(expect.arrayContaining(['table.input:operation', 'table.cell:value:operation']))
+	})
+
+	it('合成的 Lifecycle 讀哪一個 member', async () => {
+		expect(await used([pair('duo', SYSTEM), operation('go', [outcome('done', { events: [{ lifecycleId: 'tmp:duo', event: 'flipBoth' }] })])], always({ state: { lifecycleId: 'tmp:duo', member: ['left'] }, in: ['off'] }))).toEqual(expect.arrayContaining(['lifecycle:composition', 'read:state.member']))
 	})
 })
 

@@ -158,6 +158,13 @@ describe('哪些名詞算同一組', () => {
 		expect(await groups([...BASE, rule('tmp:r', { expression: { formulas: { same: { type: TEXT, expression: n('given') } } } }), ...go({ last: { formula: 'same' } })], 'given')).toBe('given last')
 	})
 
+	it('min、max、coalesce、排序取第一筆和 if 一樣連（D572 (1)）', async () => {
+		const numbers = [noun('amount', NUMBER), noun('floor', NUMBER, { initial: '0', ...SYSTEM }), noun('top', { ...NUMBER, optional: true }, SYSTEM)]
+		for (const op of ['min', 'max', 'coalesce']) expect(await groups([...numbers, ...go({ top: cmp(op, op === 'coalesce' ? n('top') : n('amount'), op === 'coalesce' ? n('amount') : n('floor')) }, ['amount'])], 'amount'), op).toBe(op === 'coalesce' ? 'amount top' : 'amount floor top')
+		const first = { op: 'collect', list: 'people', orderBy: [{ by: { field: 'nick' } }], first: true, of: { field: 'nick' } }
+		expect(await groups([...BASE, noun('best', { ...TEXT, optional: true }, SYSTEM), ...go({ best: first })], 'best')).toBe('best people')
+	})
+
 	it('加減過的不連', async () => {
 		const numbers = [noun('amount', NUMBER), noun('total', NUMBER, { initial: '0', ...SYSTEM }), noun('copy', NUMBER, { initial: '0', ...SYSTEM })]
 		expect(await groups([...numbers, ...go({ total: cmp('add', n('total'), n('amount')), copy: n('amount') }, ['amount'])], 'amount')).toBe('amount copy')
