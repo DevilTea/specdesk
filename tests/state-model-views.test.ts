@@ -10,8 +10,11 @@ import { withGitSession } from '../src/platform/git/isolated-git'
 import { computeImpact } from '../src/platform/impact/impact'
 import { nodeDigests, semanticDiff } from '../src/platform/impact/semantic-diff'
 import { applySemanticBatch, type SemanticOperation } from '../src/platform/semantic/batch'
+import { indexWorld } from '../src/platform/semantic/index-contributors'
+import { finalSubject } from '../src/platform/semantic/noun-state-check'
 import { stateModelViews } from '../src/platform/semantic/state-model-views'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
+import { revisionOf, write } from './support/expressions'
 import { git, makeDirectoryOutsideGit } from './support/git'
 import { claimsWorkspace, cmp, effect, failure, FEATURE, findings, int, type Json, lamp, noun, operation, outcome, read, rule, stateIndex, type StateSpace, stateWorkspace, TEXT, update } from './support/state-model'
 
@@ -53,6 +56,72 @@ describe('一開始的值：沒有值和不知道', () => {
 		const index = await stateIndex(space)
 		const unknown = NAMES.filter(name => stateModelViews(index, { kind: 'noun', id: space.ids[`tmp:${name}`]! }).initialUnknown === true)
 		expect(unknown).toEqual(['unknown', 'half'])
+	})
+
+	// 名詞和 `creates` 的 Lifecycle 都沿 `per` 走到最後的主體，走到同一個就是建立它的結果（17 §1.1、§1.2、§9.4；D560 (2)、D563 (3)）。
+	describe('建立它的主體的結果，沿 per 找', () => {
+		const OWNED = ['byNoun', 'byAccount', 'bySession'] as const
+		const account = (): readonly SemanticOperation[] => [
+			FEATURE, noun('accountId', TEXT),
+			lamp('account', { per: { nounId: 'accountId' } }), lamp('session', { per: { lifecycleId: 'tmp:account' } }),
+			noun('byNoun', INTEGER, { per: { nounId: 'accountId' } }), noun('byAccount', INTEGER, { per: { lifecycleId: 'tmp:account' } }), noun('bySession', INTEGER, { per: { lifecycleId: 'tmp:session' } }),
+		]
+		const register = (key: string, creates?: string, sets: readonly string[] = OWNED): readonly SemanticOperation[] => [
+			operation(key, [outcome('done', { ...(creates ? { creates: `tmp:${creates}` } : {}), changes: [...OWNED] })], ['accountId']),
+			...sets.length > 0 ? [effect(`tmp:e-${key}`, key, 'done', Object.fromEntries(sets.map(name => [name, int(0)])))] : [],
+		]
+		const unknownOf = async (space: StateSpace, names: readonly string[] = OWNED) => {
+			const index = await stateIndex(space)
+			return names.filter(name => stateModelViews(index, { kind: 'noun', id: space.ids[`tmp:${name}`]! }).initialUnknown === true)
+		}
+
+		it('主體由名詞指出來：屬於那個名詞、那份 Lifecycle、跟著它開始的 Lifecycle，都是同一個主體', async () => {
+			const space = await stateWorkspace(cleanup, [...account(), ...register('register', 'account')])
+			expect((await findings(space)).filter(item => item.level === 'error')).toEqual([])
+			expect(await unknownOf(space)).toEqual([])
+		})
+
+		it('有兩個建立的結果時，每一個都要寫', async () => {
+			expect(await unknownOf(await stateWorkspace(cleanup, [...account(), ...register('register', 'account'), ...register('invite', 'account', ['byAccount'])]))).toEqual(['byNoun', 'bySession'])
+		})
+
+		it('沒有操作建立對應的 Lifecycle，或建立的是別的主體：照舊不知道', async () => {
+			expect(await unknownOf(await stateWorkspace(cleanup, [...account(), ...register('register')]))).toEqual([...OWNED])
+			expect(await unknownOf(await stateWorkspace(cleanup, [...account(), noun('otherId', TEXT), lamp('other', { per: { nounId: 'otherId' } }), ...register('register', 'other')]))).toEqual([...OWNED])
+			// 整個系統只有一份的，一開始就在，不會由操作建立。
+			const system = [FEATURE, lamp('mode', { per: 'system' }), noun('shared', INTEGER, { per: 'system' }), operation('start', [outcome('done', { creates: 'tmp:mode', changes: ['shared'] })]), effect('tmp:e', 'start', 'done', { shared: int(0) })]
+			expect(await unknownOf(await stateWorkspace(cleanup, system), ['shared'])).toEqual(['shared'])
+		})
+
+		it('最後的主體：名詞、沒有寫 per 的 Lifecycle 自己、整個系統；沒有寫的說不出來', async () => {
+			const space = await stateWorkspace(cleanup, [...account(), lamp('own'), lamp('with', { per: { lifecycleId: 'tmp:own' } }), lamp('mode', { per: 'system' })])
+			const world = indexWorld(await stateIndex(space))
+			const of = (name: string) => finalSubject(world, { lifecycleId: space.ids[`tmp:${name}`] })
+			expect(['account', 'session', 'own', 'with', 'mode'].map(of)).toEqual([space.ids['tmp:accountId'], space.ids['tmp:accountId'], space.ids['tmp:own'], space.ids['tmp:own'], 'system'])
+			expect(finalSubject(world, 'system')).toBe('system')
+			expect(finalSubject(world, undefined)).toBeUndefined()
+		})
+
+		it('per 繞成圈時說不出屬於誰，照舊不知道', async () => {
+			const space = await stateWorkspace(cleanup, [...account(), ...register('register', 'account')])
+			await update(space, 'lifecycle', space.ids['tmp:account']!, { ...await read(space, space.ids['tmp:account']!), per: { lifecycleId: space.ids['tmp:session'] } })
+			expect(await unknownOf(space)).toEqual([...OWNED])
+			expect(finalSubject(indexWorld(await stateIndex(space)), { lifecycleId: space.ids['tmp:account'] })).toBeUndefined()
+		})
+
+		it('刪除的不算：指出主體的名詞、中間的 Lifecycle、建立它的操作', async () => {
+			const remove = async (space: StateSpace, kind: string, alias: string) => {
+				const id = space.ids[alias]!
+				await write(space.engine, [{ op: 'delete', id }], { [id]: await revisionOf(space.engine, kind, id) })
+				return unknownOf(space)
+			}
+			const both = (): Promise<StateSpace> => stateWorkspace(cleanup, [...account(), ...register('register', 'account'), ...register('invite', 'account', [])])
+			expect(await unknownOf(await both())).toEqual([...OWNED])
+			const one = await both()
+			expect(await remove(one, 'operation', 'tmp:invite')).toEqual([])
+			expect(await remove(one, 'lifecycle', 'tmp:session')).toEqual(['bySession'])
+			expect(await remove(one, 'noun', 'tmp:accountId')).toEqual([...OWNED])
+		})
 	})
 
 	it('交接的名詞分得出來：null、沒有寫、有值、由外面決定', async () => {
@@ -97,7 +166,7 @@ describe('主張的文字', () => {
 		])
 		const index = await stateIndex(space)
 		const { claims } = stateModelViews(index, { kind: 'rule', id: space.ids['tmp:c']! })
-		expect(claims).toEqual([{ id: expect.any(String), key: 'once', title: '不會進來兩次', kind: 'absence', for: [{ id: space.ids['tmp:who'], key: 'who', title: 'who 的名稱' }], conditions: [
+		expect(claims).toEqual([{ id: expect.any(String), key: 'once', title: '不會進來兩次', kind: 'absence', checked: false, for: [{ id: space.ids['tmp:who'], key: 'who', title: 'who 的名稱' }], conditions: [
 			{ field: 'after', text: 'enter has just happened with the outcome entered (person 的名稱 = who 的名稱)' },
 			{ field: 'until', text: 'enter has just happened' },
 			{ field: 'never', text: 'not lamp is in {on, off}' },
@@ -107,6 +176,8 @@ describe('主張的文字', () => {
 		expect(context.nouns.map(item => item.key).sort()).toEqual(['count', 'person', 'who'])
 		expect(context.definitions.map(item => item.key)).toEqual(['enter'])
 		expect(context.lifecycles.map(item => item.title)).toEqual(['lamp'])
+		// 交接的全文也帶同一份句子，和「還沒檢查」。
+		expect((await handoffContentReader(index)(space.ids['tmp:c']!))!.claims).toEqual(claims)
 	})
 })
 
@@ -191,35 +262,62 @@ describe('複製和合併', () => {
 		expect(await problems(space)).toEqual(before)
 	})
 
-	it('一邊改名、補 initial，另一邊加主張和 whenExists：照資源合併之後引用的都還在，沒有多出診斷', async () => {
-		const space = await claimsWorkspace(cleanup, base().filter(item => (item as { alias?: string }).alias !== 'tmp:c'))
+	const withoutClaim = () => base().filter(item => (item as { alias?: string }).alias !== 'tmp:c')
+	const addClaim = async (space: StateSpace): Promise<string> => (await applySemanticBatch(space.engine, { operations: [rule('tmp:c', { ...(base().at(-1) as unknown as { data: Json }).data, parent: space.ids['tmp:f']! })], expectedRevisions: {} }, { claims: true })).aliases['tmp:c']!
+	/** 從現在的內容分出兩個分支各改各的，再合併；回傳衝突的檔案，沒有衝突時工作目錄是合併後的內容。 */
+	const merge = async (space: StateSpace, side: () => Promise<void>, main: () => Promise<void>): Promise<readonly string[]> => {
 		const repo = dirname(space.root)
 		const commit = (message: string) => { git(repo, 'add', '--', '.specdesk'); git(repo, 'commit', '-qm', message); return git(repo, 'rev-parse', 'HEAD').trim() }
-		const main = git(repo, 'branch', '--show-current').trim()
+		const branch = git(repo, 'branch', '--show-current').trim()
 		const start = commit('base')
 		git(repo, 'checkout', '-q', '-b', 'side')
-		const operationId = space.ids['tmp:make']!
-		const before = await read(space, operationId)
-		await update(space, 'operation', operationId, { ...before, outcomes: (before.outcomes as Json[]).map(item => item.key === 'made' ? { ...item, whenExists: 'taken' } : item) })
-		const added = await applySemanticBatch(space.engine, { operations: [rule('tmp:c', { ...(base().at(-1) as unknown as { data: Json }).data, parent: space.ids['tmp:f']! })], expectedRevisions: {} }, { claims: true })
+		await side()
 		const source = commit('side')
-		git(repo, 'checkout', '-q', main)
+		git(repo, 'checkout', '-q', branch)
 		clearDerivedIndexCache()
-		await update(space, 'noun', space.ids['tmp:count']!, { ...await read(space, space.ids['tmp:count']!), key: 'total', initial: '0' })
-		await update(space, 'noun', space.ids['tmp:who']!, { ...await read(space, space.ids['tmp:who']!), key: 'person' })
+		await main()
 		const target = commit('main')
 		const directory = await makeDirectoryOutsideGit('specdesk-state-merge-')
 		cleanup.push(directory)
-		const merged = await withGitSession({ kind: 'none' }, async (session) => {
+		const { conflicts, merged } = await withGitSession({ kind: 'none' }, async (session) => {
 			const plan = await planResourceMerge(session, repo, { target, source, bases: [start], workspacePath: '.specdesk' })
-			expect(plan.conflicts).toEqual([])
-			return mergeWorkspace(session, repo, { target, source, apply: plan.apply })
+			return { conflicts: plan.conflicts, merged: plan.conflicts.length > 0 ? undefined : await mergeWorkspace(session, repo, { target, source, apply: plan.apply }) }
 		}, { temporaryDirectory: directory })
-		git(repo, 'checkout', '-q', merged)
+		if (merged) git(repo, 'checkout', '-q', merged)
 		clearDerivedIndexCache()
+		return conflicts
+	}
+
+	it('一邊改名、補 initial，另一邊加主張和 whenExists：照資源合併之後引用的都還在，沒有多出診斷', async () => {
+		const space = await claimsWorkspace(cleanup, withoutClaim())
+		const operationId = space.ids['tmp:make']!
+		let added = ''
+		expect(await merge(space, async () => {
+			const before = await read(space, operationId)
+			await update(space, 'operation', operationId, { ...before, outcomes: (before.outcomes as Json[]).map(item => item.key === 'made' ? { ...item, whenExists: 'taken' } : item) })
+			added = await addClaim(space)
+		}, async () => {
+			await update(space, 'noun', space.ids['tmp:count']!, { ...await read(space, space.ids['tmp:count']!), key: 'total', initial: '0' })
+			await update(space, 'noun', space.ids['tmp:who']!, { ...await read(space, space.ids['tmp:who']!), key: 'person' })
+		})).toEqual([])
 		expect(await problems(space)).toEqual([])
-		expect((await read(space, added.aliases['tmp:c']!)).expression).toMatchObject({ claims: { a: { for: ['person'], after: { happens: { with: { lampId: { noun: 'person' } } } }, never: { args: [{ noun: 'total' }, {}] } } } })
+		expect((await read(space, added)).expression).toMatchObject({ claims: { a: { for: ['person'], after: { happens: { with: { lampId: { noun: 'person' } } } }, never: { args: [{ noun: 'total' }, {}] } } } })
 		expect((await read(space, operationId)).outcomes).toMatchObject([{ key: 'made', whenExists: 'taken' }, { key: 'taken' }])
 		expect(await read(space, space.ids['tmp:count']!)).toMatchObject({ key: 'total', initial: '0', per: { lifecycleId: space.ids['tmp:lamp'] } })
+	})
+
+	it('兩邊各改同一個名詞的不同新欄位：以整個資源為單位，是衝突，不會只留下一邊', async () => {
+		const space = await stateWorkspace(cleanup, [FEATURE, noun('count', INTEGER), operation('go', [outcome('done', { changes: ['count'] })])])
+		const id = space.ids['tmp:count']!
+		const add = (extra: Json) => async () => update(space, 'noun', id, { ...await read(space, id), ...extra })
+		expect(await merge(space, add({ initial: '0' }), add({ per: 'system' }))).toEqual([`.specdesk/semantic/nouns/${id}.json`])
+	})
+
+	it('主張從合併進來時，產品的 validate 會擋：不會有沒檢查過、看起來沒有問題的主張', async () => {
+		const space = await claimsWorkspace(cleanup, withoutClaim())
+		expect(await merge(space, async () => { await addClaim(space) }, async () => update(space, 'noun', space.ids['tmp:count']!, { ...await read(space, space.ids['tmp:count']!), initial: '0' }))).toEqual([])
+		const errors = async (at: StateSpace) => (await problems(at)).filter(([level]) => level === 'error')
+		expect(await errors(space)).toEqual([])
+		expect(await errors({ engine: space.engine, root: space.root, ids: space.ids })).toEqual([['error', 'semantic.not_supported_yet', '/expression/claims']])
 	})
 })

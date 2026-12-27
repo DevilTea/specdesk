@@ -3,7 +3,7 @@ import { definedByOf } from './defined-by'
 import { operationName } from './examples-check'
 import type { ExpressionWorld, WorldNoun } from './expression-world'
 import { listIntegrityProblems } from './list-integrity'
-import { INITIAL_FIELD, initialPath, initialProblems, initialSchemaValue, OUTSIDE_FIELD, PER_FIELD, perTarget, validateNounState } from './noun-state'
+import { INITIAL_FIELD, initialPath, initialProblems, initialSchemaValue, OUTSIDE_FIELD, PER_FIELD, PER_SYSTEM, perTarget, validateNounState } from './noun-state'
 import { refReferences, type StoredListType } from './noun-type'
 import { nounUses } from './operation-returns'
 
@@ -14,7 +14,7 @@ import { nounUses } from './operation-returns'
  * | --- | --- |
  * | `noun.per_target_missing`、`noun.per_deleted`、`noun.per_target_stored` | `per` 指到的不存在（或種類不對）、已軟刪除、是存下來的名詞；Lifecycle 的是 `lifecycle.` 開頭 |
  * | `noun.per_cycle` | `per` 指到自己，或沿 `per` 繞回自己；Lifecycle 的是 `lifecycle.` 開頭（D567） |
- * | `noun.per_target_unsuitable` | `per` 的 `nounId` 指到由定義算出的、清單、`record` 或沒有型別的名詞；Lifecycle 的是 `lifecycle.` 開頭（D567） |
+ * | `noun.per_target_unsuitable` | `per` 的 `nounId` 指到由定義算出的、清單、`record`、`set` 或沒有型別的名詞；Lifecycle 的是 `lifecycle.` 開頭（D567） |
  * | `noun.per_not_allowed` | 不能寫 `per` 的名詞寫了：沒有操作會改，也不是 `outside` |
  * | `noun.outside_changed` | 有操作會改 `outside: "fixed"` 的名詞 |
  * | `noun.initial_type`、`noun.initial_ref_missing` | `initial` 不合沿用的型別；`ref` 指到的那份清單的 `initial` 沒有那一筆 |
@@ -35,11 +35,34 @@ export function lifecycleName(world: ExpressionWorld, id: string): string {
 	return title === undefined ? id : JSON.stringify(title)
 }
 
-/** 說不出是哪一個主體的名詞（D567）：由定義算出的、清單、沒有型別的。說得出來時是 undefined。`per.nounId` 另外不收 `record`。 */
+/** 說不出是哪一個主體的名詞（D567）：由定義算出的、清單、沒有型別的。說得出來時是 undefined。`per.nounId` 另外不收 {@link SEVERAL_IN_ONE}。 */
 export function whyNotIdentity(noun: WorldNoun): string | undefined {
 	if (definedByOf(noun.data)) return 'is computed from other data, so it is not a value that someone gives'
 	if (!noun.type) return Object.hasOwn(noun.data, 'type') ? undefined : 'has no type, so nothing says which values it takes'
 	return noun.type.type === 'list' ? 'is a list, which holds many items and names none of them' : undefined
+}
+
+/** 一個值裡有好幾個的型別，`per.nounId` 不收：說不出是哪一個。主張的 `for` 收，每一個合型別的值各問一次，一個值就是一組（D567 (2)(3)）。 */
+const SEVERAL_IN_ONE: Readonly<Record<string, string>> = { record: 'is a record, which has several values', set: 'is a set, which holds several values' }
+
+/**
+ * 這份 `per` 說的最後是哪一個主體（17 §1.1）：指到 Lifecycle 時沿它的 `per` 一直走，走到沒有寫 `per` 的 Lifecycle、`nounId` 的名詞或 `"system"`，回傳那個 ID 或 `"system"`；
+ * 同一個答案就是同一個主體〔推得：D560 (2)〕。Lifecycle 自己是哪一個主體，用 `{ lifecycleId: <它> }` 問。沒有寫、繞成圈、指到不存在、已刪除或讀不懂的，都說不出來，是 undefined。
+ */
+export function finalSubject(world: ExpressionWorld, per: unknown): string | undefined {
+	const seen = new Set<string>()
+	let at = per
+	while (at !== PER_SYSTEM) {
+		const target = perTarget(at)
+		if (!target || seen.has(target.id)) return undefined
+		if (target.kind === 'noun') return world.noun(target.id)?.deleted === false ? target.id : undefined
+		const lifecycle = world.lifecycle(target.id)
+		if (!lifecycle?.model || lifecycle.deleted) return undefined
+		if (lifecycle.model.doc.per === undefined) return target.id
+		seen.add(target.id)
+		at = lifecycle.model.doc.per
+	}
+	return PER_SYSTEM
 }
 
 /** 從這裡沿 `per` 走，走得回來時是經過的每一個（頭尾都是自己）的名稱；走到不存在的、已刪除的或沒有 `per` 的就停，自己已刪除時也不算圈。 */
@@ -79,7 +102,7 @@ export function perFindings(world: ExpressionWorld, holder: 'noun' | 'lifecycle'
 		const why = changing ? `the operation${changing.length === 1 ? '' : 's'} ${changing.map(id => operationName(world, id)).join(', ')} change${changing.length === 1 ? 's' : ''} it` : `it has ${Object.hasOwn(noun.data, INITIAL_FIELD) ? INITIAL_FIELD : OUTSIDE_FIELD}`
 		return [{ code: `${holder}.per_target_stored`, message: `per names ${shown}, which is stored data (${why}). The noun that says which subject it is can only be a param, a choice or a noun of for: name such a noun, for example the ID that the callers pass (17 §1.1).`, ...at }]
 	}
-	const why = noun && (whyNotIdentity(noun) ?? (noun.type?.type === 'record' ? 'is a record, which has several values' : undefined))
+	const why = noun && (whyNotIdentity(noun) ?? (noun.type && SEVERAL_IN_ONE[noun.type.type]))
 	if (why) return [{ code: `${holder}.per_target_unsuitable`, message: `per names ${shown}, but it ${why}, so it cannot say which subject this is. Name a noun with one plain value that is a param, a choice or a noun of for, for example the ID that the callers pass (17 §1.1).`, ...at }]
 	return []
 }

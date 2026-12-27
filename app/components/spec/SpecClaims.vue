@@ -4,7 +4,7 @@ import { useI18n } from '#imports'
 import type { SemanticNodeSourceView } from '../../../src/server/projects/semantic-views'
 
 /**
- * Rule 的主張（17 §2、§9.4〔共識：D563〕）：每一條用句子寫出說的是什麼，條件是由結構產生的文字（和公式、性質相同）。結論和反例的時間線還沒有。
+ * Rule 的主張（17 §2、§9.4〔共識：D563〕）：每一條用句子寫出說的是什麼，條件是由結構產生的文字（和公式、性質相同）。還沒有檢查的寫「還沒檢查」；結論和反例的時間線還沒有。
  */
 const props = defineProps<{
 	claims: NonNullable<SemanticNodeSourceView['claims']>
@@ -38,6 +38,11 @@ const conditionText = (kind: string, field: string): string => {
           class="ms-1 font-mono text-xs text-muted"
           translate="no"
         >{{ claim.key }}</code>
+        <span
+          v-if="!claim.checked"
+          class="ms-2 text-xs text-muted"
+          data-spec-claim-unchecked
+        >{{ t('spec.claims.unchecked') }}</span>
       </p>
       <dl class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
         <template v-if="claim.for?.length">

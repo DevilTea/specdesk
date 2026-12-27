@@ -216,6 +216,7 @@ describe('per', () => {
 		['由定義算出的', INTEGER, { definedBy: { formula: 'twice' } }, 'is computed from other data'],
 		['清單', { type: 'list', identity: 'id', maxItems: 3, fields: [field('id', TEXT)] }, {}, 'is a list'],
 		['一筆資料', { type: 'record', fields: [field('id', TEXT)] }, {}, 'is a record'],
+		['集合', { type: 'set', of: { type: 'text' }, maxItems: 3 }, {}, 'is a set'],
 		['沒有型別的', undefined, {}, 'has no type'],
 	])('指到%s名詞是 per_target_unsuitable，訊息說為什麼、可以指什麼', async (_, type, extra, why) => {
 		const at = await space(FEATURE, rule('tmp:r', { expression: { formulas: { twice: { type: INTEGER, expression: cmp('add', int(1), int(1)) } } } }), noun('which', type, extra), lamp('lamp', { per: { nounId: 'which' } }), noun('n', INTEGER, { per: { nounId: 'which' } }), changing('n'))

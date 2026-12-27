@@ -17,7 +17,7 @@ import { nounUses } from './operation-returns'
  * | 代碼 | 級 | 什麼時候 |
  * | --- | --- | --- |
  * | `claim.for_stored` | B | `for` 列了存下來的名詞 |
- * | `claim.for_unsuitable` | B | `for` 列了由定義算出的、清單或沒有型別的名詞（D567） |
+ * | `claim.for_unsuitable` | B | `for` 列了由定義算出的、清單或沒有型別的名詞；`record`、`set` 可以列（D567） |
  * | `claim.reads_unknown_noun` | B | 讀到不知道怎麼變的名詞：沒有存下來，也不在 `for` 裡（遞移；`definedBy` 的名詞自己不算） |
  * | `claim.assume_changes` | B | `assume` 讀了會變的，包括 `{ state }`、`{ happens }` |
  * | `claim.happens_missing`、`claim.happens_outcome_missing`、`claim.with_not_param` | B | `happens` 的操作、結果不存在；`with` 列的不是它的參數或挑的名詞 |
@@ -106,7 +106,7 @@ function claimFindingsOf(world: ExpressionWorld, rule: RuleClaim, limits: Compil
 		else if (isStoredNoun(world, noun)) error('claim.for_stored', reference.path, noun.id, `for lists ${nameOf(noun.id)}, which is stored data: it has one value at a time, so there is nothing to ask for each of. Take it out of for and read it in the condition, or list a noun of the same type as the identity that says which item is meant`)
 		else {
 			const why = whyNotIdentity(noun)
-			if (why) error('claim.for_unsuitable', reference.path, noun.id, `for lists ${nameOf(noun.id)}, but it ${why}, so the claim cannot be asked about each of its values. ${definedByOf(noun.data) ? 'Take it out of for: the condition can read it without listing it' : 'List a noun with one plain value, for example one of the same type as the identity that says which item is meant'}`)
+			if (why) error('claim.for_unsuitable', reference.path, noun.id, `for lists ${nameOf(noun.id)}, but it ${why}, so the claim cannot be asked about each of its values. ${definedByOf(noun.data) ? 'Take it out of for: the condition can read it without listing it' : 'List a noun that has a type and is not a list, for example one of the same type as the identity that says which item is meant'}`)
 		}
 	}
 	for (const field of claimConditions(claim)) conditionFindings(world, rule, field, subjects, error, found, limits)

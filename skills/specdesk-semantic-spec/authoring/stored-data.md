@@ -13,7 +13,7 @@ These fields are optional. Write them when the requirement says so. No check of 
 | `per` on a noun that an operation changes, or that has `outside` | Whose data it is: `{ "lifecycleId": … }`, one for each subject of that Lifecycle; `{ "nounId": … }`, one for each value of that noun; or `"system"`, one for the whole system |
 | `per` on a Lifecycle | The same three. `{ "nounId": … }` when callers name the subject, or the system picks its name (section 2) |
 
-- The noun in `per` says which subject is meant: a param or a picked noun with one plain value, never stored data, a list, a record or a noun with `definedBy`.
+- The noun in `per` says which subject is meant: a param or a picked noun with one plain value, never stored data, a list, a record, a set or a noun with `definedBy`.
 - Following `per` never leads back to where it starts: a Lifecycle that is its own kind of subject has none.
 - A noun with `definedBy` takes none of the three.
 

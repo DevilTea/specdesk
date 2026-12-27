@@ -1059,6 +1059,7 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			await claim.waitFor({ timeout: 15_000 })
 			expect(await claim.getAttribute('data-spec-claim-kind')).toBe('absence')
 			expect(await claim.innerText()).toContain('同一個櫃子不會借兩次')
+			expect(await claim.locator('[data-spec-claim-unchecked]').innerText()).toBe('Not checked yet')
 			expect(await attributes(page, '[data-spec-claim-for] a', 'data-spec-node-link')).toEqual([ids.lockerId])
 			expect(await attributes(page, '[data-spec-claim-condition]', 'data-spec-claim-condition')).toEqual(['after', 'never'])
 			expect(await texts(page, '[data-spec-claim-condition="after"]')).toEqual(['開一個置物櫃 has just happened (櫃號 = 櫃號)'])
