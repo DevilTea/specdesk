@@ -205,6 +205,64 @@ describe('a division written directly in an effect (D540)', () => {
 	})
 })
 
+describe('what the message says when evaluation stops before the division (D540)', () => {
+	const OPTIONAL = noun('o', range(0, 2, { optional: true }))
+	const big = rule('bigRule', { expression: { formulas: { big: { type: range(0, 5), expression: op('add', int(6), COUNT) } } } })
+	const AFTER = 'evaluation stops before the division, because'
+	const ONLY = 'only once that has a value can a division written here divide by zero'
+	const cases: readonly (readonly [string, readonly SemanticOperation[], unknown, string])[] = [
+		['a formula that is always out of its range', [big], over(int(6), { formula: 'big' }), 'the formula big is outside its declared range'],
+		['a missing value that is only read where it is missing', [OPTIONAL], { op: 'if', condition: op('isPresent', n('o')), then: int(1), else: over(int(6), n('o')) }, 'uses a value that is not given (o)'],
+		['a formula that divides by zero for the same inputs', [shareFormula], { op: 'if', condition: op('eq', { formula: 'share' }, int(3)), then: SHARE, else: int(0) }, 'the formula share divides by zero'],
+	]
+
+	it.each(cases)('is where it stops, not that it divides by zero: %s', async (_, more, value, why) => {
+		const { own } = await found('effect', ...more, operation(['last']), effect({ last: value }))
+		const { message } = own.find(item => item.code === 'effect.evaluation_failure')!
+		expect(message).toContain(AFTER)
+		expect(message).toContain(why)
+		expect(message).toContain(ONLY)
+		expect(message).not.toContain('it divides by zero')
+	})
+
+	it.each(cases)('is the same for an assume: %s', async (_, more, value, why) => {
+		const { own } = await found('p', ...more, rule('p', { expression: { properties: { p: { assume: op('gte', value, int(0)), holds: op('lte', COUNT, int(2)) } } } }))
+		const { message } = own.find(item => item.code === 'property.evaluation_failure')!
+		expect(message).toContain(AFTER)
+		expect(message).toContain(why)
+		expect(message).not.toContain('it divides by zero')
+	})
+
+	it('is about an input that really divides by zero when there is one close by', async () => {
+		// `parts` 是 0 就除以 0；`count` 也是 0 時會先停在公式。
+		const parts = noun('parts', range(0, 2))
+		const { own, ids } = await found('effect', shareFormula, parts, operation(['last']), effect({ last: op('min', { formula: 'share' }, over(int(6), n('parts'))) }))
+		expect(own[0]!.message).toContain('it divides by zero for')
+		expect(own[0]!.sampling!.inputs).toMatchObject({ [ids['tmp:parts']!]: '0', [ids['tmp:count']!]: '1' })
+		// 換過的輸入也要符合前提：只有 `count` 是 0 選得到這個結果時，不換。
+		const only = await found('effect', shareFormula, parts, operation(['last']), requires(op('eq', COUNT, int(0))), effect({ last: op('min', { formula: 'share' }, over(int(6), n('parts'))) }))
+		expect(only.own[0]!.message).toContain(AFTER)
+		expect(only.own[0]!.sampling!.inputs).toMatchObject({ [only.ids['tmp:count']!]: '0' })
+	})
+
+	it('says that it divides by zero when only another noun of the effect stops first', async () => {
+		// 名詞照 ID 的順序看，ID 每次不同：放很多個讀公式的，自己的除法幾乎不會排第一。
+		const others = Array.from({ length: 12 }, (_, at) => `other${at}`)
+		const { own } = await found('effect', shareFormula, ...others.map(key => noun(key, range(0, 6))), operation(['last', ...others]), effect({ last: SHARE, ...Object.fromEntries(others.map(key => [key, { formula: 'share' }])) }))
+		expect(own[0]!.message).toContain('it divides by zero for')
+	})
+
+	it('still lists inputs that may select the outcome when whether a missing value is used was not settled', async () => {
+		// `count` 是 0 時不知道條件成不成立；`parts` 是 0 時公式除以 0，看不出後面會不會讀到沒有的值。
+		const other = rule('otherRule', { expression: { formulas: { other: { type: range(0, 8), expression: over(int(8), n('parts')) } } } })
+		const { own } = await found('effect', OPTIONAL, noun('parts', range(0, 2)), other, operation(['last']), requires(op('gte', SHARE, int(1))), effect({ last: op('min', { formula: 'other' }, op('coalesce', n('o'), int(1)), SHARE) }))
+		const listed = own.filter(item => item.code === 'effect.value_check_incomplete').map(item => item.message)
+		expect(listed).toHaveLength(2)
+		expect(listed.filter(message => message.includes('divides by zero was not settled') && message.includes('; there, it divides by zero for'))).toHaveLength(1)
+		expect(listed.filter(message => message.includes('uses a value that is not given was not settled'))).toHaveLength(1)
+	})
+})
+
 describe('a division written directly in an assume (D540)', () => {
 	const property = (assume: unknown) => rule('p', { expression: { properties: { p: { assume, holds: op('lte', COUNT, int(2)) } } } })
 	const enough = op('gte', SHARE, int(3))

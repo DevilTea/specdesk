@@ -17,7 +17,7 @@ import type { ClaimSubject } from './claim-slice'
 import { checkClaimResult, mayDivideByZero, mayLackValue, mayTie, proveClaim } from './expression-check'
 import { closureOf, compileDefinitions, declaredInputs, inputsAgain, inputsBack, show, shownMessage, type Closure } from './expression-compile'
 import { ruleEffects, walkProperty, type ExpressionReference, type RuleEffect } from './expression-format'
-import { ABSENT_READ, absentAt, absentFix, absentText, DIVISION_FIX, missingOf, NOT_REACHED, OTHER_THAN_DIVISION, reachesHolds, readsOptional, reportsFailure, TIED_FIX, TIED_READ, settledIf, tooFew, neverReached, undefinedText, type UndefinedParts, unfinishedOf, unfinishedText, unsettledBy, type FailureKind, type MissingValue, type SampledInputs, type SamplingDetail } from './expression-sampling'
+import { ABSENT_READ, absentAt, absentFix, absentText, DIVISION_FIX, missingOf, NOT_REACHED, OTHER_THAN_DIVISION, reachesHolds, stoppedText, divisionAt, readsOptional, reportsFailure, TIED_FIX, TIED_READ, settledIf, tooFew, neverReached, undefinedText, type UndefinedParts, unfinishedOf, unfinishedText, unsettledBy, type FailureKind, type MissingValue, type SampledInputs, type SamplingDetail } from './expression-sampling'
 import { formulaValueType, type ExpressionWorld, type WorldOperation } from './expression-world'
 import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
 import { onlyIfOf, type StoredField, type StoredNounType } from './noun-type'
@@ -620,7 +620,8 @@ type UndefinedPlace = Readonly<{ undefinedBy?: string }>
 /** 每一組輸入都要求得出值（{@link withValues}）：`unshown` 是訊息裡不寫的名詞；`others` 是 `followUp` 看不出求不求得出的 `effect`，一個一個另外問。 */
 type Everywhere = Readonly<{ unshown: readonly string[]; others: readonly Readonly<{ noun: string; asks: Pick<StoredConclusionProperty, 'followUp' | 'holds'> }>[] }>
 /** 問會不會讀到沒有的值時：反例裡讀到它的公式或 Predicate（`holds` 自己讀到時沒有）和沒有給的名詞或欄位；沒有找到、但別的失敗擋著時 `unsettled` 是原因。 */
-type AbsentPlace = Readonly<{ owner?: string; unsettled?: string } & MissingValue>
+/** `stopped`：問自己寫的除法時（D540），照原本的寫法求值先停在哪裡；真的除以 0 時沒有。 */
+type AbsentPlace = Readonly<{ owner?: string; unsettled?: string; stopped?: string } & MissingValue>
 
 /**
  * `sourceOnly`：只屬於這一次呼叫的參數（{@link callOnly}）。`moved`：這個結果會改、但 `followUp` 沒有寫的名詞（{@link refsLeftBehind}）。`alongside`：其中有 ref 相連、知道怎麼改的，它們的改法：
@@ -782,7 +783,7 @@ export async function checkClaim(world: ExpressionWorld, premise: unknown, prope
 		if (loose !== undefined) return { verdict: { status: 'incomplete', reason: `${loose}, so the counterexample found treats that value as free and may not be real (D468)` }, cost }
 		// 每份 Lifecycle 最多加一次可達組合的條件，加了之後反例不會再落在它走不到的組合。
 		const unreachable = unreachableStates(world, attempt.closure, attempt.raw)
-		if (!unreachable) return { verdict: attempt.verdict, cost, ...(attempt.owner === undefined ? {} : { owner: attempt.owner }), ...missingOf(attempt), ...(attempt.invalid === undefined ? {} : { invalid: attempt.invalid }), ...(attempt.undefinedBy === undefined ? {} : { undefinedBy: attempt.undefinedBy }) }
+		if (!unreachable) return { verdict: attempt.verdict, cost, ...(attempt.owner === undefined ? {} : { owner: attempt.owner }), ...missingOf(attempt), ...(attempt.invalid === undefined ? {} : { invalid: attempt.invalid }), ...(attempt.undefinedBy === undefined ? {} : { undefinedBy: attempt.undefinedBy }), ...(attempt.stopped === undefined ? {} : { stopped: attempt.stopped }) }
 		if (unreachable.joint === undefined || joints.length >= attempt.closure.states.size) return { verdict: { status: 'incomplete', reason: unreachable.reason }, cost }
 		joints.push(unreachable.joint)
 	}
@@ -904,6 +905,13 @@ function checkOnce(world: ExpressionWorld, premises: readonly unknown[], propert
 	const few = result.status === 'incomplete' && tooFew(result)
 	const behind = result.status === 'sampled' || few ? refsLeftBehind(world, closure, property) : undefined
 	if (behind !== undefined) return { closure, verdict: { status: 'incomplete', reason: `the outcome also changes ${world.keyOf(behind) ?? behind}, which a ref connects to a list the effects change, and the claim does not read its value after the outcome, so inputs that matter may have been left out` }, cost }
+	if (result.status === 'counterexample' && definedness?.kind === 'divided') {
+		// `effect` 的每個名詞都要求值，分開看：前面的名詞求不出值，不影響後面的真的除以 0。
+		const parts = isRecord(property.holds) && property.holds.op === 'all' && Array.isArray(property.holds.args) ? property.holds.args as readonly unknown[] : [property.holds]
+		const names = parts.map((_, at) => `${PROPERTY_NAME}${at}`)
+		const { inputs, stopped } = divisionAt(compileDefinitions(world, closure, undefined, { predicates: { ...Object.fromEntries(parts.map((part, at) => [names[at]!, part])), [ASSUME_NAME]: assume } }), names, ASSUME_NAME, result.inputs)
+		return { closure, raw: inputs, verdict: { status: 'counterexample', found: result.found, inputs: inputsBack(world, inputs), minimal: result.minimal && inputs === result.inputs }, cost, ...(stopped ? { stopped: stoppedText(world, stopped, 'the effect itself') } : {}) }
+	}
 	switch (result.status) {
 		case 'proved': return { closure, verdict: { status: 'proved' }, cost }
 		case 'sampled': return { closure, verdict: { status: 'sampled', counts: result.counts, ...(result.distinct === undefined ? {} : { distinct: result.distinct }), ...(result.exhausted ? { exhausted: true } : {}), ...(result.bounded ? { bounded: result.bounded } : {}) }, cost, ...absent }
@@ -1517,7 +1525,9 @@ function setIsGiven(world: ExpressionWorld, set: Readonly<Record<string, unknown
 /** 一條 Rule 的一筆 `effect`（`index` 是它在 `expression.effects` 的位置）和它的結果、所在的操作。 */
 export type EffectValueSubject = Readonly<{ rule: string; effect: RuleEffect; operation: string; outcome: string }>
 /** `owner`：讀到沒有的值的公式或 Predicate。`reported`：那個定義自己會報，而這個 `effect` 自己沒有直接讀可以不給的東西，不重複報。`tied` 是同樣的前提下會不會並列（D498 (2)），用得到取第一筆時才問。`failed` 是同樣的前提下自己寫的除法會不會除以 0（D540），自己寫了除數會變的除法時才問。 */
-export type EffectValueCheck = EffectFailureCheck & Readonly<{ tied?: EffectFailureCheck; failed?: ConclusionCheck & AbsentPlace }>
+export type EffectValueCheck = EffectFailureCheck & Readonly<{ tied?: EffectFailureCheck; failed?: EffectDivisionCheck }>
+/** `example`：沒有查完，但是有一組不知道選不選得到這個結果的輸入會除以 0（D540 (2)），寫在原因裡。 */
+type EffectDivisionCheck = ConclusionCheck & AbsentPlace & Readonly<{ example?: true }>
 type EffectFailureCheck = ConclusionCheck & AbsentPlace & Readonly<{ reported?: true }>
 
 /**
@@ -1603,9 +1613,9 @@ async function computeEffectValues(world: ExpressionWorld, subject: EffectValueS
 	 * 確定選到這個結果的輸入都沒有問題時，再看求不出是不是這個結果的那些（`open`）：那裡找到一組，不知道選不選得到，是檢查沒有完成（D495 (1)）。
 	 * 前提整個算不出來時，證明了每一組合法的輸入都不會除以 0 才算查完。
 	 */
-	async function effectFails(): Promise<ConclusionCheck & AbsentPlace> {
+	async function effectFails(): Promise<EffectDivisionCheck> {
 		const asked = effectGiven(world, subject, effects)!
-		const under = (given: unknown): Promise<ConclusionCheck & AbsentPlace> => checkClaim(world, given, { holds: asked }, lifecycles, [], { kind: 'divided' })
+		const under = (given: unknown): Promise<EffectDivisionCheck> => checkClaim(world, given, { holds: asked }, lifecycles, [], { kind: 'divided' })
 		if (premise.status !== 'complete') {
 			const all = await under(TRUE)
 			return all.verdict.status === 'proved' ? all : { verdict: { status: 'incomplete', reason: premise.reason }, cost: all.cost }
@@ -1617,7 +1627,7 @@ async function computeEffectValues(world: ExpressionWorld, subject: EffectValueS
 			for (const part of given.open) {
 				const found = await under(part.predicate)
 				cost += found.cost
-				if (found.verdict.status === 'counterexample') return { verdict: { status: 'incomplete', reason: `${part.why}; there, it divides by zero for ${show(world, found.verdict.inputs)}` }, cost }
+				if (found.verdict.status === 'counterexample') return { verdict: { status: 'incomplete', reason: `${part.why}; there, ${dividesText(world, found.verdict.inputs, found.stopped)}` }, cost, example: true }
 				unsettled ??= found.unsettled
 			}
 			return { ...certain, cost, ...(unsettled === undefined ? {} : { unsettled }) }
@@ -1700,17 +1710,20 @@ export async function effectValueFindings(world: ExpressionWorld, ruleId: string
 	return findings
 }
 
-/** {@link effectValueFindings} 的求不出值（`effect.evaluation_failure`，D540），比照 `formula.evaluation_failure`。`open`：另外兩種已經有沒查完的，沒有完成只列一筆。 */
-function effectFailedFindings(world: ExpressionWorld, { verdict, unsettled }: ConclusionCheck & AbsentPlace, base: Readonly<{ level: 'advisory'; path: string; target: string }>, outcomeKey: string, open: boolean): readonly ConclusionFinding[] {
+/** 在這組輸入上除以 0，或先停在別的地方、之後才可能除以 0。 */
+const dividesText = (world: ExpressionWorld, inputs: SampledInputs, stopped: string | undefined): string => stopped === undefined ? `it divides by zero for ${show(world, inputs)}` : `for ${show(world, inputs)}, ${stopped}`
+
+/** {@link effectValueFindings} 的求不出值（`effect.evaluation_failure`，D540），比照 `formula.evaluation_failure`。`open`：另外兩種已經有沒查完的，沒有完成只列一筆；找到一組會除以 0 的輸入時（`example`）照樣列。 */
+function effectFailedFindings(world: ExpressionWorld, { verdict, unsettled, stopped, example }: EffectDivisionCheck, base: Readonly<{ level: 'advisory'; path: string; target: string }>, outcomeKey: string, open: boolean): readonly ConclusionFinding[] {
 	const reason = verdict.status === 'incomplete' ? verdict.reason : verdict.status === 'sampled' ? unsettled : undefined
 	if (reason !== undefined)
-		return open ? [] : [{ ...base, kind: 'checkIncomplete', code: 'effect.value_check_incomplete', message: `Whether this effect of the outcome ${outcomeKey} divides by zero was not settled: ${reason} (11 §7.4, D540).`, sampling: { claim: 'effect', ...settledIf(verdict.status === 'incomplete' && verdict.settled === true) } }]
+		return open && !example ? [] : [{ ...base, kind: 'checkIncomplete', code: 'effect.value_check_incomplete', message: `Whether this effect of the outcome ${outcomeKey} divides by zero was not settled: ${reason} (11 §7.4, D540).`, sampling: { claim: 'effect', ...settledIf(verdict.status === 'incomplete' && verdict.settled === true) } }]
 	if (verdict.status !== 'counterexample') return []
 	return [{
 		...base,
 		kind: 'unfinished',
 		code: 'effect.evaluation_failure',
-		message: `For inputs that select the outcome ${outcomeKey}, evaluating this effect fails: it divides by zero for ${show(world, verdict.inputs)}, so the value after the operation has no answer. ${DIVISION_FIX}, or refuse such inputs with a condition when the requirement does (found by ${foundBy(verdict.found)}; 11 §7.4, D540).`,
+		message: `For inputs that select the outcome ${outcomeKey}, evaluating this effect fails: ${dividesText(world, verdict.inputs, stopped)}, so the value after the operation has no answer. ${DIVISION_FIX}, or refuse such inputs with a condition when the requirement does (found by ${foundBy(verdict.found)}; 11 §7.4, D540).`,
 		sampling: { claim: 'effect', inputs: verdict.inputs, minimal: verdict.minimal, found: verdict.found },
 	}]
 }

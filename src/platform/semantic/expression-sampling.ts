@@ -1,4 +1,4 @@
-import { analyzeExpressionBranches, DEFAULT_EXPRESSION_SAMPLING, evaluateExpression, MIN_CHECKED_SAMPLES, sampleExpression, type ExpressionAbsentSource, type ExpressionCheckResult, type ExpressionClaim, type ExpressionDiagnostic, type ExpressionInputs, type ExpressionProofIncompleteReason, type ExpressionProofMethod, type ExpressionBounded, type ExpressionSampleCounts, type ValidatedExpressionDefinition } from 'bedrock/expression'
+import { analyzeExpressionBranches, DEFAULT_EXPRESSION_SAMPLING, evaluateExpression, MIN_CHECKED_SAMPLES, sampleExpression, type ExpressionAbsentSource, type ExpressionCheckResult, type ExpressionClaim, type ExpressionDefinition, type ExpressionDiagnostic, type ExpressionInputs, type ExpressionProofIncompleteReason, type ExpressionProofMethod, type ExpressionBounded, type ExpressionSampleCounts, type ValidatedExpressionDefinition } from 'bedrock/expression'
 
 import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isRecord, type Diagnostic } from '../../domain/validation'
@@ -503,8 +503,8 @@ export type UndefinedParts = Readonly<{ self: string; change: (noun: string) => 
 const PROPERTY_PARTS: UndefinedParts = { self: 'its holds', change: noun => `the followUp of ${noun}` }
 
 /** 性質為什麼求不出值：在哪個公式、Predicate 或性質自己的哪一部分，和是哪一種。 */
-/** `assume` 直接寫的除法求不出值（D540）：`found` 是一組除以 0 的輸入；`unsettled` 是沒有查完的原因。 */
-export type AssumeFailure = Readonly<{ found?: Readonly<{ inputs: SampledInputs; minimal: boolean; found: 'proof' | 'sample' }>; unsettled?: string; cost: number }>
+/** `assume` 直接寫的除法求不出值（D540）：`found` 是一組除以 0 的輸入，`stopped` 是照原本的寫法先停在哪裡（{@link stoppedText}）；`unsettled` 是沒有查完的原因。 */
+export type AssumeFailure = Readonly<{ found?: Readonly<{ inputs: SampledInputs; minimal: boolean; found: 'proof' | 'sample'; stopped?: string }>; unsettled?: string; cost: number }>
 const CHECKED_INPUTS_NAME = 'checkedInputs'
 
 /**
@@ -527,9 +527,10 @@ function assumeFailure(world: ExpressionWorld, assume: unknown, tables?: TableOu
 		// 輸出當成任何值時照表算一次：真的除以 0、而且是 `assume` 自己寫的除法才算（D542）。
 		const real = tables?.judge?.({ assume: tables.inside, holds: assume }, completed(tables, result.inputs))
 		if (tables?.judge && !(real?.outcome === 'failed' && real.code === 'DIVISION_BY_ZERO' && real.own)) return { cost, unsettled: `${tables.loose}, so the inputs found may not be real` }
-		const inputs = real?.inputs ?? result.inputs
+		const at = real ? { inputs: real.inputs } : divisionAt(compiled, [PROPERTY_ASSUME_NAME], tables ? CHECKED_INPUTS_NAME : undefined, result.inputs)
+		const { inputs } = at
 		const unreachable = tables && unreachableStates(world, tables.closure, inputs)?.reason
-		return unreachable === undefined ? { cost, found: { inputs: inputsBack(world, inputs), minimal: result.minimal && !real, found: result.found } } : { cost, unsettled: unreachable }
+		return unreachable === undefined ? { cost, found: { inputs: inputsBack(world, inputs), minimal: result.minimal && inputs === result.inputs, found: result.found, ...('stopped' in at && at.stopped ? { stopped: stoppedText(world, at.stopped, 'the assume itself') } : {}) } } : { cost, unsettled: unreachable }
 	}
 	const { unsettled } = unsettledBy(result, OTHER_THAN_DIVISION)
 	if (unsettled !== undefined) return { cost, unsettled }
@@ -545,13 +546,49 @@ function assumeFailureFinding(world: ExpressionWorld, { found, unsettled }: Assu
 			kind: 'unfinished',
 			code: `${what}.evaluation_failure`,
 			path,
-			message: `The assume of this ${what} has no answer for the legal inputs ${show(world, found.inputs)}: it divides by zero there. Such inputs are left out of the check without a word. ${DIVISION_FIX} (found by ${found.found === 'proof' ? 'the proof layer' : 'sampling'}; 11 §6, D540).`,
+			message: `The assume of this ${what} has no answer for the legal inputs ${show(world, found.inputs)}: ${found.stopped ?? 'it divides by zero there'}. Such inputs are left out of the check without a word. ${DIVISION_FIX} (found by ${found.found === 'proof' ? 'the proof layer' : 'sampling'}; 11 §6, D540).`,
 			sampling: { claim: 'defined', ...sampling, inputs: found.inputs, minimal: found.minimal, found: found.found },
 		}
 	}
 	// `claim` 不能寫成性質或錨點自己的主張：merge 比新造成的矛盾時，會當成目標分支沒有查完那個主張。
 	return unsettled === undefined ? undefined : { level: 'advisory', kind: 'checkIncomplete', code: `${what}.sampling_incomplete`, path, message: `Whether the assume of this ${what} has an answer for every legal input was not settled: ${unsettled} (11 §6, D540).`, sampling: { claim: 'defined', ...sampling } }
 }
+
+/** 把一組輸入的一個名詞換掉，用來找真的會除以 0 的輸入（{@link divisionAt}）。只換數值、boolean、清單和沒有給的值：Lifecycle 狀態換了可能走不到。 */
+function nearby({ nouns }: ExpressionDefinition, inputs: ExpressionInputs): readonly ExpressionInputs[] {
+	return Object.keys(inputs).flatMap((name) => {
+		const type = nouns[name]?.type
+		const values = type?.type === 'integer' || type?.type === 'decimal' ? ['0', '1', type.min, type.max] : type?.type === 'boolean' ? [true, false] : type?.type === 'list' ? [[]] : []
+		return values.filter(value => value !== undefined && value !== inputs[name]).map(value => ({ ...inputs, [name]: value! }))
+	})
+}
+
+/**
+ * bedrock 的主張 `divided` 找到的輸入，照原本的寫法求值是不是真的除以 0（D540）：那個主張把求不出值的定義和沒有給的值都當成有值，所以求值可能先停在別的地方，`stopped` 是那裡為什麼求不出值。
+ * 先停在別的地方時，換掉一個名詞試試看有沒有真的會除以 0、也符合前提的輸入。`asked` 是一定都要求值的 Predicate，有一個是自己的除法除以 0 就算。
+ */
+export function divisionAt({ result, definition }: CompiledExpressions, asked: readonly string[], assume: string | undefined, found: ExpressionInputs): Readonly<{ inputs: ExpressionInputs; stopped?: ExpressionDiagnostic | 'unknown' }> {
+	if (!result.valid) return { inputs: found, stopped: 'unknown' }
+	const at = (inputs: ExpressionInputs): ExpressionDiagnostic | 'divides' | 'unknown' => {
+		const evaluated = evaluateExpression(result.data, inputs, { formulas: [], predicates: [...asked, ...(assume === undefined ? [] : [assume])] })
+		if (!evaluated.success) return 'unknown'
+		const premise = assume === undefined ? undefined : evaluated.predicates[assume]
+		if (premise && !(premise.status === 'value' && premise.value)) return 'unknown'
+		const failures = asked.flatMap((name) => {
+			const item = evaluated.predicates[name]
+			return item?.status === 'failed' ? [{ name, diagnostic: item.diagnostic }] : []
+		})
+		return failures.some(({ name, diagnostic: { code, path } }) => code === 'DIVISION_BY_ZERO' && path[0] === 'predicates' && path[1] === name) ? 'divides' : failures[0]?.diagnostic ?? 'unknown'
+	}
+	const stopped = at(found)
+	if (stopped === 'divides') return { inputs: found }
+	const real = nearby(definition, found).find(inputs => at(inputs) === 'divides')
+	return real ? { inputs: real } : { inputs: found, stopped }
+}
+
+/** 求值先停在別的地方時（{@link divisionAt} 的 `stopped`）的說法：那個值有了之後才可能除以 0。 */
+export const stoppedText = (world: ExpressionWorld, stopped: ExpressionDiagnostic | 'unknown', self: string): string =>
+	`evaluation stops before the division, because ${stopped === 'unknown' ? 'something else has no value there' : undefinedText(world, stopped, { self, change: () => self })}; only once that has a value can a division written here divide by zero`
 
 export function undefinedText(world: ExpressionWorld, diagnostic: ExpressionDiagnostic | undefined, { self, change }: UndefinedParts): string {
 	if (!diagnostic) return 'evaluation fails there'
