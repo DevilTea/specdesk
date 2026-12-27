@@ -1743,18 +1743,25 @@ class Batch {
 		}
 		const byId = new Map<string, Element[]>()
 		for (const element of all) byId.set(element.id, [...(byId.get(element.id) ?? []), element])
+		// 每個資源只展開一次：一批可以有很多個操作，各有上千個結果。
+		const held = new Map<string, ReadonlySet<string>>()
+		const heldBefore = (working: Working): ReadonlySet<string> => {
+			const found = held.get(working.id) ?? new Set(elementsOf(working.kind, working.id, working.base?.data).map(before => before.id))
+			held.set(working.id, found)
+			return found
+		}
 		const issues: Diagnostic[] = []
 		for (const element of all) {
 			if (!element.workspace) continue
 			const working = this.resources.get(element.resource)!
 			// 寫入前這個資源就有的 ID 不是新帶進來的（D352、D356：在持有它的地方找得到）。
-			if (elementsOf(working.kind, working.id, working.base?.data).some(before => before.id === element.id)) continue
+			if (heldBefore(working).has(element.id)) continue
 			const others = (byId.get(element.id) ?? []).filter(other => other !== element)
 			const occupant = element.kind === OUTCOME_ELEMENT_KIND ? taken(element.id) : undefined
 			if (others.length === 0 && occupant === undefined) continue
 			const named = [...(occupant === undefined ? [] : [occupant]), ...others.map(other => other.resource === element.resource ? `the ${other.kind} at ${other.path} of this ${working.kind}` : `the ${other.kind} of the ${this.resources.get(other.resource)!.kind} ${other.resource}`)]
 			const path = working.lastFull ? `/operations/${working.lastFull.index}/data${working.lastFull.mapPath(element.path)}` : `/operations/${working.touched.at(-1) ?? 0}`
-			issues.push({ code: 'semantic.element_id_duplicate', path, message: `${element.id} is also the ID of ${[...new Set(named)].join(', ')} after this batch; a ${element.kind}'s ID is unique in the Workspace, so a written id must be one this ${working.kind} already holds or one nothing else uses (11 §2, ${element.kind === OUTCOME_ELEMENT_KIND ? 'D552' : 'D352, D356'}). Leave the id out to get a new one.` })
+			issues.push({ code: 'semantic.element_id_duplicate', path, message: `${element.id} is also the ID of ${[...new Set(named)].join(', ')} after this batch; ${/^[aeiou]/u.test(element.kind) ? 'an' : 'a'} ${element.kind}'s ID is unique in the Workspace, so a written id must be one this ${working.kind} already holds or one nothing else uses (11 §2, ${element.kind === OUTCOME_ELEMENT_KIND ? 'D552' : 'D352, D356'}). Leave the id out to get a new one.` })
 		}
 		if (issues.length > 0) throw invalidNode('An element ID written in the batch is already used by another element; nothing was written.', issues)
 	}
