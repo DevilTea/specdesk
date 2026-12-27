@@ -17,7 +17,7 @@ import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../d
  *
  * - `key` 和名詞的 `key` 寫法相同，進 Workspace 的名稱空間（D324、D463；`names.ts`）。`title` 一行。
  * - `params` 是呼叫時帶進來的名詞（每次呼叫各自取值，D463 (1)），`changes` 是這個結果會改的名詞，沒列的維持原值。兩者都存名詞的內部 ID，MCP 寫名詞的
- *   `key`、`tmp:` 代號或 ID（`operation-key-view.ts`）。`params` 選填，有寫就至少一個（和選填的關係相同）；`changes` 必填、可以是空的，寫入時省略等於空的
+ *   `key`、`tmp:` 代號或 ID（`operation-key-view.ts`）。`params` 沒有內容時可以省略，和寫 `[]` 相同：都不存這個欄位，讀回來是 `[]`（D552 (6)）；`changes` 必填、可以是空的，寫入時省略等於空的
  *   （`nodes.ts`，比照 Scenario 的 `given`）。
  * - `returns` 是這個結果交給呼叫端的名詞（邏輯格式擴充 3a，docs/rfc/research/logic-extension.md §4.1、D515）：選填，有寫就至少一個，寫法和 `changes` 相同。回傳的值只屬於這一次，
  *   不是存下來的資料：沒有 `definedBy` 的，操作前沒有它的值，沒有回傳它的結果之後也沒有；有 `definedBy` 的操作前後都照定義算（`operation-returns.ts`）。同一個操作裡，同一個名詞不能同時是 `returns` 和任何一個結果的 `changes`，也不能同時是 `returns` 和 `params`。
@@ -33,7 +33,7 @@ import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../d
  * **寫入時拒絕**（A 級，21 §4「問題的分級」〔共識：D472〕），{@link validateOperationData}：形狀、字面值、ID 格式；結果的 `id`、`key`、`code` 重複，`params`、
  * `changes`、`returns`、`choices` 裡的重複；同一個名詞同時是 `choices` 和 `params`、`changes` 或 `returns`；同一個名詞同時是 `returns` 和 `changes`、或 `returns` 和 `params`；`source` 寫在成功的結果上；`whenUnavailable` 不是這個操作的失敗結果；結果和事件的數量上限。名稱空間的重複在 `names.ts`。
  *
- * **validate 的 B 級**（`index-contributors.ts`）：`params`、`changes`、`returns`、`choices` 指到不存在的資源或不是名詞，別的操作回傳的名詞列在 `changes`、或有 `definedBy` 又列在 `params`（D515，`operation-returns.ts`），挑的名詞沒有限制或在挑到之前就被讀到（D524，`operation-choices.ts`），`events` 的 Lifecycle、事件和 `creates` 指錯（D489 (3)）；指到已軟刪除
+ * **validate 的 B 級**（`index-contributors.ts`）：`params`、`changes`、`returns`、`choices` 指到不存在的資源或不是名詞，別的操作回傳的名詞列在 `changes`、或有 `definedBy` 的名詞列在 `params`（D515、D552，`operation-returns.ts`），挑的名詞沒有限制或在挑到之前就被讀到（D524，`operation-choices.ts`），`events` 的 Lifecycle、事件和 `creates` 指錯（D489 (3)）；指到已軟刪除
  * 的目標只警告（D110），在交接範圍內擋 G2。
  */
 
@@ -98,7 +98,7 @@ export function validateOperationData(data: Readonly<Record<string, unknown>>): 
 	else if (typeof data.key !== 'string' || data.key.length > MAX_KEY_LENGTH || !KEY_PATTERN.test(data.key)) add('semantic.invalid_key', '/key', `key is camelCase starting with a lowercase letter, ASCII letters and digits only, at most ${MAX_KEY_LENGTH} characters, for example createToken (11 §2, D463).`)
 	if (data.title === undefined) add('semantic.required', '/title', 'title is required.')
 	else if (!oneLine(data.title)) add('semantic.invalid_value', '/title', 'title is one line of text that is not empty.')
-	if (Object.hasOwn(data, 'params')) nounList(issues, data.params, '/params', 'params', false)
+	if (Object.hasOwn(data, 'params')) nounList(issues, data.params, '/params', 'params', true)
 	const outcomes = data.outcomes
 	if (outcomes === undefined) {
 		add('semantic.required', '/outcomes', 'outcomes is required: the ordered list of the operation\'s outcomes, at least one (11 §2, D463).')
@@ -228,7 +228,7 @@ function choiceList(issues: Diagnostic[], data: Readonly<Record<string, unknown>
 	}
 }
 
-/** `params`、`changes`、`returns`：名詞 ID 的清單，不重複。`changes` 可以是空的；`params`、`returns` 有寫就至少一個。 */
+/** `params`、`changes`、`returns`：名詞 ID 的清單，不重複。`params`、`changes` 可以是空的；`returns` 有寫就至少一個。 */
 function nounList(issues: Diagnostic[], value: unknown, path: string, field: string, emptyAllowed: boolean): void {
 	if (!Array.isArray(value)) {
 		issues.push({ code: 'semantic.invalid_value', path, message: `${field} is a list of noun internal IDs (11 §2, D463).` })
@@ -370,11 +370,17 @@ export function operationChoices(outcomes: readonly StoredOutcome[]): ReadonlySe
 	return new Set(outcomes.flatMap(chosenNouns))
 }
 
-/** 寫入前的正規化：省略的 `changes` 等於空的（比照 Scenario 省略的 `given`，`nodes.ts`）。只補形狀對的結果。 */
-export function withDefaultChanges(data: Record<string, unknown>): void {
+/**
+ * 寫入前的正規化（D552 (6)）：省略和寫 `[]` 存成同樣的內容。省略的 `changes` 存成空的（比照 Scenario 省略的 `given`，`nodes.ts`），只補形狀對的結果；空的 `params` 不存，
+ * 所以既有的檔案不必改寫，以前的版本也讀得懂。
+ */
+export function withDefaultLists(data: Record<string, unknown>): void {
+	if (isEmptyList(data.params)) delete data.params
 	if (!Array.isArray(data.outcomes)) return
 	data.outcomes = data.outcomes.map(outcome => isRecord(outcome) && !Object.hasOwn(outcome, 'changes') ? { ...outcome, changes: [] } : outcome)
 }
+
+const isEmptyList = (value: unknown): boolean => Array.isArray(value) && value.length === 0
 
 /** 這個結果有沒有回傳這個名詞。 */
 export function outcomeReturns(outcome: StoredOutcome, noun: string): boolean {
@@ -383,7 +389,7 @@ export function outcomeReturns(outcome: StoredOutcome, noun: string): boolean {
 
 /**
  * 操作的內容，把沒有意義的順序拿掉（21 §5，D516）；只用來比較：Impact 和語意 diff 的 digest、交接的 pin、操作的「值」（`expression-impact.ts`）都用這一份。存的內容照作者寫的順序，不經過這裡。
- * - `params`、結果的 `changes`、`returns`、`choices` 是集合，照（名詞的）ID 排序。
+ * - `params`、結果的 `changes`、`returns`、`choices` 是集合，照（名詞的）ID 排序。空的 `params` 和沒有寫相同（手改 Git 時可能有，D552 (6)）。
  * - `events` 裡不同 Lifecycle 的事件之間沒有先後（不可用時換成哪個結果照 `outcomes` 的順序，D493 (2)），照 Lifecycle 的 ID 分組；同一份 Lifecycle 的事件依序判斷、依序走（D494），留著原本的先後。
  *   `whenUnavailable` 跟著它的事件。
  * - 結果的順序有意義（合成的優先順序，D463 (3)），不動。
@@ -394,7 +400,8 @@ export function withoutListOrder(content: Readonly<Record<string, unknown>>): Re
 	const sorted = (record: Readonly<Record<string, unknown>>, fields: readonly string[]) => Object.fromEntries(Object.entries(record).map(([field, value]) => [field, fields.includes(field) && Array.isArray(value) ? [...value].sort() : value]))
 	const lifecycleOf = (event: unknown) => (event as StoredOutcomeEvent).lifecycleId
 	const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0
-	const result = sorted(content, ['params'])
+	const { params, ...others } = content
+	const result = sorted(isEmptyList(params) ? others : content, ['params'])
 	if (!Array.isArray(result.outcomes)) return result
 	return { ...result, outcomes: result.outcomes.map((outcome) => {
 		if (!isRecord(outcome)) return outcome
@@ -484,10 +491,11 @@ export function operationFromKeyView(input: Readonly<Record<string, unknown>>, e
 }
 
 /**
- * 讀取的 key 檢視（{@link operationFromKeyView} 的反向）：`whenUnavailable` 寫結果的 `key`（這個操作裡 `key` 唯一，原樣寫回解析回同一個 ID）；名詞和 Lifecycle 的引用由
+ * 讀取的 key 檢視（{@link operationFromKeyView} 的反向）：沒有 `params` 時補成 `[]`（D552 (6)）；`whenUnavailable` 寫結果的 `key`（這個操作裡 `key` 唯一，原樣寫回解析回同一個 ID）；名詞和 Lifecycle 的引用由
  * 呼叫端換（`reads.ts`）。
  */
-export function operationKeyView(data: JsonObject): JsonObject {
+export function operationKeyView(stored: JsonObject): JsonObject {
+	const data: JsonObject = Object.hasOwn(stored, 'params') ? stored : { ...stored, params: [] }
 	if (!Array.isArray(data.outcomes)) return data
 	const keyOf = new Map(operationOutcomes(data).map(outcome => [outcome.id, outcome.key]))
 	return {

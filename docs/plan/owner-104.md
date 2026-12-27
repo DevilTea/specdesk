@@ -8,8 +8,8 @@ owner 2026-12-26 對 [specdesk#347](https://github.com/DevilTea/specdesk/issues/
 
 | 分類 | 題數 |
 | --- | --- |
-| 已經符合 | 61 |
-| 不同，要改 | 16 |
+| 已經符合 | 64 |
+| 不同，要改 | 13 |
 | 還沒做（第 2、3 階段） | 25 |
 | 文件決定，不涉及程式 | 2 |
 
@@ -221,9 +221,9 @@ owner 2026-12-26 對 [specdesk#347](https://github.com/DevilTea/specdesk/issues/
 | (3) 內部事件 | 符合 | `operation.ts` 的 `operationEventFindings`（`operation.event_missing`） |
 | (4) 已刪除的不提醒 | 符合 | `operation-returns.ts` 136 |
 | (5) 已刪除的操作不算 | 符合 | `operation-returns.ts` 164、`operation-choices.ts` 172、224 |
-| (6) 省略等於空的 | **不同**（PR 4） | `operation.ts` 101、237：`changes` 已經可以；`params` 省略時讀不到這個欄位，寫 `[]` 會被拒絕 |
-| (7) 結果的 ID 不重複 | **不同**（PR 4） | `batch.ts` 1713–1747、1945：寫入時只比同一個操作；跨操作的重複到 validate 才報（`src/platform/derived-index/validate.ts` 136–146） |
-| (8) 算出來的名詞當參數 | **不同**（PR 4） | `operation-returns.ts` 192–219：只有別的操作回傳它時才報 |
+| (6) 省略等於空的 | 符合（PR 4） | `operation.ts` 的 `withDefaultLists`、`operationKeyView`，測試 `operation-details.test.ts` |
+| (7) 結果的 ID 不重複 | 符合（PR 4） | `batch.ts` 的 `checkBatchElementIds`、`takenIds`，測試 `operation-details.test.ts` |
+| (8) 算出來的名詞當參數 | 符合（PR 4） | `operation-returns.ts` 的 `computedParamFindings`，測試 `operation-details.test.ts` |
 | (9) 算出來的名詞列在 `changes` | 符合 | `operation-returns.ts` 112 |
 | (10) Gherkin 缺值 | 符合 | `gherkin.ts` 189–213 |
 | (11) 只列被拒絕的原因 | 符合 | `batch.ts` 2336、2340 |

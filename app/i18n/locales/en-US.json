@@ -934,6 +934,7 @@
       "return_not_computed": "The outcome gives this noun to the caller, but no effect of the outcome sets it and it has no definition that computes it, so the model does not know its value.",
       "change_not_computed": "The outcome changes this noun, but no effect of the outcome says to what and it has no definition that computes it, so the model does not know its value after the operation and checks nothing about it.",
       "changes_returned_noun": "One operation gives this noun to the caller, and another lists it among the nouns it changes. A returned value belongs to that one call and is not stored; store it in another noun.",
+      "param_computed": "The operation lists a noun as a param, but the noun's definition computes it. The definition decides its value, not the caller. Take it out of the params, and list what the definition reads that the caller gives.",
       "param_computed_returned_noun": "One operation gives this noun to the caller, its definition computes it, and another operation takes it as a param. The definition decides its value, not the caller.",
       "choice_unconstrained": "The system picks this noun’s value, and nothing says what it must meet. Add a “picked value” Rule anchored on this outcome, or mark it as a new identity.",
       "choice_computed": "The system picks this noun, but its definition computes it. The definition decides the value, so it cannot be picked.",

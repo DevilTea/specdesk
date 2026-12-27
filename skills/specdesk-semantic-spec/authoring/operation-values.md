@@ -36,7 +36,7 @@ Read this after operations.md, when an outcome gives something to the caller (se
 - Each returned noun needs an `effect` of that outcome, or a `definedBy` (`operation.return_not_computed`).
 - One with `definedBy` is an ordinary computed noun and may be read by conditions and effects. One without has no value before the operation, so conditions and effects must not read it (`anchor.operation_reads_returned_noun`, `effect.reads_returned_noun`), not even through a formula, another noun or a table: read what it is computed from. In a table shared by several operations, a column that only the rows of the others read is fine.
 - A returned noun cannot be a param of the same operation, or in the `changes` of any operation (`operation.changes_returned_noun`). To keep the value, store it in another noun.
-- Another operation may take it as a param, unless it has `definedBy` (`operation.param_computed_returned_noun`).
+- Another operation may take it as a param, unless it has `definedBy` (`operation.param_computed_returned_noun`): no operation takes a computed noun as a param.
 - A returned list is set to a list formula: `{ "formula": "removedItems" }`. There is no way yet to compute a list inside a returned record or item. List the noun, say in the statement what it holds, and leave the finding so that people see the gap.
 - Put what the caller needs to know in fields, not in one long text.
 
