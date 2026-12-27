@@ -22,7 +22,7 @@ import { outputName } from './output-reads'
 import { FALSE, TRUE } from './stored-conditions'
 import { choiceRules, predicateReads } from './operation-choices'
 import { unansweredSource, type Unanswered } from './operation-composition'
-import { answersAllow, derivedGuards, derivedKeys, regionOf, lifecycleTriggers, guardVariableKey, statefulKey, type DerivedPart, type DerivedStateful, type DerivedTable } from './operation-lifecycle'
+import { answersAllow, answersCovered, derivedGuards, derivedKeys, regionOf, lifecycleTriggers, guardVariableKey, statefulKey, type DerivedPart, type DerivedStateful, type DerivedTable } from './operation-lifecycle'
 import { returnedReadByConditions, returnedReadByEffect } from './operation-returns'
 import { operationTestDependencies } from './operation-under-test'
 
@@ -609,18 +609,9 @@ function boxHolds(box: StoredBox, tables: readonly DerivedTable[], numeric: Read
 const possibleBoxes = (part: DerivedPart, boxes: StoredRegion, silent: readonly DerivedTable[], numeric: ReadonlySet<string>, valueOf: (key: string) => RegionValue | undefined): StoredRegion =>
 	boxes.filter(box => answersAllow(box, part.tables, table => silent.includes(table) ? 'silent' : table.open ? 'either' : 'answered') && boxHolds(box, part.tables, numeric, valueOf) !== 'no')
 
-/** 沒有答案的表一起有幾種可能時不逐一試，當成不確定。 */
-const SILENT_ANSWERS_LIMIT = 1024
-
 /** 不管 `silent` 的表沒有答案時結果是哪一個，都選得到這個結果；其他的表當成有答案（看參數的表有的呼叫有）。 */
-function selectedAnyway(part: DerivedPart, silent: readonly DerivedTable[], numeric: ReadonlySet<string>, valueOf: (key: string) => RegionValue | undefined): boolean {
-	const boxes = part.boxes.filter(box => boxHolds(box, part.tables, numeric, valueOf) === 'yes')
-	if (boxes.length === 0 || silent.some(table => table.others.length === 0) || silent.reduce((product, table) => product * table.others.length, 1) > SILENT_ANSWERS_LIMIT) return false
-	const every = (at: number, chosen: ReadonlyMap<DerivedTable, string>): boolean => at < silent.length
-		? silent[at]!.others.every(value => every(at + 1, new Map([...chosen, [silent[at]!, value]])))
-		: boxes.some(box => answersAllow(box, part.tables, table => chosen.has(table) ? { value: chosen.get(table)! } : 'answered'))
-	return every(0, new Map())
-}
+const selectedAnyway = (part: DerivedPart, silent: readonly DerivedTable[], numeric: ReadonlySet<string>, valueOf: (key: string) => RegionValue | undefined): boolean =>
+	answersCovered(part.boxes.filter(box => boxHolds(box, part.tables, numeric, valueOf) === 'yes' && answersAllow(box, part.tables, table => silent.includes(table) ? 'silent' : 'answered')), silent)
 
 /** 不看任何值就選得到這個結果：事件不受限。 */
 const alwaysSelected = (part: DerivedPart): boolean => derivedKeys([{ ...part, tables: part.tables.map(table => ({ ...table, failing: new Set() })) }]).length === 0

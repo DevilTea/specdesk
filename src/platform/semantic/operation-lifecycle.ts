@@ -421,14 +421,25 @@ export const derivedKeys = (parts: readonly DerivedPart[]): readonly string[] =>
 	return [...regionOf(part).flatMap(box => Object.keys(box).filter(key => !answers.has(key))), ...part.tables.flatMap(table => [...table.failing])]
 }))]
 
-/** 方塊要的每張表的答案做不做得到；`answers` 說一張表有答案、沒有答案、都可能，或就是哪一個值。 */
-export const answersAllow = (box: StoredBox, tables: readonly DerivedTable[], answers: (table: DerivedTable) => 'answered' | 'silent' | 'either' | Readonly<{ value: string }>) => tables.every((table) => {
+/** 方塊要的每張表的答案做不做得到；`answers` 說一張表可能有答案、沒有答案，或都可能。 */
+export const answersAllow = (box: StoredBox, tables: readonly DerivedTable[], answers: (table: DerivedTable) => 'answered' | 'silent' | 'either') => tables.every((table) => {
 	if (!Object.hasOwn(box, table.answer)) return true
 	const cell = box[table.answer]!
 	const state = answers(table)
-	if (typeof state === 'object') return answerHas(cell, state.value)
 	return (state !== 'silent' && answerHas(cell, '0')) || (state !== 'answered' && table.others.some(value => answerHas(cell, value)))
 })
+
+/** 逐一試表的答案時最多幾種組合；超過就當成不知道。 */
+const ANSWER_COMBINATIONS_LIMIT = 1024
+
+/** 可能沒有答案的 `tables` 不管是哪一種可能，`boxes` 都有一個成立（方塊的其他欄由呼叫端先看過）。`others` 已經包含表給得出的每一個結果，所以那張表其實有答案時也成立。 */
+export function answersCovered(boxes: readonly StoredBox[], tables: readonly DerivedTable[]): boolean {
+	const used = tables.filter(table => boxes.some(box => Object.hasOwn(box, table.answer)))
+	if (used.some(table => table.others.length === 0) || used.reduce((product, table) => product * table.others.length, 1) > ANSWER_COMBINATIONS_LIMIT) return false
+	const every = (left: readonly StoredBox[], [table, ...rest]: readonly DerivedTable[]): boolean => left.length > 0
+		&& (table === undefined || table.others.every(value => every(left.filter(box => !Object.hasOwn(box, table.answer) || answerHas(box[table.answer]!, value)), rest)))
+	return every(boxes, used)
+}
 
 /**
  * 一份 Lifecycle 的事件由操作推出的 guard（D463 (4)、D493 (4)）：`regions` 是事件（元素 ID）→ 事件可能發生的區域，以變數的 key 寫；讀這份 Lifecycle 自己狀態的欄

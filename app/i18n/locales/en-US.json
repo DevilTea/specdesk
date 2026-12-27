@@ -1750,7 +1750,7 @@
       "claimTitle": "Another commit claims to be this merge",
       "claim": "A commit on {branch} says it merges this change set, but its signature does not check out. Merging waits until someone checks it and dismisses the claim:",
       "contentLostTitle": "Some content of this change set may be missing",
-      "contentLost": "The server's copy was lost on {date} and rebuilt from an older backup (or conflicting changes were dropped), so the latest writes may be missing. Check the content before approving.",
+      "contentLost": "The server's copy was lost and rebuilt on {date}. The latest writes, conflicting changes, or writes the server's database does not know may be missing. Check the content before approving. To recover older content the server may still keep, ask an administrator to check the operation log.",
       "divergedTitle": "The remote backup differs",
       "diverged": "Since {date} the backup on the Git host differs from this server's copy, so backups are paused.",
       "unavailable": "This change set is temporarily unavailable; the server retries after the next fetch.",
@@ -1760,7 +1760,7 @@
       "abandonedPendingTitle": "Abandoned; the merge result is unknown (it may still become merged)",
       "abandonedPending": "Before it was abandoned, commit {commit} was pushed to {branch} at {date}, and whether it landed is not known. If a later fetch finds the commit on {branch}, the change set becomes merged; if {branch} moves elsewhere or is deleted, it stays abandoned.",
       "contentResetTitle": "The content of this change set was lost",
-      "contentReset": "The server's copy was lost on {date} and no usable backup was found, so the content went back to the target branch's version. Write the changes again, or abandon the change set.",
+      "contentReset": "The server's copy was lost and rebuilt on {date}. The changes could not be recovered, so the content went back to the target branch's version. Write them again, or abandon the change set. To recover older content the server may still keep, ask an administrator to check the operation log.",
       "contentResetMerge": "The server's copy was lost on {date} and no usable backup was found. Merging it would record the source as merged without its Workspace changes, so it cannot be merged: abandon it and run the branch merge again."
     },
     "checklist": {

@@ -11,6 +11,8 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path'
  * └── projects/<projectId>/
  *     ├── clone/                      # 專案的 clone（P0-09 的 G0 建立）
  *     ├── worktrees/<changeSetId>/    # 變更集的 worktree（P0-11）
+ *     ├── salvage/                    # 搬開保留的舊 worktree（23 §6）
+ *     ├── rebuilding/                 # 進行中的重建的紀錄（`rebuild-journal.ts`），做完就刪掉
  *     └── storage/<key>/              # 儲存引擎的狀態目錄（交易日誌），每個 worktree 一個
  * ```
  *

@@ -1750,7 +1750,7 @@
       "claimTitle": "有其他 commit 自稱是這個 merge",
       "claim": "{branch} 上有一個 commit 自稱 merge 了這個變更集，但簽章驗不過。要有人檢查之後解除，才能 merge：",
       "contentLostTitle": "這個變更集可能少了部分內容",
-      "contentLost": "伺服器的副本在 {date} 遺失，從比較舊的備份重建（或丟掉了衝突的修改），最近的寫入可能不見了。核准之前請檢查內容。",
+      "contentLost": "伺服器的副本在 {date} 遺失後重建，可能少了最近的寫入、衝突的修改，或伺服器的資料庫不認得的寫入。核准之前請檢查內容。如果要找回伺服器可能還留著的舊內容，請管理員查操作紀錄。",
       "divergedTitle": "遠端的備份不一致",
       "diverged": "從 {date} 起，Git 主機上的備份和這台伺服器的副本不同，所以暫停備份。",
       "unavailable": "這個變更集暫時無法使用；伺服器會在下一次從遠端更新後重試。",
@@ -1760,7 +1760,7 @@
       "abandonedPendingTitle": "已放棄，merge 結果不明（之後可能變成已 merge）",
       "abandonedPending": "放棄之前，commit {commit} 在 {date} 推到 {branch}，不知道有沒有落地。之後從遠端更新時，{branch} 含有這個 commit，變更集就改成已 merge；{branch} 移到不含它的地方或被刪除，就維持已放棄。",
       "contentResetTitle": "這個變更集的內容遺失了",
-      "contentReset": "伺服器的副本在 {date} 遺失，也找不到可以用的備份，內容回到目標分支的版本。請重新寫入，或放棄這個變更集。",
+      "contentReset": "伺服器的副本在 {date} 遺失後重建，修改沒有救回來，內容回到目標分支的版本。請重新寫入，或放棄這個變更集。如果要找回伺服器可能還留著的舊內容，請管理員查操作紀錄。",
       "contentResetMerge": "伺服器的副本在 {date} 遺失，也找不到可以用的備份。merge 它會把來源記成已 merge、卻沒有它的 Workspace 修改，所以不能 merge：請放棄它，重新做一次分支合併。"
     },
     "checklist": {

@@ -30,7 +30,7 @@ import { columnReferences, outputsRead } from './output-reads'
 import { dataVersionsOf, type DataVersions } from './text-patterns'
 import { conditionDefined } from './definedness'
 import { TRUE } from './stored-conditions'
-import { answersAllow, candidateRows, derivedKeys, derivedGuards, fireEvents, lifecycleReach, leadsTo, lifecycleTriggers, regionOf, replacementsFrom, resolveFromCandidates, stateAt, type BeforeCandidates, type GivenState, type LifecycleReach } from './operation-lifecycle'
+import { answersAllow, answersCovered, candidateRows, derivedKeys, derivedGuards, fireEvents, lifecycleReach, leadsTo, lifecycleTriggers, replacementsFrom, resolveFromCandidates, stateAt, type BeforeCandidates, type GivenState, type LifecycleReach } from './operation-lifecycle'
 import { nounsInCondition, sourceAtState } from './state-values'
 
 /**
@@ -2193,48 +2193,48 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				return type?.type === 'integer' || type?.type === 'decimal' || type?.type === 'money'
 			}
 			const answers = new Set(parts.flatMap(part => part.tables.map(table => table.answer)))
-			/** 一個方塊對這一列：成立、不成立，或缺值或求不出時不知道。`open` 的欄不限；要哪張表有沒有答案由 {@link silentTables} 看。 */
-			const boxState = (box: StoredRegion[number]): 'yes' | 'no' | 'unknown' => {
-				let state: 'yes' | 'unknown' = 'yes'
-				for (const [key, cell] of Object.entries(box)) {
-					if (open.has(key) || answers.has(key)) continue
-					const value = known.get(key)
-					if (value === undefined) state = 'unknown'
-					else if (!cellHas(cell as StoredCell, value, numeric(key))) return 'no'
-				}
-				return state
-			}
-			/** `keys` 有一個可能求不出時，那張決定結果的表就可能沒有答案（D565）：要它沒有答案才可能發生的方塊用到的表。 */
-			const silentTables = (keys: ReadonlySet<string>, params: boolean) => parts.flatMap((part) => {
-				const { tables } = part
-				const maybe = new Set(tables.filter(table => (params && table.open) || [...table.failing].some(key => keys.has(key))))
-				return regionOf(part).flatMap(box => boxState(box) !== 'no' && answersAllow(box, tables, table => maybe.has(table) ? 'either' : 'answered') ? tables.filter(table => !answersAllow(box, [table], () => 'answered')).map(table => table.table) : [])
-			})
-			// 求不出的欄當成不知道，讀它的決定結果的表可能沒有答案（D565）：不管它是什麼都有方塊成立就會發生，都不成立就不會，其他的才是求不出。
-			if (failed.size > 0) {
-				const causes = parts.flatMap(({ boxes, doubtful, tables }) => {
-					const maybe = new Map(tables.map(table => [table, [...table.failing].filter(key => failed.has(key))]))
-					// 不知道是不是它的方塊（D568）只看求不出的欄：就算成立也不確定，下面另外報。
-					return [...boxes.map(box => ({ box, sure: true })), ...doubtful.flatMap(item => item.boxes.map(box => ({ box, sure: false })))].flatMap(({ box, sure }) => {
-						const state = boxState(box)
-						if (state === 'no' || !answersAllow(box, tables, table => maybe.get(table)!.length > 0 ? 'either' : 'answered')) return []
-						const keys = [...Object.keys(box).filter(key => failed.has(key)), ...tables.filter(table => Object.hasOwn(box, table.answer)).flatMap(table => maybe.get(table)!)]
-						return [sure && state === 'yes' && keys.length === 0 ? undefined : keys]
-					})
+			/**
+			 * 這一列每個操作可能成立的方塊，和它看了哪些不知道的（D565）。`cells` 是方塊自己缺值或求不出的欄；`lacking` 是它看的表裡缺值或求不出、會讓那張表沒有答案的欄；
+			 * `tables` 是要沒有答案才成立、只有參數會讓它沒有答案的表。`open` 的欄不限；參數每次呼叫各自取值，要表有答案的方塊照舊算成立。
+			 * `why` 是求不出來、不能說不會選到的方塊的原因（D568）：成立也不能說會發生；同一個原因有一個方塊什麼都不缺就成立時，只留那一個。`certain` 是不管不知道的是什麼都有方塊成立。
+			 */
+			const judged = parts.map(({ boxes, doubtful, tables }) => {
+				const lacking = new Map(tables.map(table => [table, [...table.failing].filter(key => failed.has(key) || missing.has(key))]))
+				const maySilence = (table: typeof tables[number]) => lacking.get(table)!.length > 0 || table.open || [...table.failing].some(key => unanswered.has(key))
+				/** 沒有答案時要逐一試它給得出的結果：讀的欄不知道，或怎麼呼叫都沒有答案。 */
+				const silent = tables.filter(table => table.never || lacking.get(table)!.length > 0)
+				const possibleOf = (region: StoredRegion, why?: string) => region.flatMap((box) => {
+					const cells = Object.entries(box).filter(([key]) => !open.has(key) && !answers.has(key))
+					if (cells.some(([key, cell]) => known.has(key) && !cellHas(cell as StoredCell, known.get(key)!, numeric(key)))) return []
+					if (!answersAllow(box, tables, table => table.never ? 'silent' : maySilence(table) ? 'either' : 'answered')) return []
+					return [{
+						box,
+						why,
+						cells: cells.flatMap(([key]) => known.has(key) ? [] : [key]),
+						lacking: tables.flatMap(table => Object.hasOwn(box, table.answer) ? lacking.get(table)! : []),
+						tables: tables.flatMap(table => silent.includes(table) || answersAllow(box, [table], () => 'answered') ? [] : [table.table]),
+					}]
 				})
-				if (causes.includes(undefined)) continue
-				const cause = [...failed].find(([key]) => causes.some(keys => keys!.includes(key)))?.[1]
-				if (cause) {
-					report(cause.incomplete ? 'checkIncomplete' : 'unfinished', cause.incomplete ? 'example.evaluation_incomplete' : 'example.not_evaluable', rowAt, `${where}; whether the Rules anchored on ${step.operations.length === 1 ? 'it' : 'them'} select an outcome that triggers it cannot be computed for this row: ${cause.failed} (11 §7.4, D463).`, extra)
-					continue
-				}
+				const possible = possibleOf(boxes)
+				const settled = possible.filter(item => item.cells.length === 0 && item.tables.length === 0).map(item => item.box)
+				const doubts = doubtful.flatMap(({ why, boxes: region }) => {
+					const found = possibleOf(region, why)
+					const alone = found.find(item => item.cells.length === 0 && item.lacking.length === 0 && item.tables.length === 0)
+					return alone ? [alone] : found
+				})
+				const never = tables.filter(table => table.never && [...possible, ...doubts].some(item => Object.hasOwn(item.box, table.answer))).map(table => `the decision table ${table.table} never has an answer`)
+				return { possible: [...possible, ...doubts], never, certain: answersCovered(settled, silent) }
+			})
+			if (judged.some(part => part.certain)) continue
+			const possible = judged.flatMap(part => part.possible)
+			const depends = new Set(possible.flatMap(item => [...item.cells, ...item.lacking]))
+			const cause = [...failed].find(([key]) => depends.has(key))?.[1]
+			if (cause) {
+				report(cause.incomplete ? 'checkIncomplete' : 'unfinished', cause.incomplete ? 'example.evaluation_incomplete' : 'example.not_evaluable', rowAt, `${where}; whether the Rules anchored on ${step.operations.length === 1 ? 'it' : 'them'} select an outcome that triggers it cannot be computed for this row: ${cause.failed} (11 §7.4, D463).`, extra)
+				continue
 			}
-			// 每張表都有答案時。
-			const states = parts.flatMap(({ boxes, tables }) => boxes.map(box => answersAllow(box, tables, () => 'answered') ? boxState(box) : 'no'))
-			if (states.includes('yes')) continue
-			// 求不出來、不能說不會選到的（D568）：缺值時也不知道。
-			const doubts = parts.flatMap(part => part.doubtful.map(({ why, boxes }) => ({ why, states: boxes.map(box => answersAllow(box, part.tables, () => 'answered') ? boxState(box) : 'no') })))
-			if (states.includes('unknown') || silentTables(missing, false).length > 0 || doubts.some(item => item.states.includes('unknown') && !item.states.includes('yes'))) {
+			// 剩下的都是缺值。
+			if (depends.size > 0) {
 				const entry = derivedMissing.get(step.index) ?? { event: eventName, operations: step.operations, inputs: new Set<string>(), rows: new Set<string>() }
 				for (const input of missingInputs) entry.inputs.add(input)
 				entry.rows.add(row.id)
@@ -2246,13 +2246,13 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				report('unfinished', 'example.not_evaluable', rowAt, `${where}; whether it can happen for this row cannot be computed: ${pathDerived.unreadable} (11 §7.4, D463).`, extra)
 				continue
 			}
-			const doubtful = [...new Set(doubts.filter(item => item.states.includes('yes')).map(item => item.why))].sort()
+			const doubtful = [...new Set([...possible.flatMap(item => item.why === undefined ? [] : [`${item.why}, this row's included`]), ...judged.flatMap(part => part.never)])].sort()
 			if (doubtful.length > 0) {
-				report('unfinished', 'example.not_evaluable', rowAt, `${where}; whether it can happen for this row cannot be computed: ${doubtful.join('; ')}, this row's included (11 §7.4, D463, D568).`, extra)
+				report('unfinished', 'example.not_evaluable', rowAt, `${where}; whether it can happen for this row cannot be computed: ${doubtful.join('; ')} (11 §7.4, D463, D568).`, extra)
 				continue
 			}
 			// 有的參數會讓決定結果的表求不出答案。
-			const undecidedTables = [...new Set(silentTables(unanswered, true))].sort()
+			const undecidedTables = [...new Set(possible.flatMap(item => item.tables))].sort()
 			if (undecidedTables.length > 0) {
 				report('unfinished', 'example.not_evaluable', rowAt, `${where}; whether it can happen for this row cannot be computed: the decision table${undecidedTables.length === 1 ? '' : 's'} ${undecidedTables.join(', ')} may have no answer for some values of the operation's params (11 §7.4, D463, D565).`, extra)
 				continue

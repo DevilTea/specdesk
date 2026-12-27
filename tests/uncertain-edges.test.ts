@@ -221,6 +221,19 @@ describe('conclusions that rest on an edge whose condition cannot be worked out 
 		expect(await run(noted, [condition('ok', 'sendParcel', 'refused', { predicate: 'ready' })])).toEqual(unrestricted)
 	}, 60_000)
 
+	it('does not let an example row pass through a table that never has an answer', async () => {
+		// 讀參數的欄怎麼呼叫都求不出：表不會有答案，這一列的核准數夠也不能說會寄出。
+		const withNote = operation('sendParcel', [outcome('sent', 'success', [['send', 'refused']]), outcome('refused', 'failure')], { params: ['note'] })
+		const run = async (value: unknown, approvals: string) => {
+			const scenario: SemanticOperation = { op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: 's', given: ['開始'], when: ['看看'], then: ['結束'], demonstrates: ['tmp:send'], eventPath: { lifecycleId: 'tmp:trip', events: ['send'] }, examples: { inputs: ['approvals'], expects: [], rows: [{ title: 'r', source: 'requirement', values: { approvals }, expect: {} }] } } } as SemanticOperation
+			const { engine, aliases } = await analyze([NOTE, APPROVALS, predicate('ready', value), withNote, decide('send', 'sendParcel', ['ready', 'approvals'], [[{ approvals: { gte: '5' } }, 'sent'], [{}, 'refused']]), scenario], machine(LINE, about('sent')))
+			return (await validate(engine)).filter(item => item.file === `semantic/scenarios/${aliases['tmp:s']}.json` && item.code.startsWith('example.')).map(item => [item.code, item.message.includes('the decision table sendTable never has an answer')])
+		}
+		for (const approvals of ['3', '6']) expect(await run(all(never, noted), approvals)).toEqual([['example.not_evaluable', true]])
+		expect(await run(noted, '3')).toEqual([['example.not_evaluable', false]])
+		expect(await run(noted, '6')).toEqual([])
+	}, 60_000)
+
 	it('does not count as failed or as finished anywhere else', async () => {
 		const anchored = rule('known', { anchors: [{ lifecycleId: 'tmp:trip', state: 'sent', kind: 'invariant' }] })
 		const read = async (value: unknown) => {

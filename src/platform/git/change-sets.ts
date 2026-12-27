@@ -1,5 +1,6 @@
-import { writeFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { existsSync } from 'node:fs'
+import { readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { basename, dirname, join, resolve } from 'node:path'
 
 import { isLocalConfigurationFailure, withoutRemoteLines, type GitResult, type GitSession } from './isolated-git'
 import { commonDirectoryOf, failureOf, writeVerbatimAttributes, type GitFailure, type RemoteTarget } from './operations'
@@ -173,8 +174,42 @@ export async function listRefs(session: GitSession, cwd: string, prefix: string)
  */
 export async function addWorktree(session: GitSession, clone: string, path: string, commit: string, workspacePath: string): Promise<void> {
 	await ensureVerbatimAttributes(session, clone, workspacePath)
+	// 目錄已經不在的紀錄都是以前的；建到一半被砍掉的那一筆是鎖著的，`prune` 不會清。
+	if (!existsSync(path)) await forgetWorktree(clone, path)
 	await session.run([...WRITE_CONFIG, 'worktree', 'prune'], { cwd: clone })
 	check('add a worktree', await session.run([...WRITE_CONFIG, 'worktree', 'add', '--quiet', '--detach', '--force', '--', path, commit], { cwd: clone }))
+}
+
+/** clone 裡指到 `path` 這個 worktree 的紀錄目錄（`.git/worktrees/<名稱>`）。只讀檔案，git 停掉之後也能用。 */
+async function worktreeRecords(clone: string, path: string): Promise<readonly string[]> {
+	const root = join(clone, '.git', 'worktrees')
+	const ignoreMissing = (error: NodeJS.ErrnoException) => {
+		if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return undefined
+		throw error
+	}
+	const names = await readdir(root).catch(ignoreMissing) ?? []
+	const parent = await realpath(dirname(path)).catch(ignoreMissing) ?? dirname(path)
+	const records: string[] = []
+	for (const name of names) {
+		const pointer = await readFile(join(root, name, 'gitdir'), 'utf8').catch(ignoreMissing)
+		if (pointer === undefined) continue
+		const worktree = dirname(resolve(root, name, pointer.trim()))
+		if (basename(worktree) === basename(path) && (dirname(worktree) === dirname(path) || dirname(worktree) === parent)) records.push(join(root, name))
+	}
+	return records
+}
+
+/**
+ * worktree 是不是 `git worktree add` 建到一半就被砍掉的：git 開始時鎖住紀錄，取出全部的檔案之後才寫 index。這種 worktree 的檔案不完整，少掉的檔案
+ * 不是有人刪的，裡面也沒有任何人的寫入。目錄或 clone 的紀錄不在時回傳 false。
+ */
+export async function isUnfinishedWorktree(clone: string, path: string): Promise<boolean> {
+	return existsSync(path) && (await worktreeRecords(clone, path)).some(record => existsSync(join(record, 'locked')) && !existsSync(join(record, 'index')))
+}
+
+/** 刪掉 clone 裡 `path` 這個 worktree 的紀錄，包括鎖著的。只給目錄已經不在的 worktree 用。 */
+export async function forgetWorktree(clone: string, path: string): Promise<void> {
+	for (const record of await worktreeRecords(clone, path)) await rm(record, { recursive: true, force: true, maxRetries: 3 })
 }
 
 /** 清掉 clone 裡目錄已經不在的 worktree 紀錄（目錄搬走之後）。 */
@@ -238,6 +273,33 @@ export async function resetWorktree(session: GitSession, worktree: string, commi
 export async function changedPaths(session: GitSession, cwd: string, from: string, to: string, workspacePath: string | undefined): Promise<readonly string[]> {
 	const out = check('diff', await session.run(['diff', '--name-only', '-z', '--no-renames', '--no-ext-diff', from, to, ...(workspacePath === undefined ? [] : ['--', workspacePath])], { cwd }))
 	return out.split('\0').filter(path => path !== '')
+}
+
+/**
+ * `from..to` 裡有沒有 commit 把某個 Workspace 檔案改成 `snapshot` 裡的樣子（包括刪掉）。merge commit 只看和每一個 parent 都不同的檔案，從其中
+ * 一邊帶進來的看那一邊的 commit。不偵測改名。
+ *
+ * - 加了又刪的檔案也算，不能因為兩端都沒有就略過：變更集和目標分支都新增同一個檔案是衝突，worktree 是目標的版本；目標又刪掉它之後，worktree 裡就
+ *   沒有這個檔案，我方版本只在 clone 裡（D208）。
+ * - 歷史很長時（大約 20,000 個 commit、每個改 20 個檔案），輸出會超過一次 git 的上限（64 MB）而丟出錯誤；呼叫端照分不出來處理。
+ */
+export async function matchesHistory(session: GitSession, cwd: string, input: Readonly<{ from: string; to: string; snapshot: string; workspacePath: string }>): Promise<boolean> {
+	const tree = check('list the snapshot', await session.run(['ls-tree', '-r', '-z', '--full-tree', input.snapshot, '--', input.workspacePath], { cwd }))
+	const present = new Map(tree.split('\0').filter(entry => entry !== '').map((entry) => {
+		const [mode, , object] = entry.slice(0, entry.indexOf('\t')).split(' ')
+		return [entry.slice(entry.indexOf('\t') + 1), `${mode} ${object}`] as const
+	}))
+	const log = check('read the target history', await session.run(['log', '--full-history', '-c', '--raw', '--no-abbrev', '--no-renames', '--no-ext-diff', '-z', '--format=', `${input.from}..${input.to}`, '--', input.workspacePath], { cwd })).split('\0')
+	for (let index = 0; index < log.length; index++) {
+		// `:<每個 parent 的 mode> <mode> <每個 parent 的物件> <物件> <狀態>`，前面有幾個冒號就有幾個 parent；下一段是路徑。
+		const header = /^\n*(:+)(.*)$/u.exec(log[index]!)
+		if (!header) continue
+		const parents = header[1]!.length
+		const fields = header[2]!.split(' ')
+		const mode = fields[parents]!
+		if (present.get(log[++index]!) === (mode === '000000' ? undefined : `${mode} ${fields[parents * 2 + 1]}`)) return true
+	}
+	return false
 }
 
 /**
