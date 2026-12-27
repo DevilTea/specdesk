@@ -240,7 +240,9 @@ async function anchorFragments(index: DerivedIndex, world: ExpressionWorld, sour
 			continue
 		}
 		if (typeof anchor.operationId === 'string') {
-			fragments.push(operationFragment(index, anchor.operationId, anchor))
+			// 同一個操作和結果可以有好幾種錨點，寫出來是同一行，只列一次。
+			const fragment = operationFragment(index, anchor.operationId, anchor)
+			if (!fragments.some(item => item.at === 'operation' && item.operationId === fragment.operationId && item.outcome === fragment.outcome && item.missing === fragment.missing)) fragments.push(fragment)
 			continue
 		}
 		const lifecycleId = text(anchor.lifecycleId)
@@ -279,7 +281,7 @@ async function anchorFragments(index: DerivedIndex, world: ExpressionWorld, sour
 }
 
 /** 錨在操作上的一小段：操作的名稱（沒有時是 key），錨點寫了結果時加上它的名稱。已刪除的操作照樣寫名稱，和名詞相同。 */
-function operationFragment(index: DerivedIndex, operationId: string, anchor: Readonly<Record<string, unknown>>): AnchorFragment {
+function operationFragment(index: DerivedIndex, operationId: string, anchor: Readonly<Record<string, unknown>>): AnchorFragment & Readonly<{ at: 'operation' }> {
 	const data = indexedOperation(index, operationId)?.data
 	const base = { at: 'operation' as const, operationId, operationTitle: text(data?.title) || text(data?.key), anchorKind: text(anchor.kind) }
 	if (!data) return { ...base, missing: 'operation' }

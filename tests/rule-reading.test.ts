@@ -178,6 +178,8 @@ describe('one example for a Rule in reading mode (D435 (4), D439 (7))', () => {
 			{ op: 'create', kind: 'operation', alias: 'tmp:reserve', data: { key: 'reserve', title: '預留庫存', outcomes } },
 			{ op: 'create', kind: 'rule', alias: 'tmp:stock', data: { parent: 'tmp:order', statement: '庫存不夠時不能下單。', anchors: [
 				{ operationId: 'tmp:submit', kind: 'condition', outcome: 'outOfStock' }, { operationId: 'tmp:reserve', kind: 'effect', outcome: 'done' }, { operationId: 'tmp:reserve', kind: 'condition', outcome: 'outOfStock' },
+				// 同一個操作和結果的另一種錨點：寫出來一樣，只列一次。
+				{ operationId: 'tmp:submit', kind: 'effect', outcome: 'outOfStock' },
 			] } },
 		])
 		expect(await example(index, ids.stock!)).toEqual({ kind: 'anchor', fragments: [
@@ -194,7 +196,6 @@ describe('one example for a Rule in reading mode (D435 (4), D439 (7))', () => {
 		expect(await example(await indexOf(engine), ids.stock!)).toMatchObject({ kind: 'anchor', fragments: [
 			{ at: 'operation', operationTitle: '送出訂單', missing: 'outcome' },
 			{ at: 'operation', operationId: ids.reserve, operationTitle: '', missing: 'operation' },
-			{ at: 'operation', operationId: ids.reserve, missing: 'operation' },
 		] })
 	})
 

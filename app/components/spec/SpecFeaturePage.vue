@@ -456,7 +456,7 @@ const itemClass = (kind: FeatureItemKind, id: string) => relation(kind, id) === 
 
     <!-- 名詞 -->
     <section
-      v-if="page?.nouns.length"
+      v-if="nouns.length"
       class="space-y-2"
       data-spec-feature-group="nouns"
     >
@@ -494,7 +494,7 @@ const itemClass = (kind: FeatureItemKind, id: string) => relation(kind, id) === 
 
     <!-- Lifecycle：切到情境時，它走的路徑上色 -->
     <section
-      v-if="page?.lifecycles.length"
+      v-if="lifecycles.length"
       class="space-y-2"
       data-spec-feature-group="lifecycles"
     >
@@ -539,7 +539,7 @@ const itemClass = (kind: FeatureItemKind, id: string) => relation(kind, id) === 
 
     <!-- 操作（D550 (3)） -->
     <section
-      v-if="page?.operations.length"
+      v-if="operations.length"
       class="space-y-2"
       data-spec-feature-group="operations"
     >

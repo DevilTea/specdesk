@@ -1257,6 +1257,8 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 				expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0)
 				await node.locator('[data-spec-feature-only-related]').click()
 				await expect.poll(() => group.locator('[data-spec-feature-operation]').count()).toBe(1)
+				// 這個情境沒有用到名詞：整組不顯示，不留空的標題。
+				expect(await node.locator('[data-spec-feature-group="nouns"]').count()).toBe(0)
 				// 用鍵盤打開操作。
 				await issue.getByRole('link').focus()
 				await page.keyboard.press('Enter')
