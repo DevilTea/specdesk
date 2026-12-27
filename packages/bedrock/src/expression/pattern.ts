@@ -568,12 +568,14 @@ export function samePattern(left: string, right: string, budget: StepBudget = { 
 	return result
 }
 
-/** 每個集合的邊界把碼位切成幾段，同一段裡的字元走法相同。 */
+/** 每個集合的邊界把碼位切成幾段，同一段裡的字元走法相同。展開的重複用同一個集合，只看一次；一個集合有幾段範圍就算幾步。 */
 function segmentsOf(patterns: readonly TextPattern[]): readonly (readonly [number, number])[] {
 	const cuts = new Set<number>([0])
-	for (const step of patterns.flatMap(pattern => pattern.program)) {
-		if (step && 'set' in step)
-			step.set.forEach(([low, high]) => cuts.add(low) && cuts.add(high + 1))
+	const sets = new Set(patterns.flatMap(pattern => pattern.program)
+		.flatMap(step => step && 'set' in step ? [step.set] : []))
+	for (const set of sets) {
+		walk(set.length)
+		set.forEach(([low, high]) => cuts.add(low) && cuts.add(high + 1))
 	}
 	const starts = [...cuts].filter(code => code <= LAST)
 		.sort((x, y) => x - y)

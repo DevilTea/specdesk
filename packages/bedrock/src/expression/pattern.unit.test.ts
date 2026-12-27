@@ -364,6 +364,21 @@ describe('how many texts a pattern matches', () => {
 			.toBe(expected)
 	})
 
+	it('looks at a large repeated class once, and counts its ranges as steps', () => {
+		// 不相鄰的字元，每一個都是一段範圍。
+		const letters = Array.from({ length: 100_000 }, (_, index) => String.fromCodePoint(0x10000 + index * 2))
+			.join('')
+		// 字元太多，數不完；每次重複都看一遍的話，還沒開始數就要十幾秒。
+		expect(count(`(?:[${letters}]{100}){19}|1`))
+			.toBeUndefined()
+		// 重複的是同一個集合，只算一次；分開寫的每一個都算。
+		const some = letters.slice(0, 2_000)
+		expect(samePattern(`[${some}]{60}`, 'a', { left: 50_000 }))
+			.toBe(false)
+		expect(samePattern(`[${some}]`.repeat(60), 'a', { left: 50_000 }))
+			.toBeUndefined()
+	}, 10_000)
+
 	it('does not know when counting takes too many steps, or when the pattern is refused', () => {
 		expect(count('[ab]*a[ab]{30}', 60, 2n ** 100n))
 			.toBeUndefined()
