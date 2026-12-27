@@ -826,6 +826,11 @@ describe('the guard abstraction (D405, D463 (4))', () => {
 			const needsBoth = [...needsIt, rule('also', { anchors: [{ operationId: 'sendParcel', kind: 'condition', outcome: 'refused', predicate: 'ready' }] })]
 			expect(await codes(SEND, noted, { note: null, vip: false }, needsBoth)).toEqual(mismatch)
 			expect(await codes(SEND, noted, { note: null, vip: true }, needsBoth)).toEqual(unanswered)
+			// 求不出的是條件，那張表在這一列有答案、給了失敗：不算它也可能沒有答案。
+			const memo = [noun('memo', { type: 'integer', min: '0', max: '9', optional: true }), rule('also', { anchors: [{ operationId: 'sendParcel', kind: 'condition', outcome: 'refused', predicate: 'also' }], expression: { predicates: { also: { predicate: { op: 'gte', args: [{ noun: 'memo' }, int('1')] } } } } }), enoughOnly]
+			expect(await codes(SEND, noted, { note: '2', approvals: '3', memo: null }, memo)).toEqual(mismatch)
+			expect(await codes(SEND, noted, { note: null, approvals: '3', memo: '2' }, memo)).toEqual(unanswered)
+			expect(await codes(SEND, noted, { note: '2', approvals: '6', memo: null }, memo)).toEqual(unanswered)
 			// 另一個操作確定會觸發同一個事件時，這一個求不求得出都一樣。
 			const again = [VIP, IS_VIP, operation('resendParcel', [outcome('resent', 'success', { events: [event('send', 'refused')] }), outcome('refused', 'failure')]), rule('ok', { anchors: [{ operationId: 'resendParcel', kind: 'condition', outcome: 'refused', predicate: 'isVip' }] }), table('send', ['ready'], [[{ ready: true }, true], [{}, false]])]
 			expect(await codes(SEND, noted, { note: null, vip: true }, again)).toEqual([])
