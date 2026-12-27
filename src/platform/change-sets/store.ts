@@ -715,10 +715,13 @@ export class ChangeSetStore {
 		return events.some(event => event.action === 'change_set.opened') && events.every(harmless)
 	}
 
-	/** 操作紀錄裡寫著的、搬到旁邊保留的 ref（`keptRefs`）：資料庫知道的。沒寫著的是資料庫還原之後忘掉的，或搬到一半就中斷的。 */
+	/**
+	 * 重建時看過、記進操作紀錄的保留 ref（`keptRefs`）：裡面有重建之後沒有的內容時已經標過（D208）。沒寫著的是資料庫還原之後忘掉的、搬到一半就中斷的，
+	 * 或因為本機比較舊而搬開的（`change_set.local_stale`）：那時沒有看內容，由接著的重建看。
+	 */
 	async recordedKeptRefs(projectId: string, id: string): Promise<ReadonlySet<string>> {
 		const events = await this.#db.selectFrom('audit_log').select('details').where('scope', '=', 'project').where('project_id', '=', projectId).where('target_kind', '=', 'change_set').where('target_id', '=', id)
-			.where('action', 'in', ['change_set.restored', 'change_set.content_lost', 'change_set.local_stale', 'change_set.worktree_kept'] satisfies AuditAction[]).execute()
+			.where('action', 'in', ['change_set.restored', 'change_set.content_lost', 'change_set.worktree_kept'] satisfies AuditAction[]).execute()
 		return new Set(events.flatMap(event => (JSON.parse(event.details ?? '{}') as Readonly<{ keptRefs?: readonly string[] }>).keptRefs ?? []))
 	}
 

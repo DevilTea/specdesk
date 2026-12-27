@@ -243,6 +243,10 @@ export async function changedPaths(session: GitSession, cwd: string, from: strin
 /**
  * `from..to` 裡有沒有 commit 把某個 Workspace 檔案改成 `snapshot` 裡的樣子（包括刪掉）。merge commit 只看和每一個 parent 都不同的檔案，從其中
  * 一邊帶進來的看那一邊的 commit。不偵測改名。
+ *
+ * - 加了又刪的檔案也算，不能因為兩端都沒有就略過：變更集和目標分支都新增同一個檔案是衝突，worktree 是目標的版本；目標又刪掉它之後，worktree 裡就
+ *   沒有這個檔案，我方版本只在 clone 裡（D208）。
+ * - 歷史很長時（大約 20,000 個 commit、每個改 20 個檔案），輸出會超過一次 git 的上限（64 MB）而丟出錯誤；呼叫端照分不出來處理。
  */
 export async function matchesHistory(session: GitSession, cwd: string, input: Readonly<{ from: string; to: string; snapshot: string; workspacePath: string }>): Promise<boolean> {
 	const tree = check('list the snapshot', await session.run(['ls-tree', '-r', '-z', '--full-tree', input.snapshot, '--', input.workspacePath], { cwd }))
