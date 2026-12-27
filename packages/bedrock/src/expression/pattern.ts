@@ -568,25 +568,35 @@ export function samePattern(left: string, right: string, budget: StepBudget = { 
 	return result
 }
 
-function sameStates(a: TextPattern, b: TextPattern): boolean {
-	// 每個集合的邊界把碼位切成幾段，同一段裡的字元走法相同，各取第一個。
+/** 每個集合的邊界把碼位切成幾段，同一段裡的字元走法相同。 */
+function segmentsOf(patterns: readonly TextPattern[]): readonly (readonly [number, number])[] {
 	const cuts = new Set<number>([0])
-	for (const step of [...a.program, ...b.program]) {
+	for (const step of patterns.flatMap(pattern => pattern.program)) {
 		if (step && 'set' in step)
 			step.set.forEach(([low, high]) => cuts.add(low) && cuts.add(high + 1))
 	}
-	const codes = [...cuts].filter(code => code <= LAST)
+	const starts = [...cuts].filter(code => code <= LAST)
 		.sort((x, y) => x - y)
-	const key = (states: States): string => `${[...states.steps].sort((x, y) => x - y)
+	return starts.map((low, index) => [low, (starts[index + 1] ?? LAST + 1) - 1])
+}
+
+/** 同一組走得到的步，同一個字串。 */
+function keyOf(states: States): string {
+	return `${[...states.steps].sort((x, y) => x - y)
 		.join(',')}${states.done ? '!' : ''}`
+}
+
+function sameStates(a: TextPattern, b: TextPattern): boolean {
+	const codes = segmentsOf([a, b])
+		.map(([low]) => low)
 	const queue: [States, States][] = [[reach(a, [0]), reach(b, [0])]]
-	const seen = new Set(queue.map(([x, y]) => `${key(x)}|${key(y)}`))
+	const seen = new Set(queue.map(([x, y]) => `${keyOf(x)}|${keyOf(y)}`))
 	for (const [x, y] of queue) {
 		if (x.done !== y.done)
 			return false
 		for (const code of codes) {
 			const next: [States, States] = [advance(a, x, code), advance(b, y, code)]
-			const id = `${key(next[0])}|${key(next[1])}`
+			const id = `${keyOf(next[0])}|${keyOf(next[1])}`
 			if (seen.has(id))
 				continue
 			seen.add(id)
@@ -594,6 +604,100 @@ function sameStates(a: TextPattern, b: TextPattern): boolean {
 		}
 	}
 	return true
+}
+
+/** 不是字元的碼位（代理對）：text 的值沒有它們，數有幾個字元時不算。 */
+const SURROGATES = [0xD800, 0xDFFF] as const
+
+/** 集合裡有幾個字元。 */
+function charactersIn(set: CharSet): number {
+	return set.reduce((sum, [low, high]) => sum + high - low + 1 - Math.max(0, Math.min(high, SURROGATES[1]) - Math.max(low, SURROGATES[0]) + 1), 0)
+}
+
+/** 符合的文字最長幾個字元；可以一直加長時是無限大，沒有文字符合時是 undefined。符合的文字有無限多個，和可以一直加長是同一件事：字元的種類有限。 */
+function longestOf(node: PatternNode): number | undefined {
+	if (node.kind === 'chars')
+		return charactersIn(node.set) > 0 ? 1 : undefined
+	const inner = node.items.map(longestOf)
+	if (node.kind === 'choice')
+		return inner.reduce((longest, item) => item === undefined || (longest !== undefined && longest >= item) ? longest : item, undefined)
+	if (node.kind === 'repeat') {
+		const [longest] = inner
+		if (longest === undefined)
+			return node.min === 0 ? 0 : undefined
+		return longest === 0 || node.max === 0 ? 0 : (node.max ?? Number.POSITIVE_INFINITY) * longest
+	}
+	return inner.reduce<number | undefined>((sum, item) => sum === undefined || item === undefined ? undefined : sum + item, 0)
+}
+
+/** 數一個樣式符合的文字最多走幾步。 */
+const MAX_COUNT_STEPS = 1_000_000
+
+/**
+ * 有幾段文字符合樣式，而且不超過 `maxLength` 個字元（空的也算一段；同一段文字有好幾種比對法時只算一次）：
+ *
+ * - 數得出來時是那個數；超過 `atMost` 時不往下數，是 `'more'`。
+ * - 可以一直加長、又沒有 `maxLength` 時是 `'infinite'`。
+ * - 超過步數，或樣式不收時不知道，是 undefined。
+ */
+export function countExpressionPatternTexts(source: string, options: { maxLength?: number, atMost: bigint }): bigint | 'more' | 'infinite' | undefined {
+	const read = readPattern(source)
+	return 'problem' in read ? undefined : spend({ left: MAX_COUNT_STEPS }, () => countTexts(read, options.maxLength, options.atMost))
+}
+
+/** 一段文字在自動機上只有一組走得到的步，所以照長度把「走到每一組的文字有幾段」加起來，不會重複算。 */
+function countTexts(pattern: TextPattern, maxLength: number | undefined, atMost: bigint): bigint | 'more' | 'infinite' {
+	const longest = longestOf(pattern.root)
+	if (longest === undefined)
+		return 0n
+	if (longest === Number.POSITIVE_INFINITY && maxLength === undefined)
+		return 'infinite'
+	const letters = segmentsOf([pattern])
+		.map(([low, high]) => ({ code: low, size: BigInt(charactersIn([[low, high]])) }))
+		.filter(({ size }) => size > 0n)
+	interface Node { readonly states: States, next?: ReadonlyMap<Node, bigint> }
+	const nodes = new Map<string, Node>()
+	const nodeOf = (states: States): Node => {
+		const key = keyOf(states)
+		const node = nodes.get(key) ?? { states }
+		nodes.set(key, node)
+		return node
+	}
+	const nextOf = (node: Node): ReadonlyMap<Node, bigint> => {
+		if (node.next)
+			return node.next
+		const next = new Map<Node, bigint>()
+		for (const { code, size } of letters) {
+			const states = advance(pattern, node.states, code)
+			if (states.steps.length === 0 && !states.done)
+				continue
+			const target = nodeOf(states)
+			next.set(target, (next.get(target) ?? 0n) + size)
+		}
+		return node.next = next
+	}
+	let live = new Map([[nodeOf(reach(pattern, [0])), 1n]])
+	let total = 0n
+	for (let length = 0; live.size > 0; length++) {
+		for (const [{ states }, count] of live)
+			total += states.done ? count : 0n
+		if (total > atMost)
+			return 'more'
+		if (length >= Math.min(longest, maxLength ?? longest))
+			break
+		const longer = new Map<Node, bigint>()
+		for (const [node, count] of live) {
+			const next = nextOf(node)
+			walk(next.size + 1)
+			for (const [target, size] of next) {
+				// 走到這裡的已經超過上限時，走到結尾的也一定超過，不必記真正有幾段（一直加長會變成很大的數）。
+				const sum = (longer.get(target) ?? 0n) + count * size
+				longer.set(target, sum > atMost ? atMost + 1n : sum)
+			}
+		}
+		live = longer
+	}
+	return total
 }
 
 /** 產生文字時優先用的字元：看得懂的先。 */
