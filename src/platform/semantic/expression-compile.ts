@@ -7,7 +7,7 @@ import { definedByOf } from './defined-by'
 import { definitionGraph } from './definition-graph'
 import { droppedTypeNote, ExpressionWorld, formulaValueType, worldOutputs, worldTypes, type WorldDefinition, type WorldProperty, type WorldResource } from './expression-world'
 import { DERIVED_PREDICATE_PREFIX, lifecycleCompiledName, lifecycleElementIdOfName, STATE_VARIABLE_PREFIX } from './lifecycle-elements'
-import { borrowedIdentityIssues, compiledNamesToIds, enterItem, fieldValueType, isFormulaListForm, itemRead, itemStart, mapTypedValue, setElementType, type StoredSetType, MAX_RECORD_DEPTH, MAX_RESOLVED_FIELDS, NOUN_IDENTITY_TYPE, NOUN_ONLY_IF, nounFieldReferences, onlyIfIssues, refIssue, readableType, refReferences, requiredType, setOfIssue, setReferences, storedTypePath, toBedrockScalar, toBedrockType, typeFieldsDeep, valuePath, type ReachedItem, type StoredFieldType, type StoredListSource, type StoredNounType, type StoredScalarType, type ValuePathStep } from './noun-type'
+import { borrowedIdentityIssues, compiledNamesToIds, enterItem, fieldValueType, identityField, isFormulaListForm, itemRead, itemStart, mapTypedValue, setElementType, type StoredSetType, MAX_RECORD_DEPTH, MAX_RESOLVED_FIELDS, NOUN_IDENTITY_TYPE, NOUN_ONLY_IF, nounFieldReferences, onlyIfIssues, refIssue, readableType, refReferences, requiredType, setOfIssue, setReferences, storedTypePath, toBedrockScalar, toBedrockType, typeFieldsDeep, valuePath, type ReachedItem, type StoredFieldType, type StoredListSource, type StoredNounType, type StoredScalarType, type ValuePathStep } from './noun-type'
 import { nameMatch } from './names'
 
 /**
@@ -404,7 +404,8 @@ export function compileDefinitions(world: ExpressionWorld, closure: Closure, lim
 		const noun = world.noun(id)
 		if (computed.nouns.has(id)) continue
 		if (!noun?.type) continue
-		const origin = noun.type.type === 'list' && noun.type.identity !== undefined ? world.identitiesOf(id) : id
+		// 識別欄位的型別不對時（`noun.identity_type`）當成沒有識別欄位，{@link toBedrockType} 也是。
+		const origin = noun.type.type === 'list' && identityField(noun.type) !== undefined ? world.identitiesOf(id) : id
 		nouns[lifecycleCompiledName(id)] = { type: toBedrockType(noun.type, 'id', world.universe, { names: lifecycleCompiledName }), ...(origin === id ? {} : { identitiesOf: lifecycleCompiledName(origin) }) }
 	}
 	// 決策表的輸出（D468）：以輸出 ID 衍生的名稱當名詞，型別是輸出的型別。

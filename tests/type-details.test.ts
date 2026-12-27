@@ -205,6 +205,17 @@ describe('identities of different lists (D551 (12))', () => {
 		expect(found.find(item => item.node === ids['tmp:one'])!.message).toContain('Cannot look for an identity of skills in a set of identities of projects')
 	}, HEAVY_TEST_TIMEOUT_MS)
 
+	it('still checks a Rule over a loosened list whose identity field has a wrong type', async () => {
+		const { engine, ids } = await workspace([
+			noun('flags', { type: 'list', fields: [{ key: 'on', type: { type: 'boolean' } }, { key: 'name', type: TEXT }, { key: 'level', type: { type: 'integer' } }], identity: 'on' }),
+			noun('sentFlags', { noun: 'flags', loosen: ['level'] }),
+			rule('mixed', { predicates: { pMixed: { predicate: each('sentFlags', 's', op('eq', field('name', 's'), field('level', 's'))) } } }),
+		])
+		const found = blocksMerge(await contentCheck(engine))
+		expect(found.map(item => [item.node, item.code])).toContainEqual([ids['tmp:flags'], 'noun.identity_type'])
+		expect(found.filter(item => item.node === ids['tmp:mixed']).map(item => item.message)).toEqual([expect.stringContaining('TYPE_MISMATCH')])
+	})
+
 	it('checks a claim over a loosened list, not only its types', async () => {
 		const claim = (alias: string, holds: unknown) => rule(alias, { properties: { [alias]: { title: alias, holds } } })
 		const { engine, ids } = await workspace([...LOOSE, claim('always', op('subset', op('intersect', n('sent'), n('held')), n('held'))), claim('never', op('subset', n('sent'), n('held')))])
