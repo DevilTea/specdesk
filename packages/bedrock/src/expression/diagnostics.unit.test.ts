@@ -265,7 +265,7 @@ describe('definition shapes', () => {
 	it('reports names, entries and descriptions with their paths', () => {
 		expect(shape({ nouns: { a: { type: { type: 'boolean' }, description: 1 } }, formulas: { f: { type: { type: 'integer' }, expression: int('1'), description: 1 } }, predicates: { p: { predicate: eq(noun('a'), noun('a')), description: 1 } } }))
 			.toEqual([
-				'SHAPE_INVALID ["nouns","a"] Expected { type, description? }',
+				'SHAPE_INVALID ["nouns","a"] Expected { type, identitiesOf?, description? }',
 				'SHAPE_INVALID ["formulas","f"] Expected { type, expression, description? }',
 				'SHAPE_INVALID ["predicates","p"] Expected { predicate, description? }',
 			])
