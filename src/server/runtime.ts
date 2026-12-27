@@ -528,13 +528,13 @@ export function beginCloseServerRuntime(): void {
 	interruptLongWork(closedError)
 }
 
-/** 砍掉 git 之後，等進行中的工作收到失敗、結束的時間（毫秒）。 */
+/** 停掉 git 之後，等進行中的工作收到失敗、結束的時間（毫秒）；包括 git 自己收尾的 `GIT_STOP_GRACE_MS`。 */
 const HALT_GRACE_MS = 1000
 
 /**
  * 停止定期 fetch，關掉所有專案的 context。
  *
- * `limitMs`（伺服器關閉時）：最多等進行中的工作這麼久，之後寫一筆 log、砍掉它們的 git，不再等。push 被砍掉和程序崩潰一樣是結果不明，
+ * `limitMs`（伺服器關閉時）：最多等進行中的工作這麼久，之後寫一筆 log、停掉它們的 git，不再等。push 被停掉和程序崩潰一樣是結果不明，
  * 下次啟動照遠端確定（23 §5 第 5 點），寫到一半的檔案由交易日誌復原；換來的是資料庫的租約一定釋放得了，下一個實例馬上可以啟動。沒給時
  * （測試）等到全部結束。
  */
@@ -554,15 +554,18 @@ export async function closeServerRuntime(options: Readonly<{ limitMs?: number }>
 		const timer = setTimeout(() => resolve(false), ms)
 		work.then(() => resolve(true), reject).finally(() => clearTimeout(timer))
 	})
-	try {
-		if (await within(settled, options.limitMs)) return
-	}
-	finally {
-		// 釋放租約之後，沒有連線在等的請求也不能再改 clone。
-		haltGit()
+	const finished = await within(settled, options.limitMs).catch(async (error: unknown) => {
+		await haltGit()
+		throw error
+	})
+	// 都結束了也要停：釋放租約之後，沒有連線在等的請求也不能再改 clone。
+	const halting = haltGit()
+	if (finished) {
+		await halting
+		return
 	}
 	diagnostics.warn(`specdesk: work was still running ${options.limitMs} ms after the server began to shut down; its git processes were stopped, and an unfinished merge is settled from the remote at the next start.`)
-	if (!await within(settled, HALT_GRACE_MS)) {
+	if (!await within(Promise.all([settled, halting]), HALT_GRACE_MS)) {
 		settled.catch(() => {})
 		// 前面的步驟還沒走到這裡：關掉儲存引擎，之後的寫入都會被拒絕。
 		await within(runtime.projects.close(), HALT_GRACE_MS / 2)

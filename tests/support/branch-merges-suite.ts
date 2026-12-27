@@ -259,8 +259,8 @@ export function useBranchMergesSuite(kind: DatabaseKind) {
 				await holder.merges!.afterFetch(id)
 				await holder.branches!.afterFetch(id)
 				await holder.settings!.afterFetch(id)
-				await holder.service!.afterFetch(id)
 			},
+			afterFetched: id => holder.service!.afterFetch(id),
 			onRecloned: async (id) => {
 				await registry.unload(id)
 				await holder.service!.afterReclone(id)
@@ -284,7 +284,7 @@ export function useBranchMergesSuite(kind: DatabaseKind) {
 			backupRetryMs: 50,
 			backupSigner: () => keyring.changeSetBackups,
 			mergeSigner: () => keyring.changeSetMerges,
-			fetchNow: id => fetcher.fetchNow(id),
+			fetchNow: id => fetcher.fetchFirst(id),
 			defaultTargetBranch: id => settings.defaultTargetBranch(id),
 			longLivedBranches: id => settings.longLivedBranches(id),
 		})
@@ -305,7 +305,7 @@ export function useBranchMergesSuite(kind: DatabaseKind) {
 			allowLocalRemotes: true,
 			...gitOptions,
 			mergeSigner: () => keyring.changeSetMerges,
-			fetchNow: id => fetcher.fetchNow(id),
+			fetchNow: id => fetcher.fetchFirst(id),
 			...options.merge,
 		})
 		holder.merges = merges
@@ -330,7 +330,7 @@ export function useBranchMergesSuite(kind: DatabaseKind) {
 			// 分支合併前的 fetch 開始之前通知測試（D244 的測試讓第二輪的 fetch 失敗）。
 			fetchNow: (id) => {
 				options.onFetchNow?.()
-				return fetcher.fetchNow(id)
+				return fetcher.fetchFirst(id)
 			},
 			mergeSigner: () => keyring.changeSetMerges,
 			...options.branchMerges,

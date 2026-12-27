@@ -486,9 +486,13 @@ describe.each(TEST_DATABASE_KINDS)('end-to-end acceptance on %s (P0-20)', { time
 		await pause.quiesce()
 		await quiesceRemote(project.remote)
 		expect(remoteHead(project.remote)).toBe(recorded)
-		// 再按 merge：fetch 之後看到記下的 commit 在目標分支上，確定成已 merge，不再 push。
+		// 再按 merge：fetch 之後看到記下的 commit 在目標分支上，確定成已 merge，不再 push。伺服器也可能先自己確定了：`fetch.ok` 在啟動那次
+		// fetch 的後續步驟之前就看得到，而 git 2.56 起，用 URL 推送成功也會更新本機的遠端追蹤分支，留下來的那個 push 一落地，後續步驟就看得到。
+		// 這時按 merge 會說變更集已經 merge；兩種都對，都只能有原本那一次 push。
 		const merged = await admin.http('POST', mergePath(project.slug, changeSet.id), {})
-		expect(merged, JSON.stringify(merged.body)).toMatchObject({ status: 200, body: { commit: recorded, recovered: true, changeSet: { state: 'merged', mergedCommit: recorded, mergePending: null } } })
+		if (merged.status === 409) expect(merged.body, JSON.stringify(merged.body)).toMatchObject({ code: 'change_set.closed' })
+		else expect(merged, JSON.stringify(merged.body)).toMatchObject({ status: 200, body: { commit: recorded, recovered: true } })
+		expect(await changeSetOf(project.slug, changeSet.id)).toMatchObject({ state: 'merged', mergedCommit: recorded, mergePending: null })
 		expect(pause.pushes()).toEqual([recorded])
 		expect(mergesOf(project.remote, changeSet.id)).toEqual([recorded])
 		// 伺服器重新啟動之後照常運作：同一個專案的下一個變更集照常 merge，疊在那個 commit 上。

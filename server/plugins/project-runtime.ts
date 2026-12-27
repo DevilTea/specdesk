@@ -42,6 +42,7 @@ export default defineNitroPlugin(() => {
 		const removed = await removeStartupLeftovers(runtime.dataDirectory, startedAt)
 		if (removed.sessions + removed.partialClones > 0)
 			diagnostics.info(`specdesk: removed ${removed.sessions} leftover Git session director${removed.sessions === 1 ? 'y' : 'ies'} and ${removed.partialClones} unfinished clone(s) from ${runtime.dataDirectory}.`)
+		if (removed.gitLocks > 0) diagnostics.info(`specdesk: removed ${removed.gitLocks} Git lock file(s) left in ${runtime.dataDirectory} by Git processes that were killed.`)
 		// 平台還沒有任何帳號時印出建立第一位平台管理員的一次性連結（29 §2，D433）。
 		const firstAdmin = startFirstAdminLink({
 			accounts: await getAccountService(),

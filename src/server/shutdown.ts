@@ -17,7 +17,7 @@ import { diagnostics } from '../logging/diagnostics'
 /** Nitro 等連線結束、等 `close` hook 各最多多久（毫秒）；設定了 `NITRO_SHUTDOWN_TIMEOUT` 時照設定。 */
 export const SHUTDOWN_PHASE_MS = 12_000
 
-/** 關閉時等專案 runtime 裡進行中的工作最多多久；超過就砍掉它們的 git（再等最多 1.5 秒），繼續釋放租約。 */
+/** 關閉時等專案 runtime 裡進行中的工作最多多久；超過就停掉它們的 git（再等最多 1.5 秒），繼續釋放租約。 */
 export const RUNTIME_CLOSE_LIMIT_MS = 4000
 
 type ShutdownTask = Readonly<{ name: string; run: () => void | Promise<void> }>

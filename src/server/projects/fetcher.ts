@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { diagnostics } from '../../logging/diagnostics'
 import { isPersistenceBusyError } from '../../persistence/busy'
 import type { GitFailureClass, GitSessionOptions } from '../../platform/git/isolated-git'
-import { gitTemporaryDirectory, withGitSession } from '../../platform/git/isolated-git'
+import { gitTemporaryDirectory, isLocalConfigurationFailure, withGitSession } from '../../platform/git/isolated-git'
 import { fetchOrigin, inspectClone, localPathState, remoteHeadBranch } from '../../platform/git/operations'
 import type { ParsedRemote } from '../../platform/git/remote-url'
 import type { ProjectService } from '../../platform/projects/service'
@@ -300,7 +300,7 @@ export function createProjectFetcher(options: ProjectFetcherOptions): ProjectFet
 				// 記成本機的失敗並標出，絕不刪掉重新 clone。
 				const inspected = await inspectClone(session, clone)
 				if (inspected === 'unusable') return { unusable: true as const }
-				if (inspected !== 'usable') return { ...inspected, detail: `${inspected.detail}\n${OWNERSHIP_GUIDANCE}` }
+				if (inspected !== 'usable') return isLocalConfigurationFailure(inspected.detail) ? { ...inspected, detail: `${inspected.detail}\n${OWNERSHIP_GUIDANCE}` } : inspected
 				const fetched = await fetchOrigin(session, clone, target)
 				if (!fetched.ok) return fetched
 				const head = await remoteHeadBranch(session, clone, target)
@@ -330,21 +330,25 @@ export function createProjectFetcher(options: ProjectFetcherOptions): ProjectFet
 			let cloned
 			try {
 				// 整個 clone 換掉：等進行中的變更集 git 操作結束（git 鎖的獨占區段，`git-lock.ts`）。
-				cloned = await gitLock.exclusive(projectId, () => replaceClone({
-					dataDirectory: options.dataDirectory,
-					projectId,
-					remote,
-					material,
-					overrideBranch: repository.defaultBranchOverride,
-					workspacePath: repository.workspacePath,
-					git,
-					// 上次這個 commit 的 Workspace 就開不了，連線設定也沒變：不再整個 clone。
-					shouldClone: commit => blocked !== `${stampKey}:${commit}`,
-					// 「正常」專案不看 Workspace 能不能開：預設分支上讀不到、格式錯誤的 Workspace 當成設定無效，改用最後一份有效設定，
-					// 用變更集修正（23 §2〔推得：D166、D181、D225〕）。只有 G0 和還沒正常的專案照舊檢查。
-					checkWorkspace: state.phase !== 'ready',
-					...(options.beforeReclone ? { beforeClone: () => options.beforeReclone!(projectId) } : {}),
-				}))
+				cloned = await gitLock.exclusive(projectId, async () => {
+					// 等鎖的時候，前一次超過 {@link FETCH_TURN_LIMIT_MS}、已經放掉佇列的重新 clone 可能做完了：clone 好了就不再換掉它。
+					if (cloneDirectoryState(clone) !== 'missing' && await withGitSession({ kind: 'none' }, session => inspectClone(session, clone), git) !== 'unusable') return undefined
+					return replaceClone({
+						dataDirectory: options.dataDirectory,
+						projectId,
+						remote,
+						material,
+						overrideBranch: repository.defaultBranchOverride,
+						workspacePath: repository.workspacePath,
+						git,
+						// 上次這個 commit 的 Workspace 就開不了，連線設定也沒變：不再整個 clone。
+						shouldClone: commit => blocked !== `${stampKey}:${commit}`,
+						// 「正常」專案不看 Workspace 能不能開：預設分支上讀不到、格式錯誤的 Workspace 當成設定無效，改用最後一份有效設定，
+						// 用變更集修正（23 §2〔推得：D166、D181、D225〕）。只有 G0 和還沒正常的專案照舊檢查。
+						checkWorkspace: state.phase !== 'ready',
+						...(options.beforeReclone ? { beforeClone: () => options.beforeReclone!(projectId) } : {}),
+					})
+				})
 			}
 			catch (error) {
 				if (error instanceof UnopenableWorkspaceError) {
@@ -354,6 +358,8 @@ export function createProjectFetcher(options: ProjectFetcherOptions): ProjectFet
 				if (error instanceof RepositoryError && error.failure !== undefined) return failed(error.failure as GitFailureClass, error.detail)
 				return failed('other', error instanceof Error ? error.message : String(error))
 			}
+			// 已經有可以用的 clone（或讀得出是哪裡不對）：照一般的 fetch。
+			if (cloned === undefined) return fetchProject(projectId)
 			if (cloned.skipped) return { fetched: false, reason: 'failed', failure: 'workspace' }
 			unopenable.delete(projectId)
 			await noteHealth(projectId, record(projectId, { at: new Date(now()).toISOString(), ok: true, recloned: true }), { ok: true })

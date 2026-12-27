@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -7,10 +7,13 @@ import { resourceJsonBytes } from '../src/persistence/file-native'
 import { loadPlatformConfig, setPlatformConfig } from '../src/platform/config'
 import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
 import { CONTENT_CATEGORIES } from '../src/platform/projects/permissions'
+import type { ChangeSetStore } from '../src/platform/change-sets/store'
 import type { ReviewThreadStore } from '../src/platform/reviews/store'
 import { getAccountService, resetAccountService } from '../src/server/platform-accounts'
-import { getProjectRepositoryStore, getProjectService, getReviewThreadStore, resetProjectService } from '../src/server/platform-projects'
+import { getChangeSetStore, getProjectRepositoryStore, getProjectService, getReviewThreadStore, resetProjectService } from '../src/server/platform-projects'
 import { resetTokenService } from '../src/server/platform-tokens'
+import { createProjectFetcher, type ProjectFetcherOptions } from '../src/server/projects/fetcher'
+import { projectDataLayout } from '../src/server/projects/layout'
 import { createSemanticService } from '../src/server/projects/semantic'
 import { closeServerRuntime, startServerRuntime, type ServerRuntime, type ServerRuntimeOptions } from '../src/server/runtime'
 import { createPasswordAccount } from './support/accounts'
@@ -213,10 +216,12 @@ describe('a fetch that does not finish', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_M
 		expect(warnings.filter(line => line.includes('gave up waiting for the fetch'))).toHaveLength(2)
 		stuck = false
 		held.open()
-		await runtime.fetcher.fetchNow(project)
-		const merged = await runtime.merges.merge(project, x, actor)
+		// 之後照常：不用短的上限（負載高時正常的 fetch 也會超過）。
+		await closeServerRuntime()
+		const normal = await start()
+		const merged = await normal.merges.merge(project, x, actor)
 		expect(mergesOf(g0.remote, x)).toEqual([merged.commit])
-		await runtime.changeSets.abandon(project, y, actor)
+		await normal.changeSets.abandon(project, y, actor)
 	})
 
 	it('releases the fetch queue when a step after the fetch never ends, and says so in the log', async () => {
@@ -262,6 +267,87 @@ describe('a fetch that does not finish', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_M
 		expect(wrote).toBe(false)
 		expect(mergesOf(g0.remote, x)).toEqual([])
 		await runtime.changeSets.abandon(project, x, actor)
+	})
+
+	it('says a change set was abandoned although its local data could not be removed yet, and removes it after a later fetch', async () => {
+		const real = await getChangeSetStore()
+		const closing = gate()
+		const proceed = gate()
+		const store = new Proxy(real, { get(target, key) {
+			const value = Reflect.get(target, key) as unknown
+			if (typeof value !== 'function') return value
+			if (key !== 'close') return value.bind(target) as unknown
+			return async (...args: Parameters<ChangeSetStore['close']>) => {
+				closing.open()
+				await proceed.opened
+				return target.close(...args)
+			}
+		} }) as ChangeSetStore
+		const runtime = await start({ waitLimits: { lockMs: 3000 }, changeSetStore: async () => store })
+		const x = await edited(runtime, 'X')
+		const abandoning = runtime.changeSets.abandon(project, x, actor)
+		await closing.opened
+		// 排在放棄和它的清理中間，拿著鎖不放。
+		const held = gate()
+		const holding = runtime.changeSets.withChangeSetLock(project, x, () => held.opened)
+		proceed.open()
+		expect(await abandoning).toMatchObject({ state: 'abandoned' })
+		expect(await runtime.changeSets.refHead(project, x)).toBeDefined()
+		held.open()
+		await holding
+		await runtime.fetcher.fetchNow(project)
+		expect(await runtime.changeSets.refHead(project, x)).toBeUndefined()
+	})
+
+	describe('the fetcher on its own', () => {
+		const fetcherWith = (options: Partial<ProjectFetcherOptions>) => createProjectFetcher({ projects: getProjectService, repositories: getProjectRepositoryStore, dataDirectory: database.home, allowLocalRemotes: true, ...options })
+
+		it('runs the follow-up once more, not once per fetch, when fetches finish while it is running', async () => {
+			const first = gate()
+			let runs = 0
+			const fetcher = fetcherWith({ afterFetched: async () => { if (++runs === 1) await first.opened } })
+			const fetching = fetcher.fetchNow(project)
+			await vi.waitFor(() => expect(runs).toBe(1), 20_000)
+			await fetcher.fetchFirst(project)
+			const last = fetcher.fetchNow(project)
+			await fetcher.fetchFirst(project)
+			expect(runs).toBe(1)
+			first.open()
+			await Promise.all([fetching, last])
+			await fetcher.close()
+			expect(runs).toBe(2)
+		})
+
+		it('does not count a fetch that fails because the server is closing as a failure of the remote', async () => {
+			const moved = `${g0.remote.path}.moved`
+			await rename(g0.remote.path, moved)
+			try {
+				const fetcher = fetcherWith({ beforeFetch: async () => { fetcher.beginClose() } })
+				expect(await fetcher.fetchNow(project)).toEqual({ fetched: false, reason: 'closed' })
+				expect(fetcher.status(project)).toBeUndefined()
+				await fetcher.close()
+			}
+			finally { await rename(moved, g0.remote.path) }
+		})
+
+		it('does not clone again when an earlier new clone finishes after it gave up its turn', async () => {
+			const held = gate()
+			let clones = 0
+			const fetcher = fetcherWith({ limits: { turnMs: 2000 }, beforeReclone: async () => {
+				clones += 1
+				await held.opened
+			} })
+			await rm(projectDataLayout(database.home, project).clone, { recursive: true, force: true })
+			expect(await fetcher.fetchNow(project)).toMatchObject({ fetched: false, timedOut: true })
+			const next = fetcher.fetchFirst(project)
+			await new Promise(resolve => setTimeout(resolve, 300))
+			held.open()
+			await next
+			await fetcher.close()
+			expect(clones).toBe(1)
+			expect(fetcher.status(project)).toMatchObject({ ok: true })
+			expect(fetcher.status(project)?.recloned).toBeUndefined()
+		})
 	})
 
 	it('settles merges, syncs, writes and fetches that run at the same time', async () => {

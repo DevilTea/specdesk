@@ -12,6 +12,7 @@ import { CHAPTERS_RESOURCE_KIND } from '../../platform/semantic/chapters'
 import { relocateStorageState, resolveStorageStatePlacement, type StorageStatePlacement } from '../../persistence/state-directory'
 import type { AuditActor } from '../../platform/accounts/audit'
 import { ASSET_WRITE_SCOPE, categoryOfResource, isAssetResource } from '../../platform/change-sets/categories'
+import { isPersistenceBusyError } from '../../persistence/busy'
 import { ChangeSetError, UNKNOWN_CATEGORY, type ChangeSetAuthor, type ClosedCategories, type ChangeSetConflict, type ChangeSetKind, type ChangeSetRecord, type ChangeSetState, type ChangeSetStore, type ExternalCommit, type KeptGitData, type MergeWaitStop } from '../../platform/change-sets/store'
 import type { HandoffSource } from '../../platform/handoff/pinned'
 import { signBackupMessage, verifyBackupMessage, type ProjectSigner } from '../../platform/change-sets/signature'
@@ -1883,6 +1884,10 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			forgetBackupDenied(id)
 			try { await removeGitData(project.id, id) }
 			catch (error) { diagnostics.warn(`specdesk: could not remove the local Git data of abandoned change set ${id}: ${error instanceof Error ? error.message : String(error)}`) }
+		}).catch((error: unknown) => {
+			// 已經放棄了，不能回「沒有開始」：等不到鎖時由之後的 fetch 清掉（{@link sweepOrphans}）。
+			if (!isPersistenceBusyError(error)) throw error
+			diagnostics.warn(`specdesk: could not remove the local Git data of abandoned change set ${id} yet; it is removed after a later fetch: ${error instanceof Error ? error.message : String(error)}`)
 		})
 		// 放棄後刪除遠端備份（D87），排在進行中的備份之後；刪不掉的在之後的 fetch 後重試。
 		await enqueueBackupWork(project.id, id, () => deleteBackup(project.id, id)).catch(() => false)

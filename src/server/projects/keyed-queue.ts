@@ -2,8 +2,9 @@ import { diagnostics } from '../../logging/diagnostics'
 import { PersistenceError } from '../../persistence/errors'
 
 /**
- * 等專案層的鎖和佇列最多多久（毫秒）：變更集的鎖、目標分支的 merge 佇列、備份、歸檔的物件、寫入閘門和 git 鎖共用。正常的持有者
- * 都比這個短（一次 git 操作最多兩分鐘，merge 前的 fetch 最多等 `FETCH_WAIT_LIMIT_MS`）；等到上限表示持有者卡住了，呼叫端拿到明確、
+ * 等專案層的鎖和佇列最多多久（毫秒）：變更集的鎖、目標分支的 merge 佇列、備份、歸檔的物件、寫入閘門和 git 鎖共用。持有者通常
+ * 比這個短（一次 git 操作最多兩分鐘，merge 前的 fetch 最多等 `FETCH_WAIT_LIMIT_MS`）。例外是重新 clone：它獨占 git 鎖最多十分鐘
+ * （`CLONE_TIMEOUT_MS`），大的 repo 可能真的要那麼久，這段時間等 git 鎖的也只等五分鐘。所以等到上限不一定是持有者卡住；呼叫端拿到明確、
  * 可以重試的錯誤，不會一直等下去。
  */
 export const LOCK_WAIT_LIMIT_MS = 5 * 60_000
