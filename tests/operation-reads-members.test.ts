@@ -689,14 +689,57 @@ describe('the guard abstraction (D405, D463 (4))', () => {
 			expect([result.applied, [...codes].sort()]).toEqual([true, expected])
 		}, 60_000)
 
-		it('keeps the counterexample of an assertion, and says which value cannot be worked out', async () => {
+		// 求不出的只有那張表：別的 Rule 讀同一欄、要相反的值時，不能拿那張表的欄說兩邊衝突（D565 (2)）。每一種都對照先問過有沒有給的，那時兩邊真的衝突。
+		const VIP = noun('vip', { type: 'boolean' })
+		const second = (inputs: readonly unknown[], rules: readonly (readonly [Readonly<Record<string, unknown>>, boolean])[]) => decide('second', 'sendParcel', inputs, rules.map(([when, happens]) => [when, happens ? 'sent' : 'refused'] as const))
+		const needsVip = table('send', ['ready', 'vip'], [[{ vip: true }, true], [{}, false]])
+		const inspectWithoutVip = table('inspect', ['vip'], [[{ vip: false }, true], [{}, false]])
+		const neverSent = ['unreachable trip=inspected', 'unreachable trip=sent']
+		it.each<readonly [string, readonly SemanticOperation[], readonly string[]]>([
+			['another table asks for the opposite', [needsVip, second(['vip'], [[{ vip: false }, true], [{}, false]])], neverSent],
+			['another table without an answer because of the same value', [needsVip, second(['ready', 'vip'], [[{ vip: false }, true], [{}, false]])], neverSent],
+			['a condition asks for the opposite', [define('v', { isVip: is({ noun: 'vip' }, true) }), table('send', ['ready', 'isVip'], [[{ isVip: false }, true], [{}, false]]), rule('ok', { anchors: [{ operationId: 'sendParcel', kind: 'condition', outcome: 'refused', predicate: 'isVip' }] })], neverSent],
+			['a condition reads the same value', [table('send', ['ready'], [[{ ready: false }, true], [{}, false]]), rule('ok', { anchors: [{ operationId: 'sendParcel', kind: 'condition', outcome: 'refused', predicate: 'ready' }] })], neverSent],
+			// 只有一部分衝突：第一張表有答案時核准數至少 5，寄出一定要 vip；檢查要不是 vip。
+			['another table that agrees in part', [table('send', ['ready', 'approvals'], [[approvals({ gte: '5' }), true], [{}, false]]), second(['approvals', 'vip'], [[approvals({ lt: '5' }), true], [{ vip: true }, true], [{}, false]]), inspectWithoutVip], ['unreachable trip=inspected']],
+		])('does not let a table without an answer contradict another rule: %s', async (_, extra, expected) => {
+			for (const [value, codes] of [[noted, []], [asked, expected]] as const) {
+				const found = await analyze([APPROVALS, NOTE, VIP, SEND, INSPECT, one('ready', value), ...extra], parcel({ repair: false, drop: false }))
+				expect([found.result.applied, [...found.codes].sort()]).toEqual([true, codes])
+			}
+		}, 60_000)
+
+		it('ignores whether a table has an answer when that changes nothing', async () => {
+			// 在每個狀態都代不出來的欄，本來會讓整個檢查沒有完成；表給的都是同一個結果，或另一條條件一定不成立時，有沒有答案都一樣。
+			const unknown = one('ready', seen(divided(int('0'))))
+			const check = async (rules: readonly SemanticOperation[]) => {
+				const { result, codes } = await analyze([APPROVALS, NOTE, SEND, INSPECT, unknown, ...rules, few], parcel({ repair: false, drop: false }))
+				return [result.applied, [...codes].sort()]
+			}
+			const least = second(['approvals'], [[approvals({ gte: '5' }), true], [{}, false]])
+			expect(await check([table('send', ['ready'], [[{ ready: true }, true], [{}, false]]), least])).toEqual([false, ['lifecycle.guard_check_incomplete']])
+			expect(await check([table('send', ['ready'], [[{ ready: true }, true], [{}, true]]), least])).toEqual([true, ruledOut])
+			// 有缺口的表不是每次都有同一個答案，但是沒有給失敗的結果，寄不寄出不看它。
+			expect(await check([table('send', ['ready'], [[{ ready: true }, true]]), least])).toEqual([true, ruledOut])
+		}, 60_000)
+
+		it('does not look at what an effect cannot work out', async () => {
+			// `effect` 只說寄出之後的值，不決定會不會寄出：它求不出值時，照舊由條件說走不到。
+			const least = table('send', ['approvals'], [[approvals({ gte: '5' }), true], [{}, false]])
+			const writes = rule('written', { anchors: [{ operationId: 'sendParcel', kind: 'effect', outcome: 'sent' }], expression: { effects: [{ outcome: 'sent', set: { total: { op: 'min', args: [{ noun: 'note' }, int('9')] } } }] } })
+			const send = operation('sendParcel', [outcome('sent', 'success', { changes: ['total'], events: [event('send', 'refused')] }), outcome('refused', 'failure')])
+			const { result, codes } = await analyze([APPROVALS, NOTE, noun('total', { type: 'integer', min: '0', max: '9' }), send, INSPECT, least, writes, few], parcel({ repair: false, drop: false }))
+			expect([result.applied, codes, result.findings.some(item => item.message.includes('note'))]).toEqual([true, ruledOut, false])
+		}, 60_000)
+
+		it('keeps the counterexample of an assertion, and says which value may be missing', async () => {
 			const reached = { kind: 'state', member: 'trip', is: 'inspected' }
 			const lifecycle = keyViewOf({ subject: { title: '包裹', summary: '行程' }, model: { kind: 'composition', id: 'parcel', defs: {
 				trip: { kind: 'fsm', id: 'trip', initial: 'waiting', states: { waiting: { on: { send: 'sent' } }, sent: { on: { inspect: 'inspected' } }, inspected: {} } },
 			}, members: { trip: 'trip' }, events: { send: [{ member: 'trip', event: 'send' }], inspect: [{ member: 'trip', event: 'inspect' }] }, assertions: { never: { kind: 'invariant', assert: { kind: 'not', of: reached } }, can: { kind: 'reachability', assert: reached } } }, assertions: { never: { necessary: true }, can: { necessary: true } } } as never)
 			const seenBy = async (value: unknown) => {
 				const { result, messages } = await analyze([NOTE, SEND, INSPECT, one('ready', value), ...tables()], lifecycle)
-				return [[...result.assertions.values()], result.findings.filter(item => item.code === 'lifecycle.assertion_failed').map(item => item.kind), messages.some(item => item.includes('ready = cannot be worked out'))]
+				return [[...result.assertions.values()], result.findings.filter(item => item.code === 'lifecycle.assertion_failed').map(item => item.kind), messages.some(item => item.includes('ready = no value (not proved to always have one)'))]
 			}
 			// 反例經過求不出值的條件：沒有證明走不到，照原本的結果；可達的也照原本的。
 			expect(await seenBy(noted)).toEqual([['fail', 'pass'], ['knownContradiction'], true])
@@ -729,14 +772,21 @@ describe('the guard abstraction (D405, D463 (4))', () => {
 			const withNote = operation('sendParcel', [outcome('sent', 'success', { events: [event('send', 'refused')] }), outcome('refused', 'failure')], { params: ['note'] })
 			// 核准數不夠就不寄；`ready` 沒有規則看，但是它求不出值時整張表沒有答案。
 			const enoughOnly = table('send', ['approvals', 'ready'], [[approvals({ gte: '5' }), true], [{}, false]])
-			const codes = async (op: SemanticOperation, value: unknown, values: Readonly<Record<string, unknown>>) => {
-				const { engine, ids } = await workspace([APPROVALS, NOTE, op, one('ready', value), enoughOnly, { op: 'create', kind: 'scenario', alias: 'tmp:row', data: { title: 'row', given: ['開始'], when: ['看看'], then: ['結束'], demonstrates: ['tmp:base'], eventPath: { lifecycleId: 'tmp:parcel', events: ['send'] }, examples: { inputs: Object.keys(values), expects: [], rows: [{ title: 'r', source: 'requirement', values, expect: {} }] } } } as SemanticOperation], parcel({ drop: false }))
+			const codes = async (op: SemanticOperation, value: unknown, values: Readonly<Record<string, unknown>>, rules: readonly SemanticOperation[] = [enoughOnly]) => {
+				const { engine, ids } = await workspace([APPROVALS, NOTE, op, one('ready', value), ...rules, { op: 'create', kind: 'scenario', alias: 'tmp:row', data: { title: 'row', given: ['開始'], when: ['看看'], then: ['結束'], demonstrates: ['tmp:base'], eventPath: { lifecycleId: 'tmp:parcel', events: ['send'] }, examples: { inputs: Object.keys(values), expects: [], rows: [{ title: 'r', source: 'requirement', values, expect: {} }] } } } as SemanticOperation], parcel({ drop: false }))
 				return (await validate(engine)).filter(item => item.file === `semantic/scenarios/${ids['tmp:row']}.json` && item.code.startsWith('example.')).map(item => [item.code, item.message.includes('the decision table sendRuleTable may have no answer for some values of the operation\'s params')])
 			}
 			const [mismatch, unanswered] = [[['example.mismatch', false]], [['example.not_evaluable', false]]]
 			expect(await codes(SEND, noted, { approvals: '3', note: null })).toEqual(unanswered)
 			expect(await codes(SEND, noted, { approvals: '3' })).toEqual(unanswered)
 			expect(await codes(SEND, noted, { approvals: '3', note: '2' })).toEqual(mismatch)
+			// 另一張表讀同一欄、要相反的值：那張表沒有答案時不能說兩邊衝突；給了備註就真的衝突。
+			const shares = [VIP, table('send', ['ready', 'vip'], [[{ vip: true }, true], [{}, false]]), second(['vip'], [[{ vip: false }, true], [{}, false]])]
+			expect(await codes(SEND, noted, { note: null, vip: false }, shares)).toEqual(unanswered)
+			expect(await codes(SEND, noted, { note: '3', vip: false }, shares)).toEqual(mismatch)
+			expect(await codes(SEND, asked, { note: null, vip: false }, shares)).toEqual(mismatch)
+			// 有沒有答案都一樣的表不影響這一列。
+			expect(await codes(SEND, noted, { note: null, approvals: '6' }, [table('send', ['ready'], [[{ ready: true }, true], [{}, true]]), second(['approvals'], [[approvals({ gte: '5' }), true], [{}, false]])])).toEqual([])
 			// 參數每次呼叫各自取值，有的值讓表求不出答案；先問過有沒有給的照舊是矛盾。
 			for (const through of [(value: unknown) => value, seen]) {
 				expect(await codes(withNote, through(noted), { approvals: '3' })).toEqual([['example.not_evaluable', true]])

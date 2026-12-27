@@ -11,15 +11,12 @@ import { defineLifecycleModel } from './lifecycle-check'
 import { lifecycleElementIdOfName } from './lifecycle-elements'
 import type { LifecycleModel, LifecycleStateRef } from './lifecycle-model'
 import { outcomeEventsRepaired, type StoredOutcome, type StoredOutcomeEvent } from './operation'
-import { operationOutcomeRegions, type ComposedSource } from './operation-composition'
+import { answerHas, isStatefulKind, operationOutcomeRegions, unansweredSource, type ComposedSource, type Unanswered } from './operation-composition'
 import type { StoredBox, StoredRegion } from './decision-table-compile'
 import type { StoredCell, StoredInput, ValueType } from './decision-table'
 import type { LifecycleDomainResolver } from './decision-table-check'
 import { nounsReadBy } from './examples-check'
-import { alwaysHolds, definedSource } from './definedness'
-import { undecidedIn } from './output-facts'
-import { readsStateOf, referencesIn, type StatefulSource } from './state-values'
-import { notOf, TRUE } from './stored-conditions'
+import { readsStateOf, type StatefulSource } from './state-values'
 
 /**
  * 操作和 Lifecycle 的接合（建模擴充第 6 步；11 §7.4〔共識：D463 (3)(4)、D493〕）：
@@ -391,26 +388,26 @@ export function operationAvailabilityFindings(world: ExpressionWorld, operationI
 /** 推出的 guard 的一個變數（和 guard 抽象的變數同一種 key：`<kind>\u0000<target>`，另一份 Lifecycle 的狀態再加 `\u0000<member>`）。 */
 export type DerivedVariable = Readonly<{ key: string; display: string; type: ValueType; label: (value: StoredInput) => string; unanswered?: Unanswered }>
 
-/** 一欄的來源求不求得出值：`maybe` 是證不出一定求得出，`always` 是證得出怎麼給值都求不出；一定求得出時沒有。 */
-export type Unanswered = 'maybe' | 'always'
-export async function unansweredSource(world: ExpressionWorld, { kind, target }: StatefulSource, lifecycles: LifecycleDomainResolver): Promise<Unanswered | undefined> {
-	const source = { [kind]: target }
-	const defined = definedSource(world, source)
-	if (defined !== TRUE && alwaysHolds(world, notOf(defined))) return 'always'
-	return defined !== TRUE || await undecidedIn(world, referencesIn(kind === 'predicate' ? source : { op: 'isPresent', args: [source] }), lifecycles) !== undefined ? 'maybe' : undefined
-}
-
 /**
- * 一個操作讓事件可能發生的區域。`tables` 是決定結果的表裡，有欄可能求不出值的（D565）：`failing` 有一欄求不出時整張表沒有答案，它的欄（`keys`）都不能拿來說不會發生。
- * `open` 是投影掉的欄（讀到參數）可能求不出：有的呼叫會讓表沒有答案，見 {@link boxesWithoutOpenTables}。
+ * 一個操作讓事件可能發生的區域。`tables` 是決定結果的表裡，有欄可能求不出值、又會影響事件會不會發生的（D565）：`failing` 有一欄求不出時整張表沒有答案。`answer` 是區域裡說那張表有沒有答案的 key
+ * （`0` 是有，`others` 是沒有答案時的每一種可能，見 `operation-composition.ts`），它不是變數，由 {@link answersAllow} 看。
+ * `open` 是投影掉的欄（讀到參數）可能求不出：有的呼叫會讓表沒有答案。
  */
-export type DerivedPart = Readonly<{ boxes: StoredRegion; tables: readonly Readonly<{ table: string; keys: ReadonlySet<string>; failing: ReadonlySet<string>; open: boolean }>[] }>
+export type DerivedTable = Readonly<{ table: string; answer: string; others: readonly string[]; failing: ReadonlySet<string>; open: boolean }>
+export type DerivedPart = Readonly<{ boxes: StoredRegion; tables: readonly DerivedTable[] }>
 
-/** 參數讓決定結果的表求不出答案時的區域：不看那些表的欄；沒有這種表時是空的。 */
-export function boxesWithoutOpenTables({ boxes, tables }: DerivedPart): StoredRegion {
-	const open = tables.filter(table => table.open)
-	return open.length === 0 ? [] : boxes.map(box => Object.fromEntries(Object.entries(box).filter(([key]) => !open.some(table => table.keys.has(key)))))
-}
+/** 事件會不會發生看哪些變數：區域的欄，和決定結果的表裡可能求不出值的欄（沒有規則看的也算）。 */
+export const derivedKeys = (parts: readonly DerivedPart[]): readonly string[] => [...new Set(parts.flatMap(({ boxes, tables }) => {
+	const answers = new Set(tables.map(table => table.answer))
+	return [...boxes.flatMap(box => Object.keys(box).filter(key => !answers.has(key))), ...tables.flatMap(table => [...table.failing])]
+}))]
+
+/** 方塊要的每張表的答案做不做得到；`answers` 說一張表可能有答案、沒有答案，或都可能。 */
+export const answersAllow = (box: StoredBox, tables: readonly DerivedTable[], answers: (table: DerivedTable) => 'answered' | 'silent' | 'either') => tables.every((table) => {
+	if (!Object.hasOwn(box, table.answer)) return true
+	const state = answers(table)
+	return (state !== 'silent' && answerHas(box[table.answer]!, '0')) || (state !== 'answered' && table.others.some(value => answerHas(box[table.answer]!, value)))
+})
 
 /**
  * 一份 Lifecycle 的事件由操作推出的 guard（D463 (4)、D493 (4)）：`regions` 是事件（元素 ID）→ 事件可能發生的區域，以變數的 key 寫；讀這份 Lifecycle 自己狀態的欄
@@ -427,9 +424,6 @@ export const selfStateKey = (member: readonly string[] | undefined) => `self\u00
 
 /** 沿定義讀這份 Lifecycle 狀態的欄在推出的區域裡的 key。讀到參數的欄每個操作各一個：同一個 Predicate 在別的操作可能不看那個參數。 */
 export const statefulKey = (source: StatefulSource, operation: string | undefined) => `stateful\u0000${source.kind}\u0000${source.target}${operation === undefined ? '' : `\u0000${operation}`}`
-
-/** 讀定義、決策表的輸出或名詞的欄（不是狀態、操作或只有文字的錨點）。 */
-const isStatefulKind = (kind: string) => kind !== 'text' && kind !== 'lifecycle' && kind !== 'operation'
 
 /** guard 抽象的變數 key（`guard-abstraction.ts` 用同一種寫法）。 */
 export const guardVariableKey = (kind: string, target: string, member?: readonly string[]) => `${kind}\u0000${target}${kind === 'lifecycle' ? `\u0000${(member ?? []).join('.')}` : ''}`
@@ -498,22 +492,6 @@ async function computeDerivedGuards(world: ExpressionWorld, lifecycleId: string,
 			}
 			const keys = new Map<string, string | undefined>()
 			for (const [name, column] of composed.columns) keys.set(name, await keyOf(column, true))
-			const tables: DerivedPart['tables'][number][] = []
-			for (const { table, columns } of composed.tables) {
-				const all = new Set<string>()
-				const failing = new Set<string>()
-				let open = false
-				for (const column of columns) {
-					const unanswered = isStatefulKind(column.source.kind) && await unansweredSource(world, column.source as StatefulSource, lifecycles) !== undefined
-					const key = await keyOf(column, unanswered)
-					if (key !== undefined) all.add(key)
-					if (!unanswered) continue
-					if (key === undefined) open = true
-					// 跟著狀態變的值在哪些快照求不出，由讀的一方看（`guard-abstraction.ts`、`examples-check.ts`）。
-					else failing.add(key)
-				}
-				if (open || failing.size > 0) tables.push({ table, keys: all, failing, open })
-			}
 			const outcomesOf = (outcome: string, visited: ReadonlySet<string>): readonly string[] => {
 				if (visited.has(outcome)) return []
 				const next = new Set([...visited, outcome])
@@ -521,15 +499,31 @@ async function computeDerivedGuards(world: ExpressionWorld, lifecycleId: string,
 			}
 			const selected = new Set(list.filter(item => item.operation === operationId).flatMap(item => outcomesOf(item.outcome, new Set())))
 			const boxes: StoredBox[] = []
+			const answers = new Map(composed.tables.map(item => [item.answer, `answer\u0000${operationId}\u0000${item.answer}`]))
 			for (const outcome of selected) {
 				for (const box of composed.regions.get(outcome) ?? []) {
 					const projected: Record<string, StoredCell> = {}
 					for (const [name, cell] of Object.entries(box)) {
-						const key = keys.get(name)
+						const key = answers.get(name) ?? keys.get(name)
 						if (key !== undefined) projected[key] = cell as StoredCell
 					}
 					boxes.push(projected)
 				}
+			}
+			const tables: DerivedTable[] = []
+			for (const { table, answer, others, columns } of composed.tables) {
+				const key = answers.get(answer)!
+				// 有沒有答案都一樣的表不看（區域裡沒有它的 `answer`）。
+				if (!boxes.some(box => Object.hasOwn(box, key))) continue
+				const failing = new Set<string>()
+				let open = false
+				for (const column of columns) {
+					const from = await keyOf(column, true)
+					if (from === undefined) open = true
+					// 跟著狀態變的值在哪些快照求不出，由讀的一方看（`guard-abstraction.ts`、`examples-check.ts`）。
+					else failing.add(from)
+				}
+				tables.push({ table, answer: key, others, failing, open })
 			}
 			parts.push({ boxes, tables })
 		}

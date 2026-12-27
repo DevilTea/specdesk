@@ -21,7 +21,8 @@ import { sameMember } from './output-facts'
 import { outputName } from './output-reads'
 import { FALSE, TRUE } from './stored-conditions'
 import { choiceRules, predicateReads } from './operation-choices'
-import { boxesWithoutOpenTables, derivedGuards, lifecycleTriggers, guardVariableKey, statefulKey, unansweredSource, type DerivedPart, type DerivedStateful, type Unanswered } from './operation-lifecycle'
+import { unansweredSource, type Unanswered } from './operation-composition'
+import { answersAllow, derivedGuards, derivedKeys, lifecycleTriggers, guardVariableKey, statefulKey, type DerivedPart, type DerivedStateful } from './operation-lifecycle'
 import { returnedReadByConditions, returnedReadByEffect } from './operation-returns'
 import { operationTestDependencies } from './operation-under-test'
 
@@ -105,6 +106,8 @@ export type GuardAbstractionContext = Readonly<{ world: ExpressionWorld; lifecyc
 /** 這一欄求不出值（和沒有值 `NO_VALUE` 不同，見檔頭「求不出值的欄」）。 */
 const UNANSWERED: unique symbol = Symbol('cannot be worked out')
 type PointValue = StoredInput | typeof UNANSWERED
+/** 沿定義讀這份 Lifecycle 狀態的來源求不求得出值的變數（見 {@link followStates}）的 key 開頭。 */
+const ANSWERED_PREFIX = 'answered\u0000'
 /** 一個組合：變數的 key → 值。 */
 type Point = ReadonlyMap<string, PointValue>
 /** `unanswered`：證不出一定求得出值時，值的分類多一類 {@link UNANSWERED}；一定求不出時只有這一類。 */
@@ -180,8 +183,8 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 	// 訊息裡的「哪一種 guard」：決策表的 guard、由觸發事件的操作推出的 guard，或兩種都有。
 	// 推出的 guard 實際套用（`derivedOf`）之後照套用的重算，和附的假設一致；之前照可能套用的事件（推不出時是全部被觸發的事件）。
 	const labelOf = (derivedApplied: boolean) => entries.length > 0 && derivedApplied ? 'the decision-table guards and the guards derived from the operations that trigger its events' : entries.length > 0 ? 'the decision-table guards' : 'the guards derived from the operations that trigger its events'
-	// 參數可能讓決定結果的表求不出答案時，那張表的欄不限（D565）。
-	const partsOf = new Map(derived?.status === 'complete' ? triggered.map(event => [event, (derived.regions.get(event) ?? []).map(part => ({ boxes: [...part.boxes, ...boxesWithoutOpenTables(part)], tables: part.tables.filter(table => table.failing.size > 0) }))] as const) : [])
+	// 參數可能讓決定結果的表求不出答案時，那張表有沒有答案都可能（D565）。
+	const partsOf = new Map(derived?.status === 'complete' ? triggered.map(event => [event, (derived.regions.get(event) ?? []).map(withoutOpenAnswers)] as const) : [])
 	const constrained = derived?.status === 'complete' ? triggered.filter(event => !partsOf.get(event)!.some(part => part.boxes.some(box => Object.keys(box).length === 0))) : triggered
 	let guardsLabel = labelOf(constrained.length > 0)
 	const incomplete = (message: string): GuardAbstraction => unchanged([...advisory, { code: 'lifecycle.guard_check_incomplete', path: root, message: model.compiled.message(`${message}; the analysis without guards stands (11 §7.4, D405).`), level: 'advisory', kind: 'checkIncomplete' }])
@@ -240,8 +243,7 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 	// 併成 boolean 時找區域外的值也算工作量、定時讓出執行緒（D415 (3)），和下面的組合檢查共用工作量上限。
 	const budget: CollapseBudget = { work: 0, limit: limits.work, yielded: performance.now() }
 	if (derived?.status === 'complete') {
-		/** 事件會不會發生看哪些變數：區域的欄，和決定結果的表裡可能求不出值的欄（沒有規則看的也算）。 */
-		const keysOf = (event: string) => [...new Set(partsOf.get(event)!.flatMap(part => part.boxes.length === 0 ? [] : [...part.boxes.flatMap(box => Object.keys(box)), ...part.tables.flatMap(table => [...table.failing])]))]
+		const keysOf = (event: string) => derivedKeys(partsOf.get(event)!)
 		const usedBy = new Map<string, Set<string>>()
 		for (const event of constrained) for (const key of keysOf(event)) usedBy.set(key, (usedBy.get(key) ?? new Set<string>()).add(event))
 		const tableKeys = new Set(variables.keys())
@@ -316,7 +318,7 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 	if ('reason' in followed) return incomplete(`The guard check under ${guardsLabel} did not run: ${followed.reason}`)
 
 	const ordered = [...variables.values()].sort((left, right) => left.key < right.key ? -1 : left.key > right.key ? 1 : 0)
-	const classes: readonly (readonly PointValue[])[] = ordered.map(variable => variable.unanswered === 'maybe' ? [...answeredClasses(variable), UNANSWERED] : answeredClasses(variable))
+	const classes: readonly (readonly PointValue[])[] = ordered.map(allClasses)
 	const total = classes.reduce((product, values) => product * values.length, 1)
 	if (total > limits.combinations) return incomplete(`The guard check under ${guardsLabel} did not run: the guards read ${ordered.length} value(s) with ${total} combinations, over the limit of ${limits.combinations} (${GUARD_COMBINATION_LIMIT_VARIABLE}; checked 0 of ${total})`)
 
@@ -432,7 +434,11 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 	if (done < total) return incomplete(`The guard check under ${guardsLabel} did not finish within its work budget of ${limits.work} (${GUARD_WORK_LIMIT_VARIABLE}; checked ${done} of ${total} combinations)`)
 	if (feasibleCount === 0) return incomplete(`The guard check under ${guardsLabel} did not run: no combination of values is possible in the decision tables that guard condition events (checked ${done} of ${total} combinations)`)
 
-	const describeValues = (values: readonly PointValue[]) => ordered.map((variable, at) => `${variable.display} = ${labelOfValue(variable, values[at]!)}`).join(', ')
+	/** 反例的值，接在句子後面；說「求得出」的值不寫。 */
+	const describeValues = (values: readonly PointValue[] | undefined) => {
+		const described = (values ?? []).flatMap((value, at) => ordered[at]!.key.startsWith(ANSWERED_PREFIX) && value === true ? [] : [`${ordered[at]!.display} = ${labelOfValue(ordered[at]!, value)}`])
+		return described.length === 0 ? '' : ` with ${described.join(', ')}`
+	}
 	const assumptions = derivedOf.size > 0 ? [GUARD_ABSTRACTION_ASSUMPTION, DERIVED_GUARD_ASSUMPTION] : [GUARD_ABSTRACTION_ASSUMPTION]
 	const assumption = `Assumption: ${assumptions.join(' ')}`
 	const findings = advisory.filter(finding => finding.code !== 'lifecycle.assertion_failed')
@@ -450,10 +456,10 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 			const message = assertionFailure(result)
 			if (!under) findings.push({ ...base, code: 'lifecycle.assertion_failed', message: model.compiled.message(message), kind: necessary ? 'knownContradiction' : 'information' })
 			else if (under.status === 'pass') findings.push({ ...base, code: 'lifecycle.assertion_failed', message: model.compiled.message(`${message} Under ${guardsLabel} it holds for every combination of values, so this counterexample is information. ${assumption} (11 §7.4, D405)`), kind: 'information' })
-			else findings.push({ ...base, code: 'lifecycle.assertion_failed', message: model.compiled.message(`${message} Under ${guardsLabel} it still fails${under.values && ordered.length > 0 ? ` with ${describeValues(under.values)}` : ''}${under.witness ? `: ${under.witness}` : ''}. ${assumption} (11 §7.4, D405)`), kind: necessary ? 'knownContradiction' : 'information' })
+			else findings.push({ ...base, code: 'lifecycle.assertion_failed', message: model.compiled.message(`${message} Under ${guardsLabel} it still fails${describeValues(under.values)}${under.witness ? `: ${under.witness}` : ''}. ${assumption} (11 §7.4, D405)`), kind: necessary ? 'knownContradiction' : 'information' })
 		}
 		else if (under?.status === 'fail') {
-			findings.push({ ...base, code: 'lifecycle.assertion_failed', message: model.compiled.message(`The ${result.kind} assertion ${result.path.at(-1)} holds in the model but fails under ${guardsLabel}${under.values && ordered.length > 0 ? ` with ${describeValues(under.values)}` : ''}${under.witness ? `: ${under.witness}` : ''}. ${assumption} (11 §7.4, D405)`), kind: necessary ? 'knownContradiction' : 'information' })
+			findings.push({ ...base, code: 'lifecycle.assertion_failed', message: model.compiled.message(`The ${result.kind} assertion ${result.path.at(-1)} holds in the model but fails under ${guardsLabel}${describeValues(under.values)}${under.witness ? `: ${under.witness}` : ''}. ${assumption} (11 §7.4, D405)`), kind: necessary ? 'knownContradiction' : 'information' })
 		}
 	}
 	// 原本走得到、每個組合都走不到的狀態（D405：未完成）。
@@ -496,12 +502,19 @@ function inDerived(guard: DerivedGuard, point: Point, row: Row): boolean {
 	})
 }
 
-/** 操作選不選得到觸發事件的結果：證得出選不到才是 false（D565）。求不出值的欄不限；它在決定結果的表裡時整張表沒有答案，那張表的欄都不限。 */
+/** 參數可能讓表沒有答案的（`open`）：有的呼叫有答案、有的沒有，區域裡不看它的 `answer`。 */
+const withoutOpenAnswers = ({ boxes, tables }: DerivedPart): DerivedPart => {
+	const open = new Set(tables.flatMap(table => table.open ? [table.answer] : []))
+	return { boxes: open.size === 0 ? boxes : boxes.map(box => Object.fromEntries(Object.entries(box).filter(([key]) => !open.has(key)))), tables: tables.filter(table => !table.open) }
+}
+
+/** 操作選不選得到觸發事件的結果：證得出選不到才是 false（D565）。求不出值的欄不限；它在決定結果的表裡時整張表沒有答案，可能是那張表給得出的任何一個結果。 */
 function inParts(parts: readonly DerivedPart[], numeric: ReadonlySet<string>, valueOf: (key: string) => PointValue | 'free' | undefined): boolean {
 	return parts.some(({ boxes, tables }) => {
-		const silent = tables.filter(table => [...table.failing].some(key => valueOf(key) === UNANSWERED))
-		return boxes.some(box => Object.entries(box).every(([key, cell]) => {
-			if (silent.some(table => table.keys.has(key))) return true
+		const silent = new Set(tables.filter(table => [...table.failing].some(key => valueOf(key) === UNANSWERED)))
+		const answers = new Set(tables.map(table => table.answer))
+		return boxes.some(box => answersAllow(box, tables, table => silent.has(table) ? 'silent' : 'answered') && Object.entries(box).every(([key, cell]) => {
+			if (answers.has(key)) return true
 			const value = valueOf(key)
 			return value === 'free' || value === UNANSWERED || (value !== undefined && cellHas(cell, value, numeric.has(key)))
 		}))
@@ -588,8 +601,8 @@ async function followStates(lifecycleId: string, stateful: ReadonlyMap<string, D
 		// 不限的值（看參數的）只有在決策表裡才要分：求不出時整張表沒有答案；代不出來的不知道求不求得出，也算可能求不出。
 		const failing = (at: SourceAtState) => (columns.has(key) || at.status === 'value' || (at.status === 'condition' && !open(at.condition)))
 			&& (at.status === 'unknown' || at.doubt !== undefined || (at.status === 'condition' && conditionDefined(world, at.condition) !== TRUE))
-		const answered = `answered\u0000${key}`
-		if (resolved.some(({ at }) => failing(at))) variables.set(answered, { key: answered, display: `${nameOf(source)} can be worked out`, label: value => value === true ? 'true' : 'false', type: { type: 'boolean' }, conditions: [true] })
+		const answered = `${ANSWERED_PREFIX}${key}`
+		if (resolved.some(({ at }) => failing(at))) variables.set(answered, { key: answered, display: nameOf(source), label: value => value === true ? 'worked out' : MAY_LACK_VALUE, type: { type: 'boolean' }, conditions: [true] })
 		for (const { rows: group, at } of resolved) {
 			const known: ValueAtRow = at.status === 'value' ? () => at.value : at.status === 'condition' && !open(at.condition) ? compile(at.condition, source, left.size === 1) : () => 'free'
 			const value: ValueAtRow = failing(at) ? point => point.get(answered) === false ? UNANSWERED : known(point) : known
@@ -612,8 +625,8 @@ type CollapseBudget = { work: number; readonly limit: number; yielded: number }
  */
 async function collapseRegion(parts: readonly DerivedPart[], own: Variable[], limit: number, budget: CollapseBudget): Promise<'both' | 'always' | 'never' | Readonly<{ over: true; checked: number; total: number }> | undefined> {
 	const region = parts.flatMap(part => part.boxes)
-	// 「可能求不出」只會讓區域變大（D565）：找得到區域外的值和找不找得到區域裡的值，不看它也一樣。
-	for (const variable of own) variable.classes = answeredClasses(variable)
+	// 「求不出」也算一類（D565）：有的方塊只有表沒有答案時才在裡面。
+	for (const variable of own) variable.classes = allClasses(variable)
 	const numeric = new Set(own.filter(variable => isNumeric(variable.type)).map(variable => variable.key))
 	const counts = own.map(variable => variable.classes!.length)
 	const total = counts.reduce((product, count) => product * count, 1)
@@ -633,18 +646,21 @@ async function collapseRegion(parts: readonly DerivedPart[], own: Variable[], li
 		budget.yielded = performance.now()
 	}
 	const pointOf = (choose: (variable: Variable) => PointValue | undefined) => new Map(own.map(variable => [variable.key, choose(variable) ?? variable.classes![0]!] as const))
-	// 區域裡的值：每個方塊挑一組（每欄挑第一個在格子裡的等價類）。
+	if (region.length === 0) return 'never'
+	// 區域裡的值：每個方塊挑一組（每欄挑第一個在格子裡的等價類；方塊要一張表沒有答案時，那張表的欄挑求不出）。挑不到不代表沒有，下面依序列舉時再找。
 	let inside = false
+	let missed = false
+	const tables = parts.flatMap(part => part.tables)
 	for (const box of region) {
 		if (due()) await pause()
-		const found = outside(pointOf(variable => Object.hasOwn(box, variable.key) ? variable.classes!.find(value => value === UNANSWERED || cellHas(box[variable.key]!, value, numeric.has(variable.key))) : undefined))
+		const silent = new Set(tables.filter(table => !answersAllow(box, [table], () => 'answered')).flatMap(table => [...table.failing]))
+		const found = outside(pointOf(variable => silent.has(variable.key) ? UNANSWERED : Object.hasOwn(box, variable.key) ? variable.classes!.find(value => value === UNANSWERED || cellHas(box[variable.key]!, value, numeric.has(variable.key))) : undefined))
 		if (found === 'over') return { over: true, checked, total }
 		if (!found) {
 			inside = true
 			break
 		}
 	}
-	if (!inside) return 'never'
 	// 便宜的候選：區域常是「某幾欄成立」的聯集，區域外的值常在兩端或只差一個變數。
 	const candidates: (() => Point)[] = [
 		() => pointOf(() => undefined),
@@ -655,7 +671,9 @@ async function collapseRegion(parts: readonly DerivedPart[], own: Variable[], li
 		if (due()) await pause()
 		const found = outside(candidate())
 		if (found === 'over') return { over: true, checked, total }
-		if (found) return 'both'
+		if (found) missed = true
+		else inside = true
+		if (missed && inside) return 'both'
 	}
 	if (total > limit) return undefined
 	const position = counts.map(() => 0)
@@ -669,9 +687,11 @@ async function collapseRegion(parts: readonly DerivedPart[], own: Variable[], li
 		if (due()) await pause()
 		const found = outside(new Map(own.map((variable, at) => [variable.key, variable.classes![position[at]!]!] as const)))
 		if (found === 'over') return { over: true, checked, total }
-		if (found) return 'both'
+		if (found) missed = true
+		else inside = true
+		if (missed && inside) return 'both'
 	}
-	return 'always'
+	return inside ? 'always' : 'never'
 }
 
 /**
@@ -720,10 +740,12 @@ async function analyzeTable(table: WorldDecisionTable, context: GuardAbstraction
 	return { analysis: checked.analysis, columns: checked.compiled.columns }
 }
 
-/** 一個變數除了「可能求不出」以外的值；一定求不出的只有 {@link UNANSWERED}。 */
-const answeredClasses = (variable: Variable): readonly PointValue[] => variable.unanswered === 'always' ? [UNANSWERED] : classesOf(variable)
+/** 一個變數要試的值：可能求不出的多一類 {@link UNANSWERED}，一定求不出的只有它。 */
+const allClasses = (variable: Variable): readonly PointValue[] => variable.unanswered === 'always' ? [UNANSWERED] : variable.unanswered === 'maybe' ? [...classesOf(variable), UNANSWERED] : classesOf(variable)
 
-const labelOfValue = (variable: Variable, value: PointValue) => value === UNANSWERED ? 'cannot be worked out' : variable.label(value)
+/** 證不出一定求得出值的來源沒有值的那一類：不是證得出求不出，訊息要分開寫。 */
+const MAY_LACK_VALUE = 'no value (not proved to always have one)'
+const labelOfValue = (variable: Variable, value: PointValue) => value !== UNANSWERED ? variable.label(value) : variable.unanswered === 'always' ? 'cannot be worked out' : MAY_LACK_VALUE
 
 const edgeKey = (row: number, event: string) => `${row}\u0000${event}`
 

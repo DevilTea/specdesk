@@ -1,14 +1,19 @@
 import { analyzeDecisionTable, defineDecisionTable, type DecisionTable, type DecisionTableInputType, type DecisionTableRule, type DecisionTableWhen } from 'bedrock/decision'
 
+import { canonicalJsonStringify } from '../../domain/canonical-json'
 import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isRecord, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { anchorsOf, isOperationAnchor, type OperationAnchor } from './anchors'
-import { columnSourceIdentity, validateDecisionTable, localDefinitionTypes, type StoredCell, type StoredColumnSource, type StoredDecisionTable, type StoredInput, type StoredWhen, type ValueType } from './decision-table'
+import { columnSourceIdentity, validateDecisionTable, localDefinitionTypes, type StoredCell, type StoredColumnSource, type StoredCondition, type StoredDecisionTable, type StoredInput, type StoredWhen, type ValueType } from './decision-table'
 import { analysisView, compileForCheck, type DecisionTableAnalysisView, type LifecycleDomainResolver, type ResolvedColumn } from './decision-table-check'
 import { bedrockType, compileCell, compiledName, idOf, storedRegion, type StoredRegion } from './decision-table-compile'
 import { returnedColumnsOfOthers, returnedOnlyAfter } from './examples-check'
+import { alwaysHolds, definedSource } from './definedness'
 import type { ExpressionWorld } from './expression-world'
 import type { StoredOutcome } from './operation'
+import { undecidedIn } from './output-facts'
+import { referencesIn, type StatefulSource } from './state-values'
+import { notOf, TRUE } from './stored-conditions'
 import { decidingOperations, operationColumnOf, outcomeOutputsOf, rowOperations, validateOperationTable } from './operation-table'
 
 /**
@@ -227,10 +232,30 @@ async function computeCompositionFindings(world: ExpressionWorld, operationId: s
 	return [...findings, ...composedFindings(composed, overlaps, failureRules, outcomes, order, position, given, givenElsewhere, keyOf)]
 }
 
-type ComposedPieces = Readonly<{ columns: ReadonlyMap<string, ComposedColumn>; pieces: readonly Piece[]; infeasible: readonly StoredWhen[]; unchecked: boolean; incomplete?: string }>
+/** 一欄的來源求不求得出值：`maybe` 是證不出一定求得出，`always` 是證得出怎麼給值都求不出；一定求得出時沒有。 */
+export type Unanswered = 'maybe' | 'always'
+export async function unansweredSource(world: ExpressionWorld, { kind, target }: StatefulSource, lifecycles: LifecycleDomainResolver): Promise<Unanswered | undefined> {
+	const source = { [kind]: target }
+	const defined = definedSource(world, source)
+	if (defined !== TRUE && alwaysHolds(world, notOf(defined))) return 'always'
+	return defined !== TRUE || await undecidedIn(world, referencesIn(kind === 'predicate' ? source : { op: 'isPresent', args: [source] }), lifecycles) !== undefined ? 'maybe' : undefined
+}
 
-/** 合成後的表的欄、每條 Rule 給出的結果的區域和不可能的組合（`operationCompositionFindings` 和 {@link operationOutcomeRegions} 共用）。 */
-function composedPieces(world: ExpressionWorld, operationId: string, contributors: readonly Contributor[], tables: readonly RuleTable[]): ComposedPieces {
+/** 讀定義、決策表的輸出或名詞的欄（不是狀態、操作或只有文字的錨點）。 */
+export const isStatefulKind = (kind: string) => kind !== 'text' && kind !== 'lifecycle' && kind !== 'operation'
+
+/** 可能沒有答案的表合成時多的一欄（D565）：`0` 是有答案，照它的列；其他的值是沒有答案時操作可能的結果，一個值一個。`others` 是那些值。 */
+type AnswerColumn = Readonly<{ name: string; others: readonly string[] }>
+type ComposedPieces = Readonly<{ columns: ReadonlyMap<string, ComposedColumn>; pieces: readonly Piece[]; infeasible: readonly StoredWhen[]; unchecked: boolean; incomplete?: string; answers: ReadonlyMap<number, AnswerColumn> }>
+
+/**
+ * 合成後的表的欄、每條 Rule 給出的結果的區域和不可能的組合（`operationCompositionFindings` 和 {@link operationOutcomeRegions} 共用）。
+ *
+ * `unsure` 是有一欄可能求不出值的表（第幾條 Rule）：求不出時整張表沒有答案，不看它的其他欄（D565 (2)），所以要在合成之前分開，合成之後另一條 Rule 讀同一欄時就分不出是哪一條要求的。
+ * 這種表多一欄（{@link AnswerColumn}）：它的列都要求有答案；沒有答案時可能是它給得出的每一個結果，有缺口或矛盾、又沒有給成功的結果時也可能通過。每一列都給同一個結果、又沒有缺口的表有沒有答案都一樣，
+ * 當成不看任何欄。
+ */
+function composedPieces(world: ExpressionWorld, operationId: string, contributors: readonly Contributor[], tables: readonly RuleTable[], unsure: ReadonlySet<number> = new Set()): ComposedPieces {
 	const outcomes = world.operation(operationId)?.outcomes ?? []
 	const order = new Map(outcomes.map((outcome, index) => [outcome.id, index]))
 	const successes = outcomes.filter(outcome => outcome.kind === 'success')
@@ -247,6 +272,7 @@ function composedPieces(world: ExpressionWorld, operationId: string, contributor
 	/** 表有 validate 的 error 或編譯不出來（繞過服務寫的檔案，或 B 級的 error）：讀不出它給的結果的區域，不檢查被蓋掉和重疊。 */
 	let unchecked = false
 	let incomplete: string | undefined
+	const answers = new Map<number, AnswerColumn>()
 	for (const [index, contributor] of contributors.entries()) {
 		const table = tables[index]!
 		if (!table.rows) {
@@ -280,8 +306,29 @@ function composedPieces(world: ExpressionWorld, operationId: string, contributor
 			}
 			return out
 		}
+		let answered: Readonly<Record<string, StoredCell>> = {}
+		let constant = false
+		if (unsure.has(index)) {
+			const applies = (box: StoredWhen) => opColumn === undefined || !Object.hasOwn(box, opColumn) || [box[opColumn]!].flat().includes(operationId)
+			const given = [...new Set(table.rows.filter(row => row.operations.includes(operationId)).flatMap(row => typeof row.outcome === 'string' && order.has(row.outcome) ? [row.outcome] : []))]
+			const open = [...view.gaps ?? [], ...(view.contradictions ?? []).flatMap(group => group.region)].some(applies)
+			constant = given.length === 1 && !open
+			if (!constant) {
+				const passes = given.some(id => successes.some(outcome => outcome.id === id))
+				const others = [...given.map(id => id as string | undefined), ...(open && !passes ? [undefined] : [])]
+				const type = { type: 'integer', min: '0', max: String(others.length) } as const
+				const name = column(`answer:${contributor.rule}`, type, `the answer of the decision table ${world.decisionTableOf(contributor.rule)?.key ?? contributor.rule}`, { kind: 'answer', target: contributor.rule })
+				answers.set(index, { name, others: others.map((_, at) => String(at + 1)) })
+				answered = { [name]: '0' }
+				for (const [at, id] of others.entries()) {
+					if (id === undefined || (successes.length < 2 && successes[0]?.id === id)) continue
+					pieces.push({ rule: contributor.rule, outcome: id, boxes: [{ [name]: String(at + 1) }] })
+				}
+			}
+		}
 		for (const group of view.outputs?.[output] ?? []) {
-			const boxes = group.region.map(mapBox).filter((box): box is StoredWhen => box !== undefined)
+			const found = group.region.map(mapBox).filter((box): box is StoredWhen => box !== undefined)
+			const boxes = constant ? found.slice(0, 1).map(() => ({})) : found.map(box => ({ ...box, ...answered }))
 			if (boxes.length === 0) continue
 			for (const value of group.values) {
 				const outcome = outcomes.find(item => item.id === value)
@@ -293,10 +340,10 @@ function composedPieces(world: ExpressionWorld, operationId: string, contributor
 		}
 		for (const item of stored.infeasible ?? []) {
 			const box = mapBox(item.when)
-			if (box) infeasible.push(box)
+			if (box) infeasible.push({ ...box, ...answered })
 		}
 	}
-	return { columns, pieces, infeasible, unchecked, ...(incomplete === undefined ? {} : { incomplete }) }
+	return { columns, pieces, infeasible, unchecked, answers, ...(incomplete === undefined ? {} : { incomplete }) }
 }
 
 /** 合成後的 `first` 表的列（失敗的結果在前、依 `outcomes` 的順序；唯一的 `success` 是最後的預設列）、欄和分析。 */
@@ -378,9 +425,10 @@ type OutcomeColumn = Readonly<{ display: string; source: ComposedSource; type: V
 
 /**
  * 合成後選到一個結果的區域（推出的 guard 用，D463 (4)）：欄的名稱 → 它讀什麼；區域以欄的名稱寫。
- * `tables` 是決定結果的每張表和它全部的欄（沒有規則看的也算）：有一欄求不出值時，那張表沒有答案（D565）。
+ * `tables` 是決定結果的表裡，有一欄可能求不出值的（D565）：`columns` 是可能求不出的欄（沒有規則看的也算），求不出時整張表沒有答案。區域裡名稱是 `answer` 的欄說那張表有沒有答案：`0` 是有，
+ * `others` 的每一個值是沒有答案時的一種可能；區域裡沒有這一欄時，那張表有沒有答案都一樣。
  */
-export type OutcomeRegions = Readonly<{ status: 'complete'; columns: ReadonlyMap<string, OutcomeColumn>; regions: ReadonlyMap<string, StoredRegion>; tables: readonly Readonly<{ table: string; columns: readonly OutcomeColumn[] }>[] }> | Readonly<{ status: 'incomplete'; reason: string }>
+export type OutcomeRegions = Readonly<{ status: 'complete'; columns: ReadonlyMap<string, OutcomeColumn>; regions: ReadonlyMap<string, StoredRegion>; tables: readonly Readonly<{ table: string; answer: string; others: readonly string[]; columns: readonly OutcomeColumn[] }>[] }> | Readonly<{ status: 'incomplete'; reason: string }>
 
 const outcomeRegionCache = new WeakMap<ExpressionWorld, WeakMap<LifecycleDomainResolver, Map<string, Promise<OutcomeRegions>>>>()
 
@@ -406,7 +454,22 @@ async function computeOutcomeRegions(world: ExpressionWorld, operationId: string
 	const contributors = contributorsOf(world, operationId)
 	const tables: RuleTable[] = []
 	for (const contributor of contributors) tables.push(await ruleTableOf(world, lifecycles, contributor))
-	const { columns, pieces, infeasible, unchecked, incomplete } = composedPieces(world, operationId, contributors, tables)
+	/** 每張表可能求不出值的欄；讀到這個操作回傳的名詞、只有別的操作的列看的欄不算。 */
+	const unsure = new Map<number, readonly OutcomeColumn[]>()
+	for (const [index, contributor] of contributors.entries()) {
+		const { analysis } = tables[index]!
+		if (!analysis) continue
+		const decisionTable = world.decisionTableOf(contributor.rule)
+		const dropped = decisionTable ? returnedColumnsOfOthers(world, decisionTable, operationId, returnedOnlyAfter(world, operationId)) : new Set<string>()
+		const failing: OutcomeColumn[] = []
+		for (const [id, info] of analysis.resolved) {
+			if (id === analysis.opColumn || dropped.has(id) || !isStatefulKind(info.kind)) continue
+			const source = composedSource(info, analysis.source.get(id)!)
+			if (await unansweredSource(world, source as StatefulSource, lifecycles) !== undefined) failing.push({ display: info.display, source, type: info.type, label: info.label })
+		}
+		if (failing.length > 0) unsure.set(index, failing)
+	}
+	const { columns, pieces, infeasible, unchecked, incomplete, answers } = composedPieces(world, operationId, contributors, tables, new Set(unsure.keys()))
 	const key = typeof operation.data.key === 'string' ? operation.data.key : operationId
 	if (incomplete !== undefined) return { status: 'incomplete', reason: `the outcomes of the operation ${key} cannot be composed (${incomplete})` }
 	if (unchecked) return { status: 'incomplete', reason: `a decision table anchored on the operation ${key} is not valid or does not compile (validate reports why)` }
@@ -428,14 +491,32 @@ async function computeOutcomeRegions(world: ExpressionWorld, operationId: string
 	}
 	for (const outcome of successes) if (undecided.length > 0) regions.set(outcome.id, [...regions.get(outcome.id) ?? [], ...undecided])
 	for (const outcome of outcomes) if (outcome.source === 'environment') regions.set(outcome.id, [{}])
-	const deciding = contributors.flatMap((contributor, index) => {
-		const { analysis } = tables[index]!
-		if (!analysis) return []
-		const decisionTable = world.decisionTableOf(contributor.rule)
-		const dropped = decisionTable ? returnedColumnsOfOthers(world, decisionTable, operationId, returnedOnlyAfter(world, operationId)) : new Set<string>()
-		return [{ table: decisionTable?.key ?? contributor.rule, columns: [...analysis.resolved].flatMap(([id, info]) => id === analysis.opColumn || dropped.has(id) ? [] : [{ display: info.display, source: composedSource(info, analysis.source.get(id)!), type: info.type, label: info.label }]) }]
-	})
-	return { status: 'complete', columns: new Map([...columns.values()].map(item => [item.name, { display: item.display, source: item.source, type: item.value, label: item.label }])), regions, tables: deciding }
+	// 有沒有答案都一樣的結果：區域裡拿掉那一欄。
+	for (const { name, others } of answers.values()) for (const [outcome, region] of regions) regions.set(outcome, withoutAnswer(region, name, ['0', ...others]))
+	return {
+		status: 'complete',
+		columns: new Map([...columns.values()].filter(item => item.source.kind !== 'answer').map(item => [item.name, { display: item.display, source: item.source, type: item.value, label: item.label }])),
+		regions,
+		tables: [...answers].map(([index, { name, others }]) => ({ table: world.decisionTableOf(contributors[index]!.rule)?.key ?? contributors[index]!.rule, answer: name, others, columns: unsure.get(index)! })),
+	}
+}
+
+/** 區域在 `answer` 的每一個值上都一樣時，拿掉那一欄；不一樣時照舊。 */
+function withoutAnswer(region: StoredRegion, answer: string, values: readonly string[]): StoredRegion {
+	if (!region.some(box => Object.hasOwn(box, answer))) return region
+	const at = (value: string) => new Map(region.filter(box => !Object.hasOwn(box, answer) || answerHas(box[answer]!, value)).map((full) => {
+		const box = Object.fromEntries(Object.entries(full).filter(([key]) => key !== answer))
+		return [canonicalJsonStringify(box), box] as const
+	}))
+	const [first, ...rest] = values.map(at)
+	return rest.every(other => other.size === first!.size && [...other.keys()].every(key => first!.has(key))) ? [...first!.values()] : region
+}
+
+/** 「這張表的答案」那一欄（{@link AnswerColumn}）的條件包不包含一個值。 */
+export function answerHas(cell: StoredCell, value: string): boolean {
+	const number = Number(value)
+	return [cell as StoredCondition | readonly StoredCondition[]].flat().some(condition => typeof condition === 'string' ? Number(condition) === number : isRecord(condition)
+		&& Object.entries(condition).every(([op, limit]) => op === 'gt' ? number > Number(limit) : op === 'gte' ? number >= Number(limit) : op === 'lt' ? number < Number(limit) : op === 'lte' && number <= Number(limit)))
 }
 
 /**

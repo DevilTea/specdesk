@@ -30,7 +30,7 @@ import { columnReferences, outputsRead } from './output-reads'
 import { dataVersionsOf, type DataVersions } from './text-patterns'
 import { conditionDefined } from './definedness'
 import { TRUE } from './stored-conditions'
-import { boxesWithoutOpenTables, candidateRows, derivedGuards, fireEvents, lifecycleReach, lifecycleTriggers, replacementsFrom, resolveFromCandidates, stateAt, type BeforeCandidates, type GivenState, type LifecycleReach } from './operation-lifecycle'
+import { answersAllow, candidateRows, derivedKeys, derivedGuards, fireEvents, lifecycleReach, lifecycleTriggers, replacementsFrom, resolveFromCandidates, stateAt, type BeforeCandidates, type GivenState, type LifecycleReach } from './operation-lifecycle'
 import { nounsInCondition, sourceAtState } from './state-values'
 
 /**
@@ -2156,7 +2156,6 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				continue
 			}
 			const parts = pathDerived.regions.get(step.event) ?? []
-			const region = parts.flatMap(part => part.boxes)
 			const known = new Map<string, StoredInput>()
 			const missingInputs: string[] = []
 			const missing = new Set<string>()
@@ -2166,7 +2165,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			const unanswered = new Set<string>()
 			let failure: Readonly<{ failed: string; incomplete?: true }> | undefined
 			// 決定結果的表裡可能求不出值的欄，沒有規則看它也要算（D565）。
-			for (const key of new Set(parts.flatMap(part => part.boxes.length === 0 ? [] : [...part.boxes.flatMap(box => Object.keys(box)), ...part.tables.flatMap(table => [...table.failing])]))) {
+			for (const key of derivedKeys(parts)) {
 				const found = await derivedValue(key, step.index)
 				if (found === 'freeOrUnanswered') unanswered.add(key)
 				if (found === 'free' || found === 'freeOrUnanswered') open.add(key)
@@ -2185,23 +2184,25 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				const type = pathDerived.variables.get(key)?.type
 				return type?.type === 'integer' || type?.type === 'decimal' || type?.type === 'money'
 			}
-			/** 一個方塊對這一列：成立、不成立，或缺值時不知道。`open` 的欄不限。 */
+			const answers = new Set(parts.flatMap(part => part.tables.map(table => table.answer)))
+			/** 一個方塊對這一列：成立、不成立，或缺值時不知道。`open` 的欄不限；要哪張表有沒有答案由 {@link silentTables} 看。 */
 			const boxState = (box: StoredRegion[number]): 'yes' | 'no' | 'unknown' => {
 				let state: 'yes' | 'unknown' = 'yes'
 				for (const [key, cell] of Object.entries(box)) {
-					if (open.has(key)) continue
+					if (open.has(key) || answers.has(key)) continue
 					const value = known.get(key)
 					if (value === undefined) state = 'unknown'
 					else if (!cellHas(cell as StoredCell, value, numeric(key))) return 'no'
 				}
 				return state
 			}
-			/** `keys` 有一個可能求不出時，那張決定結果的表就可能沒有答案，它說的不會發生不算（D565）：不看那些表的欄時還可能發生的表。 */
+			/** `keys` 有一個可能求不出時，那張決定結果的表就可能沒有答案（D565）：要它沒有答案才可能發生的方塊用到的表。 */
 			const silentTables = (keys: ReadonlySet<string>, params: boolean) => parts.flatMap(({ boxes, tables }) => {
-				const silent = tables.map(table => ({ ...table, open: (params && table.open) || [...table.failing].some(key => keys.has(key)) })).filter(table => table.open)
-				return boxesWithoutOpenTables({ boxes, tables: silent }).some(box => boxState(box) !== 'no') ? silent.map(table => table.table) : []
+				const maybe = new Set(tables.filter(table => (params && table.open) || [...table.failing].some(key => keys.has(key))))
+				return boxes.flatMap(box => boxState(box) !== 'no' && answersAllow(box, tables, table => maybe.has(table) ? 'either' : 'answered') ? tables.filter(table => !answersAllow(box, [table], () => 'answered')).map(table => table.table) : [])
 			})
-			const states = region.map(boxState)
+			// 每張表都有答案時。
+			const states = parts.flatMap(({ boxes, tables }) => boxes.map(box => answersAllow(box, tables, () => 'answered') ? boxState(box) : 'no'))
 			if (states.includes('yes')) continue
 			if (states.includes('unknown') || silentTables(missing, false).length > 0) {
 				const entry = derivedMissing.get(step.index) ?? { event: eventName, operations: step.operations, inputs: new Set<string>(), rows: new Set<string>() }
