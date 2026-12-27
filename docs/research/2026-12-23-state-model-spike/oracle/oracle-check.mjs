@@ -3209,6 +3209,61 @@ const If = (condition, then, other) => ({ op: 'if', condition, then, else: other
   tn('合成 同步回得去', [...flow, claim({ kind: 'recoverability', when: m('sync', 'conflicted'), assert: m('sync', 'clean') })], 'holds')
 }
 
+// ═══ 引用另一個 Predicate（17 章 §1.1、§5.1、§6）：和直接寫在那裡的意思完全一樣 ═══
+{
+  const P = (...ps) => rule({ expression: { predicates: Object.fromEntries(ps.map(([k, predicate]) => [k, { predicate }])) } }), R = predicate => ({ predicate }), sys = { per: 'system' }
+  const f = noun('f', B, { initial: false, ...sys }), g = noun('g', B, { initial: false, ...sys }), set = (key, x) => [op(key, [], ok(Object.keys(x)), no()), eff(key, x)], by = (key, name) => rule({ anchors: [{ operationId: key, kind: 'condition', outcome: 'no', predicate: name }] })
+  const on = set('on', { f: L(true) }), off = set('off', { f: L(false) }), gon = set('gon', { g: L(true) })
+  // 主張整個就是一個引用；引用的引用；包在 not、any 裡
+  tn('引用 整個 assert', [f, ...on, P(['no', not(N('f'))]), claim({ kind: 'invariant', assert: R('no') })], { v: 'fails', len: 1 })
+  tn('引用 整個 never', [f, ...on, P(['yes', N('f')]), claim({ kind: 'absence', after: L(true), never: R('yes') })], { v: 'fails', len: 1 })
+  tn('引用 三層', [f, g, ...on, ...gon, P(['a', N('f')], ['b', all(R('a'), N('g'))], ['c', not(R('b'))]), claim({ kind: 'invariant', assert: R('c') })], { v: 'fails', len: 2 })
+  tn('引用 先寫用的、後寫被引用的', [f, g, ...on, ...gon, claim({ kind: 'invariant', assert: R('c') }), P(['c', not(R('b'))]), P(['b', all(N('f'), N('g'))])], { v: 'fails', len: 2 })
+  tn('引用 同一個用兩次', [f, ...on, P(['a', N('f')]), claim({ kind: 'invariant', assert: any(R('a'), not(R('a'))) })], 'holds')
+  // 條件整個是引用；引用讀到的也相關，會改它的操作要一起放（§6 第 3 點）
+  tn('引用 條件擋住', [f, g, ...gon, ...on, P(['open', N('g')], ['need', R('open')]), by('on', 'need'), claim({ kind: 'absence', after: N('f'), never: not(N('g')) })], 'holds')
+  tn('引用 條件讀到的名詞有別的操作會改', [f, g, ...gon, ...on, P(['open', N('g')], ['need', R('open')]), by('on', 'need'), claim({ kind: 'reachability', assert: N('f') })], { v: 'holds', len: 2 })
+  tn('引用 條件讀到的沒有人會改', [f, g, ...on, P(['open', N('g')], ['need', R('open')]), by('on', 'need'), claim({ kind: 'reachability', assert: N('f') })], 'fails')
+  // 兩個操作共用一個，參數蓋過存下來的值：同一個 Predicate 在 setG(g) 裡讀到的是傳進來的，在 on 裡讀到的是存著的（§1.1）
+  const shared = [f, g, ...on, op('setG', ['g'], ok(['g']), no()), eff('setG', { g: N('g') }), P(['open', N('g')]), by('on', 'open')]
+  tn('引用 參數蓋過存下來的：讀傳進來的', [...shared, by('setG', 'open'), claim({ kind: 'absence', after: N('g'), never: not(N('g')) })], 'holds') // 傳 true 才進得去，所以改不回 false
+  tn('引用 沒有蓋過的照舊讀存下來的', [...shared, by('setG', 'open'), claim({ kind: 'reachability', assert: all(N('f'), N('g')) })], { v: 'holds', len: 2 })
+  tn('引用 沒有蓋過的照舊讀存下來的：沒開過', [...shared, by('setG', 'open'), claim({ kind: 'invariant', assert: any(not(N('f')), N('g')) })], 'holds')
+  // for 的名詞在引用裡讀到的是主張的那一個值
+  const ids = noun('xs', list('id', { id: E('A', 'B'), k: B }), { initial: [], ...sys }), who = noun('who', E('A', 'B')), put = [op('put', ['who'], ok(['xs']), no()), eff('put', { xs: add({ id: N('who'), k: L(true) }) }), P(['in', has('xs', 'id', N('who'))], ['new', not(R('in'))]), by('put', 'new')]
+  tn('引用 裡面讀 for 的值', [ids, who, ...put, claim({ kind: 'reachability', for: ['who'], assert: R('in') })], { v: 'holds', len: 1 }, { size: 2 })
+  tn('引用 裡面讀 for 的值，兩個都要問', [ids, who, ...put, cond('put', eq(N('who'), { literal: { type: 'enum', value: 'A' } })), claim({ kind: 'reachability', for: ['who'], assert: R('in') })], 'fails', { size: 2 })
+  // 量詞裡引用只讀整個系統的；裡面的量詞用同一個代號也不會搞混（D556）
+  tn('引用 寫在量詞裡，裡面用同一個代號', [ids, who, ...put, P(['any', some('xs', eq(F('id'), { literal: { type: 'enum', value: 'A' } }))]), claim({ kind: 'invariant', assert: not(some('xs', all(R('any'), eq(F('id'), { literal: { type: 'enum', value: 'B' } })))) })], { v: 'fails', len: 2 }, { size: 2 })
+  // 沒有值：前面已經決定的照樣是確定，沒有決定的是不知道（§1.5），隔著引用也一樣
+  const cv = noun('cv', opt(E('x', 'y')), { initial: null, ...sys }), dv = noun('dv', E('x', 'y'), { initial: 'x', ...sys })
+  tn('引用 裡面先問有沒有值', [cv, dv, P(['same', all(o('isPresent', N('cv')), eq(N('cv'), N('dv')))]), claim({ kind: 'invariant', assert: not(R('same')) })], 'holds')
+  tn('引用 裡面沒有先問', [cv, dv, P(['same', eq(N('cv'), N('dv'))]), claim({ kind: 'invariant', assert: not(R('same')) })], 'unfinished')
+  tn('引用 外面先決定了', [cv, dv, P(['same', eq(N('cv'), N('dv'))]), claim({ kind: 'invariant', assert: any(not(o('isPresent', N('cv'))), R('same')) })], 'holds')
+  // 門檻藏在引用裡（§5.1「碰得到門檻才算數」）
+  const log = noun('log', list(undefined, { k: B }), { initial: [], ...sys }), wr = [op('wr', [], ok(['log'])), eff('wr', { log: add({ k: L(true) }) })]
+  tn('引用 裡面的門檻碰不到', [log, ...wr, P(['few', o('lte', count('log'), L(5))]), claim({ kind: 'invariant', assert: R('few') })], 'unfinished', { size: 2 })
+  tn('引用 裡面的門檻碰得到', [log, ...wr, P(['few', o('lte', count('log'), L(5))]), claim({ kind: 'invariant', assert: R('few') })], { v: 'fails', len: 6 }, { size: 6 })
+  // 決策表的輸入是 Predicate，那個 Predicate 又引用別的
+  const table = [f, g, ...gon, op('go', [], ok(['f']), no()), eff('go', { f: L(true) }), P(['open', N('g')], ['pass', R('open')]), rule({ anchors: [{ operationId: 'go', kind: 'condition' }], decisionTable: { key: 'd', inputs: ['pass'], rules: [{ when: { pass: true }, then: { result: 'ok' } }, { when: { pass: false }, then: { result: 'no' } }] } })]
+  tn('引用 決策表的輸入', [...table, claim({ kind: 'invariant', assert: any(not(N('f')), N('g')) })], 'holds')
+  tn('引用 決策表的輸入，走得到', [...table, claim({ kind: 'reachability', assert: N('f') })], { v: 'holds', len: 2 })
+  // after、until、when 裡
+  tn('引用 until', [f, g, ...on, ...off, ...gon, P(['stop', N('g')], ['start', N('f')]), claim({ kind: 'absence', after: R('start'), until: R('stop'), never: not(R('start')) })], { v: 'fails', len: 2 })
+  tn('引用 until 先停了', [f, g, ...on, ...off, ...gon, P(['stop', N('g')], ['start', N('f')]), by('off', 'stop'), claim({ kind: 'absence', after: R('start'), until: R('stop'), never: not(R('start')) })], 'holds')
+  tn('引用 recoverability', [f, ...on, ...off, P(['up', N('f')]), claim({ kind: 'recoverability', when: R('up'), assert: not(R('up')) })], 'holds')
+  tn('引用 recoverability 關不掉', [f, ...on, P(['up', N('f')]), claim({ kind: 'recoverability', when: R('up'), assert: not(R('up')) })], 'fails')
+}
+
+// ═══ 別的主體因為筆數被擋下來過時，不能說它不會走到不知道（17 章 §5.1、§5.3）═══
+{
+  const own = { per: { lifecycleId: 'c' } }, c = lc('c', 's0', { s0: { ep: 's0' } }), id = E('A', 'B'), ls = noun('ls', list('id', { id }), { initial: [], ...own }), w = noun('w', id), done = noun('done', B, { initial: false, ...own }), back = noun('back', B, { initial: false, ...own })
+  const s = [c, ls, w, done, back, op('put', ['w'], ok(['ls']), no()), eff('put', { ls: add({ id: N('w') }) }), cond('put', not(N('done'))), op('close', [], ok(['done', 'ls'])), eff('close', { done: L(true), ls: remove() }), claim({ kind: 'recoverability', when: N('done'), assert: any(N('back'), some('ls')) })]
+  tn('別的主體 筆數擋住了，後面沒有看', s, 'unfinished', { size: 1 }) // 第二次加同一個編號會不合型別，1 筆時看不到
+  tn('別的主體 看得到會走到不知道', s, 'unfinished', { size: 2 })
+  tn('別的主體 不會走到不知道', [...s.slice(0, -1), cond('put', not(has('ls', 'id', N('w')))), s.at(-1)], 'fails', { size: 2 })
+}
+
 // ═══ 名字多準備 2 個有沒有差（和多準備 0、1 個比）═══
 if (!only) {
   let diff = 0

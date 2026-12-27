@@ -3202,7 +3202,7 @@ class Judge {
     const stuck = node => { // 從這裡用可能的步驟全部看完也到不了，沒有限定
       if (maybe.has(node)) return false
       // 別的主體走到不知道之後，這一個也可能回得來（§5.1、§5.3「到不了 assert 可能成立的時刻」）
-      if (!dead.has(node)) { const r = this.reach([node], false); dead.set(node, r.all && !this.limited(r.order, false) && !this.othersBreak(node.data)) }
+      if (!dead.has(node)) { const r = this.reach([node], false); dead.set(node, r.all && !this.limited(r.order, false) && !this.othersBreak(node.data, true)) }
       return dead.get(node)
     }
     const hit = (node, e) => this.val('when', node, e) === true && this.val('assert', node, e) === false && stuck(node)
@@ -3301,11 +3301,11 @@ class Judge {
     return this.far.get(start)
   }
   // 別的主體有沒有可能走到「不知道會變成什麼」。那一步之後主張說的那一個也不知道了。
-  // 一開始的值沒寫是哪一個時（fixed、free），當成不知道
-  othersBreak(data) {
+  // 一開始的值沒寫是哪一個時（fixed、free），當成不知道。strict：別的主體因為筆數或上限被擋下來過，後面會不會走到不知道沒有看，也算可能
+  othersBreak(data, strict = false) {
     return this.outsiders(data).some(([, , starts]) => starts.every(s => {
       const g = this.outside(s)
-      return !g.complete || g.nodes.some(n => n.data.top)
+      return !g.complete || g.nodes.some(n => n.data.top || (strict && [...n.full].some(x => !x.startsWith('主體 '))))
     }))
   }
   // 別的主體各自照著期限做，能不能確定走到 ticks 個半格之後、還沒有走到不知道。走不到的話，這麼長的走法就不確定
