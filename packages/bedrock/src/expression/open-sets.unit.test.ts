@@ -362,6 +362,116 @@ describe('operators on open sets', () => {
 	})
 })
 
+describe('records with open sets that are read through a ref', () => {
+	// 修正前：對方在別的清單時 `defineExpression` 丟 Internal error；在同一份清單時不報錯，比成自己這一筆的集合。
+	const box = { type: 'record', fields: { n: INTEGER, labels: setOf(TEXT, { maxItems: 2 }) } }
+	const nouns = {
+		nodes: { type: { type: 'list', identity: 'id', maxItems: 3, fields: { id: TEXT, next: { type: 'ref', list: 'nodes' }, box, spare: { ...box, optional: true } } } },
+		links: { type: { type: 'list', maxItems: 3, fields: { to: { type: 'ref', list: 'nodes' }, maybe: { type: 'ref', list: 'nodes', optional: true }, box } } },
+		one: { type: box },
+	}
+	const field = (name: string, ...follow: string[]): Written => ({ field: name, ...(follow.length > 0 ? { follow } : {}) })
+	const box1 = (...labels: string[]): Written => ({ n: '1', labels })
+	const inputs = {
+		nodes: [
+			{ id: 'a', next: 'b', box: box1('x'), spare: box1('z') },
+			{ id: 'b', next: 'c', box: box1('y', 'x') },
+			{ id: 'c', next: 'c', box: box1('z') },
+		],
+		links: [{ to: 'a', maybe: 'b', box: box1('x', 'y') }, { to: 'b', box: box1('z') }],
+		one: box1('x', 'y'),
+	}
+	/** 清單的哪幾筆成立；求不出值時是原因。 */
+	function kept(list: 'nodes' | 'links', where: Written): Written {
+		const rows = inputs[list]
+		return rows.map((_, index) => {
+			const data = build(predicate({ op: 'exists', list, holds: where }), nouns)
+			// 一次只留一筆當成讀的那一筆，對方照樣要在。
+			const given = list === 'links' ? { ...inputs, links: [rows[index]] } : inputs
+			const { status, value, diagnostic } = (evaluateExpression(data, given) as Written).predicates.p
+			return status === 'value' ? value : diagnostic.code
+		})
+	}
+	const counted = (list: string, where: Written): Written => (evaluateExpression(build(formula(INTEGER, { op: 'count', list, where }), nouns), inputs) as Written).formulas.f.value?.value
+
+	it('compares with the item at the other end, one or more refs away', () => {
+		expect(kept('links', op('eq', field('to', 'box'), field('box'))))
+			.toEqual([false, false])
+		expect(kept('links', op('eq', field('to', 'next', 'box'), field('box'))))
+			.toEqual([true, true])
+		expect(kept('links', op('neq', field('to', 'next', 'box'), field('to', 'box'))))
+			.toEqual([true, true])
+		expect(kept('links', op('eq', field('to', 'next', 'next', 'box'), field('to', 'next', 'box'))))
+			.toEqual([false, true])
+		expect(kept('links', op('eq', noun('one'), field('to', 'next', 'box'))))
+			.toEqual([true, false])
+	})
+
+	it('does not take the item itself when the ref points into the same list', () => {
+		expect(counted('nodes', op('eq', field('next', 'box'), field('box'))))
+			.toBe('1')
+		expect(counted('nodes', op('neq', field('next', 'next', 'box'), field('box'))))
+			.toBe('2')
+		expect(counted('nodes', op('eq', field('next', 'next', 'box'), field('next', 'box'))))
+			.toBe('2')
+		expect(counted('nodes', op('eq', field('next', 'box'), noun('one'))))
+			.toBe('1')
+	})
+
+	it('also when the record is chosen or written out', () => {
+		expect(counted('nodes', op('eq', { op: 'if', condition: op('eq', field('id'), text('a')), then: field('box'), else: field('next', 'box') }, field('box'))))
+			.toBe('2')
+		expect(counted('nodes', op('eq', { op: 'coalesce', args: [field('next', 'spare'), field('next', 'box')] }, field('box'))))
+			.toBe('1')
+		expect(counted('nodes', op('eq', { record: { n: integer('1'), labels: field('next', 'box', 'labels') } }, field('next', 'box'))))
+			.toBe('3')
+	})
+
+	it('has no result when the ref or the record at the other end is not given', () => {
+		expect(kept('links', op('eq', field('maybe', 'box'), field('box'))))
+			.toEqual([true, 'VALUE_ABSENT'])
+		expect(kept('links', op('eq', field('to', 'next', 'spare'), field('box'))))
+			.toEqual(['VALUE_ABSENT', 'VALUE_ABSENT'])
+	})
+
+	it('gives the same answer as comparing the values of the inputs', () => {
+		const labels = [[], ['x'], ['y'], ['x', 'y']]
+		const same = (a: Written, b: Written): boolean => a.n === b.n && a.labels.length === b.labels.length && a.labels.every((item: string) => b.labels.includes(item))
+		const random = (() => {
+			let state = 7
+			return (below: number): number => (state = state * 48271 % 2147483647) % below
+		})()
+		const chains = [[], ['next'], ['next', 'next'], ['next', 'next', 'next']]
+		const cases = chains.flatMap(a => chains.map((b) => {
+			const read = (chain: readonly string[]): Written => chain.length === 0 ? field('box') : field(chain[0]!, ...chain.slice(1), 'box')
+			return { a, b, data: build(formula(INTEGER, { op: 'count', list: 'nodes', where: op('eq', read(a), read(b)) }), nouns) }
+		}))
+		for (let round = 0; round < 60; round++) {
+			const nodes = ['a', 'b', 'c'].map(id => ({ id, next: ['a', 'b', 'c'][random(3)]!, box: { n: String(random(2)), labels: labels[random(4)]! } }))
+			const follow = (node: Written, chain: readonly string[]): Written => chain.reduce(at => nodes.find(({ id }) => id === at.next)!, node)
+			for (const { a, b, data } of cases) {
+				expect((evaluateExpression(data, { nodes }) as Written).formulas.f.value.value, JSON.stringify({ a, b, nodes }))
+					.toBe(String(nodes.filter(node => same(follow(node, a).box, follow(node, b).box)).length))
+			}
+		}
+	})
+
+	it('proves and refutes', () => {
+		const two = { ...nouns.nodes, type: { ...nouns.nodes.type, maxItems: 2, fields: { id: { type: 'enum', values: ['a', 'b'] }, next: { type: 'ref', list: 'nodes' }, box: { type: 'record', fields: { labels: setOf(TEXT, { maxItems: 1 }) } } } } }
+		const claim = (holds: Written): Written => checkExpression(build(predicate({ op: 'forall', list: 'nodes', holds }), { nodes: two }), { kind: 'always', predicate: 'p' })
+		// 指到自己的那一筆一定相同；沒有這個條件就不一定。
+		const equal = op('eq', field('next', 'box'), field('box'))
+		expect(claim(op('any', op('neq', field('next'), field('id')), equal)))
+			.toMatchObject({ status: 'proved' })
+		const refuted = claim(equal)
+		expect(refuted)
+			.toMatchObject({ status: 'counterexample' })
+		expect(JSON.stringify(refuted))
+			.not
+			.toContain('#')
+	})
+})
+
 describe('analyses of open sets', () => {
 	const about = predicate(op('subset', noun('tags'), op('union', noun('tags'), noun('more'))))
 
