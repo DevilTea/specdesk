@@ -1,5 +1,5 @@
 // 隨機產生規格，只看驗算自己會不會壞：丟例外、反例重放不過、換一個不該有差的設定答案卻不同、時間或記憶體收不住。
-// 用法：node fuzz.mjs [第一個種子] [幾份] [總共幾毫秒]。環境變數 FEATS=1 另外印出每一種寫法出現幾份（feat.mjs）；GEN=gen、hap、ids、nums 只用那一種產生器
+// 用法：node fuzz.mjs [第一個種子] [幾份] [總共幾毫秒]。環境變數 FEATS=1 另外印出每一種寫法出現幾份（feat.mjs）；GEN=gen、hap、ids、nums、comp 只用那一種產生器
 import { truth, replay, internals } from './oracle.mjs'
 import { Tally } from './feat.mjs'
 let S = Number(process.argv[2] ?? 1)
@@ -208,14 +208,15 @@ function genNums(seed) {
   // 只看主張讀得到的數（§6）：主張沒讀、條件和 effect 也沒讀的不放
   const used = new Set(cs.flatMap(c => c.on)); for (let n = -1; n !== used.size;) { n = used.size; for (const q of ops) if (q.move.some((m, j) => m && used.has(j))) for (const j of q.guard?.on ?? []) used.add(j) }
   const rel = ops.filter(q => q.move.some((m, j) => m && used.has(j))), past = (v, j) => v[j] > cap[j] || (low !== null && v[j] < low)
-  const seen = new Map([[start.join(), start]]), hit = new Set(), up = [0, 0], down = [0, 0]
+  const seen = new Map([[start.join(), start]]), hit = new Set(), up = [0, 0], down = [0, 0], shut = new Set()
   for (const v of seen.values()) for (const q of rel) if (!q.guard || q.guard.is(v)) {
     const w = v.map((x, j) => used.has(j) && q.move[j] ? q.move[j].to ?? x + q.move[j].d : x), over = [0, 1].filter(j => used.has(j) && past(w, j))
-    for (const j of [0, 1]) if (used.has(j) && q.move[j] && (q.move[j].d !== undefined || over.includes(j))) { up[j] = Math.max(up[j], w[j] - v[j]); down[j] = Math.max(down[j], v[j] - w[j]) }
+    for (const j of [0, 1]) if (used.has(j) && q.move[j]?.to !== undefined && over.includes(j)) shut.add(j) // 設的值被擋掉過：當成放不下
+    else if (used.has(j) && q.move[j]?.d !== undefined) { up[j] = Math.max(up[j], w[j] - v[j]); down[j] = Math.max(down[j], v[j] - w[j]) }
     if (over.length) over.forEach(j => hit.add(j)); else if (seen.size < 2000 && !seen.has(w.join())) seen.set(w.join(), w)
   }
   const vs = [...seen.values()], moved = j => ops.some(q => q.move[j])
-  const met = c => !c.on.some(j => hit.has(j)) || (vs.some(c.is) && !vs.every(c.is)) || vs.some(v => c.eq(v) && c.on.every(j => !moved(j) || !past(v.map((x, i) => i === j ? x + up[j] : x), j) && !past(v.map((x, i) => i === j ? x - down[j] : x), j)))
+  const met = c => !c.on.some(j => hit.has(j)) || (vs.some(c.is) && !vs.every(c.is)) || vs.some(v => c.eq(v) && c.on.every(j => !moved(j) || !shut.has(j) && !past(v.map((x, i) => i === j ? x + up[j] : x), j) && !past(v.map((x, i) => i === j ? x - down[j] : x), j)))
   const want = seen.size >= 2000 ? null : vs.some(v => !ok(v)) ? 'fails' : cs.every(met) ? 'holds' : 'unfinished'
   return { b, timed: false, kind, want, r: { max: { a: cap[0], b: cap[1] }, min: low === null ? {} : { a: low, b: low } } }
 }
@@ -237,14 +238,74 @@ function noBoolEq(b) {
   }
   return [go(b), n]
 }
-const GENS = { gen, hap: genHap, ids: genIds, nums: genNums }
+// 合成的 Lifecycle（17 章 §2、§8.1）：兩三台小狀態圖，一個公開事件送到一兩個 member，有時包一層、有 routes、有 finalMembers。
+// 沒有 routes 和 finalMembers 時，拆成好幾份 per 指到同一個主體的 Lifecycle 說的是同一件事（split），兩種寫法不能有相反的結論
+function genComp(seed) {
+  s0 = seed * 7919 + 13; for (let i = 0; i < 5; i++) rnd()
+  const fsm = id => {
+    const names = P(0.5) ? ['s0', 's1'] : ['s0', 's1', 's2'], states = {}, end = P(0.5)
+    names.forEach((s, i) => { const on = {}; if (!(end && i === names.length - 1)) for (const e of ['x', 'y']) if (P(0.65)) on[e] = pick(names); states[s] = end && i === names.length - 1 ? { type: 'final' } : { on } })
+    if (!Object.values(states).some(q => q.on?.x)) states.s0.on.x = 's1'
+    return { kind: 'fsm', id, initial: 's0', states, emits: { g: { target: Object.values(states).flatMap(q => Object.values(q.on ?? {}))[0] } } }
+  }
+  const nest = P(0.3), wired = P(0.45), leaf = { a: fsm('a'), ...(nest ? { 'b.p': fsm('p'), 'b.q': fsm('q') } : { b: fsm('b') }) }, evOf = p => pick(['x', 'y'].filter(e => Object.values(leaf[p].states).some(q => q.on?.[e])))
+  const inner = nest ? { x: [{ member: 'p', event: evOf('b.p') }], y: P(0.5) ? [{ member: 'p', event: evOf('b.p') }, { member: 'q', event: evOf('b.q') }] : [{ member: 'q', event: evOf('b.q') }] } : null
+  const evB = () => nest ? pick(['x', 'y']) : evOf('b'), events = { ea: [{ member: 'a', event: evOf('a') }], eb: [{ member: 'b', event: evB() }], both: [{ member: 'a', event: evOf('a') }, { member: 'b', event: evB() }] }
+  const c = { key: 'c', kind: 'composition', id: 'c', defs: { A: leaf.a, B: nest ? { kind: 'composition', id: 'b', defs: { P: leaf['b.p'], Q: leaf['b.q'] }, members: { p: 'P', q: 'Q' }, events: inner, emits: { g: { member: 'p', signal: 'g' } } } : leaf.b }, members: { a: 'A', b: 'B' }, events }
+  if (wired) { if (P(0.7)) c.routes = [{ from: { member: 'a', signal: 'g' }, to: [{ member: 'b', event: evB(), ...(P(0.85) ? { optional: true } : {}) }] }]; const f = ['a', 'b'].filter(k => k === 'a' || !nest).filter(k => Object.values(leaf[k].states).some(q => q.type)); if (f.length && P(0.6)) c.finalMembers = f }
+  const deep = d => d.member === 'b' && nest ? inner[d.event].map(z => [`b.${z.member}`, z.event]) : [[d.member, d.event]], hits = e => events[e].flatMap(deep)
+  const paths = Object.keys(leaf), lcOf = p => p === 'a' ? 'a' : p.replace('.', '')
+  const st = p => ({ state: { lifecycleId: 'c', member: P(0.5) ? p : p.split('.') }, in: [pick(Object.keys(leaf[p].states))] })
+  const b = [{ kind: 'lifecycle', data: c }, { kind: 'noun', data: { key: 'f', type: { type: 'boolean' }, initial: P(0.5), per: { lifecycleId: 'c' } } }, { kind: 'noun', data: { key: 'n', type: { type: 'integer', min: '0', max: '2' }, initial: '0', per: { lifecycleId: 'c' } } }]
+  const data = () => pick([() => N('f'), () => o(pick(['lt', 'gte', 'eq']), N('n'), L(1 + ri(2)))])(), rule = (anchor, expression) => b.push({ kind: 'rule', data: { anchors: [anchor], expression } })
+  const nops = 2 + ri(2), born = P(0.4), used = new Set(), opn = []
+  for (let i = 0; i < nops; i++) {
+    const key = `op${i}`, evs = P(0.8) ? [pick(Object.keys(events))] : [], set = {}
+    if (evs.length && P(0.15)) evs.push(pick(Object.keys(events)))
+    evs.forEach(e => used.add(e)); opn.push(key)
+    if (P(0.4)) set.f = P(0.4) ? { op: 'if', condition: st(pick(paths)), then: L(true), else: N('f') } : L(P(0.6))
+    if (P(0.4) || (!evs.length && !set.f)) set.n = { op: 'if', condition: o('lt', N('n'), L(2)), then: o('add', N('n'), L(1)), else: pick([N('n'), L(0)]) }
+    b.push({ kind: 'operation', data: { key, params: [], outcomes: [{ key: 'ok', kind: 'success', changes: Object.keys(set), events: evs.map(event => ({ lifecycleId: 'c', event, ...(P(0.85) ? { whenUnavailable: 'no' } : {}) })) }, { key: 'no', kind: 'failure', changes: [] }] } })
+    if (Object.keys(set).length) rule({ operationId: key, kind: 'effect', outcome: 'ok' }, { effects: [{ outcome: 'ok', set }] })
+    // 條件只讀這個操作送不到的 member。有 routes 時從 a 送得到 b
+    const hit = new Set(evs.flatMap(hits).map(z => z[0])); if (c.routes && hit.has('a')) for (const p of paths) hit.add(p)
+    const free = paths.filter(p => !hit.has(p))
+    if (P(0.6)) { const x = free.length && P(0.6) ? st(pick(free)) : data(); rule({ operationId: key, kind: 'condition', outcome: 'no', predicate: `c${i}` }, { predicates: { [`c${i}`]: { predicate: P(0.3) ? o('not', x) : x } } }) }
+    if (P(0.35)) rule({ operationId: key, kind: 'mustRun', each: [{ lifecycleId: 'c' }], ...(P(0.3) ? { outcome: 'ok' } : {}) }, {})
+  }
+  if (born) b.push({ kind: 'operation', data: { key: 'make', params: [], outcomes: [{ key: 'ok', kind: 'success', changes: [], creates: 'c' }] } })
+  for (const e of Object.keys(events)) if (!used.has(e) && P(0.3)) rule({ lifecycleId: 'c', event: e, kind: 'condition', predicate: `v${e}` }, { predicates: { [`v${e}`]: { predicate: data() } } })
+  const atom = () => P(0.65) ? st(pick(paths)) : P(0.3) ? { happens: { operationId: pick(opn), ...(P(0.6) ? { outcome: 'ok' } : {}) } } : data(), body = () => { const x = atom(), r = rnd(); return r < 0.2 ? o('not', x) : r < 0.6 ? o(pick(['all', 'any']), x, atom()) : x }
+  const kind = pick(['invariant', 'reachability', 'absence', 'eventually', 'recoverability']), cl = kind === 'absence' ? { kind, after: st(pick(paths)), never: body() } : { kind, assert: kind === 'invariant' ? o('any', o('not', st(pick(paths))), body()) : body(), ...(['eventually', 'recoverability'].includes(kind) && P(0.6) ? { when: st(pick(paths)) } : {}) }
+  b.push({ kind: 'rule', data: { expression: { claims: { c: cl } } } })
+  // 拆開的寫法：沒有操作觸發的事件只送到一個 member 時才拆得開；routes、finalMembers 拆不開
+  let split = null
+  if (!c.routes && !c.finalMembers && Object.keys(events).every(e => used.has(e) || (hits(e).length === 1 && !Object.keys(events).some(z => z !== e && hits(z).some(h => h.join() === hits(e)[0].join()))))) {
+    const main = lcOf('a'), go = x => {
+      if (Array.isArray(x)) return x.map(go)
+      if (x === null || typeof x !== 'object') return x
+      if (x.state) return { state: { lifecycleId: lcOf([x.state.member].flat().join('.')) }, in: x.in }
+      const y = Object.fromEntries(Object.entries(x).map(([k, v]) => [k, k === 'lifecycleId' ? main : k === 'creates' ? main : go(v)]))
+      if (x.events) y.events = x.events.flatMap(e => hits(e.event).map(([p, event]) => ({ ...e, lifecycleId: lcOf(p), event })))
+      if (x.lifecycleId && x.event && x.kind) { const [[p, event]] = hits(x.event); return { ...y, lifecycleId: lcOf(p), event } }
+      return y
+    }
+    split = [...paths.map(p => ({ kind: 'lifecycle', data: { key: lcOf(p), initial: 's0', states: leaf[p].states, ...(p === 'a' ? {} : { per: { lifecycleId: main } }) } })), ...go(b.slice(1))]
+    // 沒有操作觸發、member 自己的事件在合成裡沒有公開：拆開之後不能變成環境事件，拿掉
+    const pub = new Set(Object.keys(events).flatMap(hits).map(([p, e]) => `${p} ${e}`))
+    for (const p of paths) { const z = split.find(q => q.data.key === lcOf(p)).data; z.states = Object.fromEntries(Object.entries(z.states).map(([s, q]) => [s, { ...q, on: Object.fromEntries(Object.entries(q.on ?? {}).filter(([e]) => pub.has(`${p} ${e}`))) }])) }
+  }
+  return { b, timed: false, kind, split }
+}
+const GENS = { gen, hap: genHap, ids: genIds, nums: genNums, comp: genComp }
 const tally = {}, times = [], feats = process.env.FEATS ? new Tally() : null
 let bad = 0, done = 0, boolEqs = 0
+const splits = {}
 const idStats = { listed: [0, 0], not: [0, 0] }
 const rep = (seed, msg, x) => { bad++; console.log(`種子 ${seed}：${msg}`, JSON.stringify(x)?.slice(0, 700)) }
 for (let i = 0; i < count && Date.now() - t00 < budgetMs; i++) {
   const seed = S + i
-  const { b, timed, kind, ids, want, r: own } = (GENS[process.env.GEN] ?? (seed % 3 === 0 ? genHap : seed % 7 === 5 ? genIds : seed % 7 === 1 ? genNums : gen))(seed)
+  const { b, timed, kind, ids, want, split, r: own } = (GENS[process.env.GEN] ?? (seed % 3 === 0 ? genHap : seed % 7 === 5 ? genIds : seed % 7 === 1 ? genNums : seed % 7 === 3 ? genComp : gen))(seed)
   const r1 = { subjects: 1 + (seed % 5 === 0 ? 1 : 0), max: { n: 2 }, min: { n: 0 }, size: seed % 4 === 0 ? { items: 1, log: 2 } : 1, wide: [0, 2], maxStates: 500, maxMs: 4000, maxBytes: 3e8, ...(timed ? { tickSeconds: 3600 } : {}), ...own }
   if (want) { const c = new internals.Shape(b).cone(b.at(-1).data.expression.claims.c); r1.only = { operations: [...c.ops], nouns: [...c.nouns] } } // 無關的數超出上限時不能擋住相關的（§6）
   const t = performance.now()
@@ -269,6 +330,11 @@ for (let i = 0; i < count && Date.now() - t00 < budgetMs; i++) {
   for (const extraNames of [0, 4]) { const z = truth(b, 'c', {}, { ...r1, runs: undefined, extraNames }); if (z.complete && a.complete && ((z.verdict !== a.verdict || z.verdictIfGiven !== a.verdictIfGiven) || z.vacuous !== a.vacuous)) rep(seed, `名字多 ${extraNames} 個：${z.verdict}，多 2 個：${a.verdict}`, [z.reason, a.reason]) }
   { const [b2, n] = noBoolEq(b)
     if (n) { boolEqs++; const z = truth(b2, 'c', {}, { ...r1, runs: undefined }); if (z.complete && a.complete && z.verdict !== a.verdict) rep(seed, `eq 比 boolean 換成等值的寫法：${a.verdict} 變成 ${z.verdict}（${kind}）`, [a.reason, z.reason]) } }
+  if (split) {
+    const z = truth(split, 'c', {}, { ...r1, runs: undefined }), k = z.verdict === a.verdict ? '相同' : [z.verdict, a.verdict].includes('unfinished') ? '有一邊沒查完' : '相反'
+    splits[k] = (splits[k] ?? 0) + 1
+    if (k === '相反' || (k !== '相同' && process.env.SPLIT)) rep(seed, `合成的是 ${a.verdict}，拆開是 ${z.verdict}（${kind}）`, [a.reason, z.reason])
+  }
   if (want && a.complete !== false && a.verdict !== want) rep(seed, `照文字另外算是 ${want}，驗算是 ${a.verdict}（${kind}）`, [a.reason, own])
   // D559：結論沒有列「不同的編號之間當成不會重複」時，換成看得到撞號的版本，不能有相反的確定結論
   if (ids && ['holds', 'fails'].includes(a.verdict)) {
@@ -309,5 +375,6 @@ console.log(`跑了 ${done} 份，問題 ${bad}`, JSON.stringify(tally))
 console.log('記憶體最高 MB', Math.round(process.resourceUsage().maxRSS / 1024))
 console.log('N=1 每份 ms（中位／90%／最大）', times[times.length >> 1]?.[0].toFixed(0), times[Math.floor(times.length * 0.9)]?.[0].toFixed(0), times.at(-1)?.map(x => Math.round(x)))
 console.log('eq、neq 比 boolean 換寫法比過', boolEqs, '份')
+if (Object.keys(splits).length) console.log('合成的和拆開的', JSON.stringify(splits))
 if (idStats.listed[0] + idStats.not[0]) console.log('編號：有列限定的 [一致或沒查完, 撞號時相反]', JSON.stringify(idStats.listed), '沒有列的', JSON.stringify(idStats.not))
 feats?.print()

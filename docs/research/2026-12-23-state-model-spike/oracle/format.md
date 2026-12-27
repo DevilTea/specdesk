@@ -27,6 +27,12 @@
 ## `kind: "lifecycle"`
 `{ key, initial: "<狀態>", states: { <狀態>: { on?: { <事件>: "<下一個狀態>" }, type?: "final" } } }`
 
+合成的寫 `{ key, per?, kind: "composition", defs, members, events, routes?, emits?, finalMembers? }`，欄位和 `bedrock/lifecycle` 的 Config 相同（`packages/bedrock/docs/lifecycle/README.md`「Composition」），`defs` 裡的單一狀態圖可以帶 `emits`。`lifecycle.mjs` 把走得到的每一個快照各當成一個狀態，攤平成一張單一的狀態圖：
+- 操作的 `events`、環境事件只能是根的公開事件。
+- 衝突、必要的投遞不可用、停不下來，不管主張有沒有用到，都是 `invalid`；`problems` 那一項是 `{ operation: null, outcome: null, lifecycle, problem: "lifecycle_invalid", reason }`。
+- 走得到的快照超過 20,000 個時是 `unfinished`，`complete: false`。
+- 條件、權限和當條件的決策表讀了這個操作送得到的 member，或讀了它 `creates` 建立的那一份，是 `invalid`，`problem` 是 `condition_reads_changed`（17 章 §8.1）。單一狀態圖不檢查這一項，前提是呼叫的人已經擋掉。
+
 ## `kind: "rule"`
 `{ anchors?: [...], expression?: { predicates?, formulas?, effects?, claims? }, decisionTable? }`
 - `expression.predicates[key] = { predicate: <運算式> }`、`formulas[key] = { expression: <運算式> }`。它們的 key 在整份規格共用。
@@ -46,7 +52,7 @@
 - `{ literal: { type, value } }`：整數的 `value` 是字串，布林是 `true`／`false`，期間是 `"PT1H"`，時間點是 ISO 字串。`{ absent: true }` 是沒有值。
 - `{ noun }`、`{ formula }`、`{ predicate }`：值都是 key。
 - `{ field, of }`：代號 `of` 那一筆的欄位。`{ record: { <欄位>: <運算式> } }`：一筆資料。
-- `{ state: { lifecycleId }, in: [狀態...] }`。
+- `{ state: { lifecycleId, member? }, in: [狀態...] }`。合成的一定要寫 `member`：從根往下到那張狀態圖的路徑，寫成 `"outer.inner"` 或 `["outer", "inner"]`。
 - `{ happens: { operationId, outcome?, with?: { <名詞>: <運算式> } } }`。
 - `{ op, args: [...] }`：`all`、`any`、`not`、`eq`、`neq`、`lt`、`lte`、`gt`、`gte`、`add`、`sub`、`isPresent`。
 - `{ op: "if", condition: <運算式>, then: <運算式>, else: <運算式> }`。
@@ -76,7 +82,7 @@
 - `replay` 最多 20 秒，可以用 `maxMs`、`maxBytes` 改（和 `tickSeconds` 寫在一起）。用完時回 `{ ok: false, budget: true, why }`，意思是沒有重放完，不是反例不對。
 
 ## 主體（第三版新增）
-- 名詞和 `lifecycle` 的 `data` 多一個可省略的 `per`：`{ lifecycleId: "<Lifecycle 的 key>" }`、`{ noun: "<名詞的 key>" }` 或 `"system"`。意思見 semantics.md §1.1。Lifecycle 的 `per` 可以指到另一份 Lifecycle，最多一層（指到的那一份自己沒有寫 `per`，或寫 `{ noun }`）。
+- 名詞和 `lifecycle` 的 `data` 多一個可省略的 `per`：`{ lifecycleId: "<Lifecycle 的 key>" }`、`{ noun: "<名詞的 key>" }`（也可以寫成 17 章的 `nounId`）或 `"system"`。意思見 semantics.md §1.1。Lifecycle 的 `per` 可以指到另一份 Lifecycle，最多一層（指到的那一份自己沒有寫 `per`，或寫 `{ noun }`）。
 - `mustRun` 的 `each` 除了參數，還可以有 `{ lifecycleId: "<Lifecycle 的 key>" }`。
 - 指出主體的名詞可以是選填的。「沒有」不是一個主體：不當成主張說的那一個去問，`for` 列了它也一樣；操作這次沒有給值、或挑到「沒有」時照 §1.5，步驟的參數或挑的值寫 `null`，不寫 `who`。
 - `truth(batch, claimKey, options, range)` 的 `range` 多兩個可省略的欄位：

@@ -16,6 +16,8 @@
 //
 // 三值邏輯：true / false / UNK。UNK 也是「不知道」的值。
 
+import { flatten, memberPath, reached, statesIn } from './lifecycle.mjs'
+
 export const UNK = Object.freeze({ unknown: true })
 const NOONE = '\u0000noone' // each 列了主體，這次呼叫卻沒有那一種主體：不是任何一件事
 const OTHER = '\u0000other' // 「從來沒有出現過的名字」的代表，見 things()
@@ -70,12 +72,13 @@ const CLAIM_PARTS = ['assume', 'when', 'assert', 'after', 'until', 'never']
 class Shape {
   constructor(batch) {
     this.batch = batch
-    this.nouns = new Map(); this.ops = new Map(); this.lcs = new Map(); this.rules = []
+    this.nouns = new Map(); this.ops = new Map(); this.lcs = new Map(); this.lcRaw = new Map(); this.rules = []
     this.preds = new Map(); this.forms = new Map(); this.claims = new Map()
+    const per = d => d.per?.nounId === undefined ? d : { ...d, per: { noun: d.per.nounId } } // 17 章的寫法是 nounId，這裡一直用 noun
     for (const { kind, data } of batch) {
-      if (kind === 'noun') this.nouns.set(data.key, data)
+      if (kind === 'noun') this.nouns.set(data.key, per(data))
       else if (kind === 'operation') this.ops.set(data.key, data)
-      else if (kind === 'lifecycle') this.lcs.set(data.key, data)
+      else if (kind === 'lifecycle') { this.lcs.set(data.key, per(flatten(data))); this.lcRaw.set(data.key, data) } // 合成的先攤平成一張狀態圖
       else if (kind === 'rule') {
         this.rules.push(data)
         const x = data.expression ?? {}
@@ -208,8 +211,8 @@ class Shape {
       // 「現在」是例外：列在參數也永遠是目前的時間（m.params 裡沒有它）
       const hide = new Set(m.params), picked = new Set([...m.params, ...(m.outcomes.find(o => o.key === a.outcome)?.choices ?? []).map(c => c.noun)])
       if (a.kind === 'condition' || a.kind === 'permission') {
-        if (a.predicate !== undefined) m.exprs.push({ x: { predicate: a.predicate }, al: {}, perm: a.kind === 'permission', hide })
-        else if (a.outcome === undefined && r.decisionTable) for (const i of r.decisionTable.inputs ?? []) m.exprs.push({ x: this.inputExpr(i), al: {}, perm: false, hide, cells: r.decisionTable.rules.map(q => q.when?.[i]).filter(c => c !== undefined) })
+        if (a.predicate !== undefined) m.exprs.push({ x: { predicate: a.predicate }, al: {}, perm: a.kind === 'permission', hide, cond: true })
+        else if (a.outcome === undefined && r.decisionTable) for (const i of r.decisionTable.inputs ?? []) m.exprs.push({ x: this.inputExpr(i), al: {}, perm: false, hide, cond: true, cells: r.decisionTable.rules.map(q => q.when?.[i]).filter(c => c !== undefined) })
       } else if (a.kind === 'choice') m.exprs.push({ x: { predicate: a.predicate }, al: {}, perm: false, hide: picked })
       else if (a.kind === 'mustRun') m.musts.push(a)
       else if (a.kind === 'effect') for (const e of r.expression?.effects ?? []) if (e.outcome === a.outcome) for (const [n, v] of Object.entries(e.set)) {
@@ -506,6 +509,15 @@ class Shape {
   // ── 建立主體的寫法（format.md 的 invalid）──
   problems() {
     const out = []
+    for (const l of this.lcs.values()) if (l.bad) out.push({ operation: null, outcome: null, lifecycle: l.key, problem: 'lifecycle_invalid', reason: l.bad })
+    // 條件不能讀會被這個操作改到的 member（17 章 §8.1，D503 (3)）；creates 建立的那一份整份不能讀
+    for (const m of this.info.values()) {
+      const hit = new Set(), all = new Set(m.outcomes.map(o => o.creates).filter(Boolean))
+      for (const o of m.outcomes) for (const e of o.events ?? []) if (this.lcs.get(e.lifecycleId)?.at && !this.lcs.get(e.lifecycleId).bad) for (const p of reached(this.lcRaw.get(e.lifecycleId), e.event)) hit.add(`${e.lifecycleId}\u0000${p}`)
+      for (const x of m.exprs) if (x.cond) this.visit(x.x, x.al, y => {
+        if (y.state && this.lcs.get(y.state.lifecycleId)?.at && (all.has(y.state.lifecycleId) || hit.has(`${y.state.lifecycleId}\u0000${memberPath(y.state.member)}`))) out.push({ operation: m.key, outcome: null, problem: 'condition_reads_changed' })
+      }, x.hide)
+    }
     for (const m of this.info.values()) for (const a of m.musts) for (const e of a.each ?? []) { // 還沒建立的列不出來（§3.1）
       if (typeof e !== 'string' && this.onlyNew(m, this.kindOfLc(e.lifecycleId))) out.push({ operation: m.key, outcome: null, problem: 'each_created' })
     }
@@ -1309,7 +1321,7 @@ class Model extends Shape {
       return c => Object.fromEntries(fs.map(([k, f]) => [k, f(c)]))
     }
     if (x.state) {
-      const id = x.state.lifecycleId, set = new Set(x.in)
+      const id = x.state.lifecycleId, set = new Set(statesIn(this.lcs.get(id), x))
       const kind = this.kindOfLc(id)
       return c => { const s = kind ? c.who?.[kind]?.s[id] : c.d.lc[id]; return s === undefined || isUnk(s) ? UNK : set.has(s) }
     }
@@ -2229,8 +2241,10 @@ class Model extends Shape {
       if (this.counterCap.has(n) && typeof v === 'number') v = Math.min(v, this.counterCap.get(n))
       const past = typeof v === 'number' && (v > (this.cfg.max?.[n] ?? Infinity) || v < (this.cfg.min?.[n] ?? -Infinity))
       if (past) { big = true; full.push(n) }
-      // 一次操作最多加多少、減多少（§5.1）。直接設成一個數的，超出上限時才算：不然「設成 9」被擋掉，3 也會當成還放得下
-      if (typeof v === 'number' && typeof at[n] === 'number' && (past || es?.some(e => this.adds(e.x)))) {
+      // 一次操作最多加多少、減多少（§5.1，D564 (1)）。直接設成一個數的不算；設的值超出上限被擋掉過時，一律當成放不下
+      const moves = es?.some(e => this.adds(e.x))
+      if (past && !moves) this.steps.set(n, [Infinity, Infinity])
+      else if (typeof v === 'number' && typeof at[n] === 'number' && moves) {
         const d = v - at[n], g = this.steps.get(n) ?? [0, 0]
         this.steps.set(n, [Math.max(g[0], d), Math.max(g[1], -d)])
       }
@@ -3656,7 +3670,9 @@ function truthIn(batch, claimKey, options, range, shape) {
   if (!claim) throw new Error(`沒有這條主張：${claimKey}`)
   const none = { vacuous: false, complete: true, states: 0, limits: [], guessedStart: false }
   const problems = shape.problems()
-  if (problems.length) return { verdict: 'invalid', verdictIfGiven: 'invalid', problems, reason: `建立主體的寫法不對：${problems.map(p => `${p.operation}${p.outcome === null ? '' : `.${p.outcome}`} ${p.problem}`).join('、')}`, ...none }
+  if (problems.length) return { verdict: 'invalid', verdictIfGiven: 'invalid', problems, reason: `規格不合法：${problems.map(p => p.lifecycle ? `${p.lifecycle} ${p.reason}` : `${p.operation}${p.outcome === null ? '' : `.${p.outcome}`} ${p.problem}`).join('、')}`, ...none }
+  const huge = [...shape.lcs.values()].find(l => l.huge)
+  if (huge) return { verdict: 'unfinished', verdictIfGiven: 'unfinished', reason: `${huge.key} ${huge.huge}`, ...none, complete: false }
   const missing = shape.undeclared(claim)
   if (missing.length) return { verdict: 'undeclared', verdictIfGiven: 'undeclared', missing, reason: `沒有寫屬於誰：${missing.join('、')}`, ...none }
   const about = shape.about(claim)

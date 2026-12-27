@@ -38,6 +38,7 @@ const add = (...rs) => ({ edit: { add: rs.map(r => ({ record: r })) } })
 const remove = where => ({ edit: { remove: { as: 'r', ...(where ? { where } : {}) } } })
 const change = (set, where) => ({ edit: { change: { as: 'r', set, ...(where ? { where } : {}) } } })
 const hap = (operationId, outcome, w) => ({ happens: { operationId, ...(outcome ? { outcome } : {}), ...(w ? { with: w } : {}) } })
+const If0 = c => ({ op: 'if', condition: c, then: L(true), else: L(false) })
 const st = (lifecycleId, ...states) => ({ state: { lifecycleId }, in: states })
 const list = (identity, fields, x = {}) => ({ type: 'list', identity, fields, ...x })
 
@@ -1144,6 +1145,8 @@ const S = subjects => ({ subjects })
     tn('整數門檻 往負的方向，相等的那一刻放不下了', [...one(-1), inv(o('gte', N('a'), L(-3)))], 'unfinished', { min: { a: -3 } }) // 下一步 -4 才錯，被擋掉
     // 直接設成 4 不算「加 4」：一次最多加 1，a 是 4 時還放得下 5。往下減到超出 -1 被擋過，所以要看這一條
     tn('整數門檻 設成固定的數不算加', [a, op('inc', [], ok(['a']), no()), cond('inc', o('lt', N('a'), L(4))), eff('inc', { a: plus1('a') }), op('dec', [], ok(['a'])), eff('dec', { a: minus1('a') }), op('s4', [], ok(['a'])), eff('s4', { a: L(4) }), inv(o('lte', N('a'), L(4)))], 'holds', { max: { a: 5 }, min: { a: -1 } })
+    // 設的值被擋掉過就一律當成放不下（D564 (1)）：只有 a 到 5 才設得成 9，a 是 3 時差得遠，也一樣
+    tn('整數門檻 設的值被擋掉過，一律放不下', [noun('a', int(), { initial: '3', ...sys }), op('inc', [], ok(['a']), no()), cond('inc', o('lt', N('a'), L(6))), eff('inc', { a: plus1('a') }), op('s9', [], ok(['a']), no()), cond('s9', o('gte', N('a'), L(5))), eff('s9', { a: L(9) }), inv(o('gte', N('a'), L(3)))], 'unfinished', { max: { a: 8 } })
     // never、eventually、recoverability 也看；reachability 不用；沒有拿它來比的不用；沒有被擋下來過的不用
     tn('整數門檻 never', [...one(1), claim({ kind: 'absence', after: L(true), never: eq(N('a'), L(5)) })], 'unfinished', { max: { a: 3 } })
     tn('整數門檻 recoverability', [...one(1), claim({ kind: 'recoverability', assert: o('lte', N('a'), L(5)) })], 'unfinished', { max: { a: 3 } })
@@ -2929,6 +2932,102 @@ const If = (condition, then, other) => ({ op: 'if', condition, then, else: other
   // 一直可以做、保證會做，最後會等於 true；沒有保證就不一定
   tn('boolean 最後等於 true，有保證', [...base, must('go'), claim({ kind: 'eventually', assert: eq(N('on'), L(true)) })], 'holds')
   tn('boolean 最後等於 true，沒有保證', [...base, claim({ kind: 'eventually', assert: eq(N('on'), L(true)) })], 'fails')
+}
+
+// per 的名詞寫成 nounId（17 章 §9.1 的寫法）和寫成 noun 相同
+{
+  const id = noun('who', E('A', 'B')), bad = noun('bad', B, { initial: false, per: { nounId: 'who' } })
+  tn('per 寫成 nounId', [id, bad, op('fail', ['who'], ok(['bad'])), eff('fail', { bad: L(true) }), claim({ kind: 'invariant', assert: not(N('bad')) })], { v: 'fails', len: 1 })
+}
+
+// ═══ 合成的 Lifecycle（17 章 §2、§6、§8.1；D503 (3)、D564 (3)；packages/bedrock/docs/lifecycle/README.md「Composition」）═══
+{
+  const fsm = (initial, states, emits = {}) => ({ kind: 'fsm', id: 'm', initial, states: Object.fromEntries(Object.entries(states).map(([k, on]) => [k, on === 'final' ? { type: 'final' } : { on }])), emits })
+  const comp = (key, members, x = {}) => ({ kind: 'lifecycle', data: { key, kind: 'composition', id: key, defs: Object.fromEntries(Object.entries(members).map(([k, m]) => [`D${k}`, m])), members: Object.fromEntries(Object.keys(members).map(k => [k, `D${k}`])), ...x } })
+  const m = (member, ...states) => ({ state: { lifecycleId: 'c', member }, in: states }), to = (member, event, x = {}) => ({ member, event, ...x }), sub = (key, members, x) => { const { key: _, ...d } = comp(key, members, x).data; return d }
+  const fire = (key, event, x = {}) => op(key, [], ok([], { events: [{ lifecycleId: 'c', event, whenUnavailable: 'no' }], ...x }), no())
+  const inv = assert => claim({ kind: 'invariant', assert }), reach = assert => claim({ kind: 'reachability', assert }), never = (after, x) => claim({ kind: 'absence', after, never: x })
+  // 變更集：進度 draft → review → merged，同步 clean ⇄ conflicted（外面發生）
+  const progress = fsm('draft', { draft: { submit: 'review' }, review: { merge: 'merged' }, merged: 'final' }), sync = fsm('clean', { clean: { drift: 'conflicted' }, conflicted: { resolve: 'clean' } })
+  const cs = comp('c', { progress, sync }, { events: { submit: [to('progress', 'submit')], merge: [to('progress', 'merge')], drift: [to('sync', 'drift')], resolve: [to('sync', 'resolve')] } })
+  const flow = [cs, fire('submit', 'submit'), fire('merge', 'merge')], bad = never(L(true), all(hap('merge', 'ok'), m('sync', 'conflicted')))
+  tn('合成 有衝突時不能 merge，條件讀別的 member', [...flow, cond('merge', m('sync', 'clean')), bad], 'holds')
+  tn('合成 有衝突時不能 merge，忘了寫條件', [...flow, bad], { v: 'fails', len: 3 }) // submit、drift、merge
+  tn('合成 merge 之後同步還會變', [...flow, cond('merge', m('sync', 'clean')), reach(all(m('progress', 'merged'), m('sync', 'conflicted')))], { v: 'holds', len: 3 })
+  tn('合成 沒動到的 member 不變', [cs, fire('submit', 'submit'), fire('merge', 'merge'), op('drift', [], ok([], { events: [{ lifecycleId: 'c', event: 'drift' }, { lifecycleId: 'c', event: 'resolve' }] })), reach(m('sync', 'conflicted'))], 'fails') // 同一個結果先 drift 再 resolve，中間那一刻看不到
+  tn('合成 member 寫成陣列', [...flow, claim({ kind: 'reachability', assert: { state: { lifecycleId: 'c', member: ['progress'] }, in: ['merged'] } })], { v: 'holds', len: 2 })
+  // 相關先照整份算：主張只讀同步，只推進進度的操作也算
+  {
+    const c = new internals.Shape([...flow, inv(m('sync', 'clean', 'conflicted'))]).cone(claim({ kind: 'invariant', assert: m('sync', 'clean') }).data.expression.claims.c)
+    check('合成 相關照整份 Lifecycle 算', c.ops.has('submit') && c.ops.has('merge') && c.lcs.has('c'), [...c.ops])
+  }
+  // 一個公開事件送到兩個 member：兩個都可用才可用，一起變
+  const two = fsm('off', { off: { on: 'on' }, on: {} }), both = { both: [to('a', 'on'), to('b', 'on')], b: [to('b', 'on')] }, pair = comp('c', { a: two, b: two }, { events: { both: both.both } }), pair2 = comp('c', { a: two, b: two }, { events: both })
+  const same = any(all(m('a', 'on'), m('b', 'on')), all(m('a', 'off'), m('b', 'off')))
+  tn('合成 一個事件送兩個：一起變', [pair, fire('go', 'both'), inv(same)], 'holds')
+  tn('合成 一個事件送兩個：環境事件也一起變', [pair, inv(same)], 'holds')
+  tn('合成 一個事件送兩個：真的走得到', [pair, reach(all(m('a', 'on'), m('b', 'on')))], { v: 'holds', len: 1 })
+  tn('合成 另外可以只動一個', [pair2, fire('go', 'both'), inv(same)], { v: 'fails', len: 1 })
+  tn('合成 有一個不可用就整個不可用', [pair2, fire('go', 'both'), fire('one', 'b'), never(all(m('b', 'on'), m('a', 'off')), m('a', 'on'))], 'holds')
+  tn('合成 不可用時換成 whenUnavailable', [pair2, fire('go', 'both'), fire('one', 'b'), claim({ kind: 'absence', after: all(m('b', 'on'), m('a', 'off')), never: hap('go', 'ok') })], 'holds')
+  tn('合成 不可用時真的給出 whenUnavailable', [pair2, fire('go', 'both'), fire('one', 'b'), reach(all(hap('go', 'no'), m('a', 'off')))], { v: 'holds', len: 2 })
+  // signal 經 routes 送到另一個 member
+  const src = fsm('off', { off: { on: 'on' }, on: { off: 'off' } }, { lit: { target: 'on' } }), cnt = fsm('n0', { n0: { inc: 'n1' }, n1: { inc: 'n2' }, n2: {} })
+  const wire = (x, routes = [{ from: { member: 'a', signal: 'lit' }, to: [to('n', 'inc', x)] }], more = {}) => comp('c', { a: src, n: cnt }, { events: { on: [to('a', 'on')], off: [to('a', 'off')], ...more }, routes })
+  tn('合成 routes 送到：開一次加一次', [wire({ optional: true }), fire('on', 'on'), fire('off', 'off'), inv(any(m('a', 'off'), m('n', 'n1', 'n2')))], 'holds')
+  tn('合成 routes 送到：開兩次是 2', [wire({ optional: true }), fire('on', 'on'), fire('off', 'off'), reach(m('n', 'n2'))], { v: 'holds', len: 3 })
+  tn('合成 routes 送到：只有打開才送', [wire({ optional: true }), fire('on', 'on'), fire('off', 'off'), inv(any(m('a', 'on'), m('n', 'n0', 'n1')))], { v: 'fails', len: 4 }) // on、off、on 之後 n 是 2，再 off
+  tn('合成 routes 選填的不可用就略過', [wire({ optional: true }), fire('on', 'on'), fire('off', 'off'), claim({ kind: 'recoverability', when: m('n', 'n2'), assert: m('a', 'on') })], 'holds') // 加滿之後照樣開得起來
+  tn('合成 routes 必要的不可用：不合法', [wire({}), fire('on', 'on'), fire('off', 'off'), inv(L(true))], 'invalid') // 第三次打開時送不到
+  // 兩個 routes 送給同一個 member：不去除重複，不合法
+  tn('合成 routes 重複送：不合法', [wire({}, [{ from: { member: 'a', signal: 'lit' }, to: [to('n', 'inc', { optional: true })] }, { from: { member: 'a', signal: 'lit' }, to: [to('n', 'inc', { optional: true })] }]), fire('on', 'on'), inv(L(true))], 'invalid')
+  tn('合成 公開事件送同一個 member 兩次：不合法', [comp('c', { a: src }, { events: { on: [to('a', 'on'), to('a', 'on')] } }), inv(L(true))], 'invalid')
+  // a 打開時叫 b 打開、b 打開時叫 a 關掉、a 關掉時叫 b 關掉、b 關掉時叫 a 打開：停不下來
+  const flip = fsm('off', { off: { on: 'on' }, on: { off: 'off' } }, { up: { target: 'on' }, down: { target: 'off' } }), r = (a, s, b, e) => ({ from: { member: a, signal: s }, to: [to(b, e, { optional: true })] })
+  tn('合成 停不下來：不合法', [comp('c', { a: flip, b: flip }, { events: { go: [to('a', 'on')] }, routes: [r('a', 'up', 'b', 'on'), r('b', 'up', 'a', 'off'), r('a', 'down', 'b', 'off'), r('b', 'down', 'a', 'on')] }), inv(L(true))], 'invalid')
+  tn('合成 繞一圈會停', [comp('c', { a: flip, b: flip }, { events: { go: [to('a', 'on')] }, routes: [r('a', 'up', 'b', 'on'), r('b', 'up', 'a', 'off')] }), fire('go', 'go'), claim({ kind: 'reachability', assert: all(m('a', 'on'), m('b', 'off')) })], 'fails') // a 開、b 開、a 關，中間那一刻看不到
+  tn('合成 繞一圈會停，第二次停在一半', [comp('c', { a: flip, b: flip }, { events: { go: [to('a', 'on')] }, routes: [r('a', 'up', 'b', 'on'), r('b', 'up', 'a', 'off')] }), fire('go', 'go'), inv(m('a', 'off'))], { v: 'fails', len: 2 }) // 第二次 b 已經開了，選填的略過，沒有人叫 a 關掉
+  tn('合成 繞一圈會停，b 留在開', [comp('c', { a: flip, b: flip }, { events: { go: [to('a', 'on')] }, routes: [r('a', 'up', 'b', 'on'), r('b', 'up', 'a', 'off')] }), fire('go', 'go'), reach(m('b', 'on'))], { v: 'holds', len: 1 })
+  // 同一批都看這批開始前的快照：a、b 一起打開，第二批互相叫對方關掉，兩個都關
+  tn('合成 同一批看同一份快照', [comp('c', { a: flip, b: flip }, { events: { go: [to('a', 'on'), to('b', 'on')] }, routes: [r('a', 'up', 'b', 'off'), r('b', 'up', 'a', 'off')] }), fire('go', 'go'), inv(all(m('a', 'off'), m('b', 'off')))], 'holds')
+  // final 閘門：finalMembers 都結束之後，沒列的 member 也不能再動
+  const job = fsm('run', { run: { end: 'done' }, done: 'final' }), gate = x => comp('c', { a: job, b: two }, { events: { end: [to('a', 'end')], b: [to('b', 'on')] }, ...x }), late = never(all(m('a', 'done'), m('b', 'off')), m('b', 'on'))
+  tn('合成 結束之後不收公開事件', [gate({ finalMembers: ['a'] }), fire('end', 'end'), fire('b', 'b'), late], 'holds')
+  tn('合成 結束之後環境事件也沒有', [gate({ finalMembers: ['a'] }), late], 'holds')
+  tn('合成 沒寫 finalMembers 就不會結束', [gate({}), fire('end', 'end'), fire('b', 'b'), late], { v: 'fails', len: 2 })
+  tn('合成 結束之前照樣能動', [gate({ finalMembers: ['a'] }), fire('end', 'end'), fire('b', 'b'), reach(all(m('a', 'done'), m('b', 'on')))], { v: 'holds', len: 2 })
+  tn('合成 列兩個，都結束才算', [comp('c', { a: job, b: job, d: two }, { finalMembers: ['a', 'b'], events: { a: [to('a', 'end')], b: [to('b', 'end')], d: [to('d', 'on')] } }), never(m('a', 'done'), m('d', 'on'))], { v: 'fails', len: 2 })
+  // 同一次裡已經都結束了，routes 還是先跑完：a 結束時叫 b 打開
+  const jobS = fsm('run', { run: { end: 'done' }, done: 'final' }, { over: { target: 'done' } })
+  tn('合成 結束的那一次 routes 照樣跑完', [comp('c', { a: jobS, b: two }, { finalMembers: ['a'], events: { end: [to('a', 'end')] }, routes: [{ from: { member: 'a', signal: 'over' }, to: [to('b', 'on')] }] }), fire('end', 'end'), inv(any(m('a', 'run'), m('b', 'on')))], 'holds')
+  // 包一層：裡面兩件都做完才送完成 signal，外面的 ship 才從 wait 變 sent。先做的那一件不會觸發
+  const box = sub('box', { x: job, y: job }, { finalMembers: ['x', 'y'], events: { x: [to('x', 'end')], y: [to('y', 'end')] }, emits: { packed: { final: true } } }), ship = fsm('wait', { wait: { send: 'sent' }, sent: {} })
+  const parcel = comp('c', { box, ship }, { events: { x: [to('box', 'x')], y: [to('box', 'y')] }, routes: [{ from: { member: 'box', signal: 'packed' }, to: [to('ship', 'send')] }] }), px = [parcel, fire('x', 'x'), fire('y', 'y')]
+  tn('合成 完成 signal：都做完才送', [...px, inv(any(all(m('box.x', 'done'), m('box.y', 'done'), m('ship', 'sent')), all(m('ship', 'wait'), not(all(m('box.x', 'done'), m('box.y', 'done'))))))], 'holds')
+  tn('合成 完成 signal：走得到', [...px, reach(m('ship', 'sent'))], { v: 'holds', len: 2 })
+  tn('合成 完成 signal：路徑寫成陣列', [...px, reach({ state: { lifecycleId: 'c', member: ['box', 'y'] }, in: ['done'] })], { v: 'holds', len: 1 })
+  // 同一個宣告給兩個 member：各有各的狀態；裡面的同名宣告遮住外面的
+  tn('合成 同一個宣告兩個 member 各自一份', [{ kind: 'lifecycle', data: { key: 'c', kind: 'composition', id: 'c', defs: { T: two }, members: { a: 'T', b: 'T' }, events: { a: [to('a', 'on')], b: [to('b', 'on')] } } }, fire('go', 'a'), inv(m('b', 'off'))], { v: 'fails', len: 1 }) // b 是環境事件
+  tn('合成 裡面的宣告遮住外面同名的', [{ kind: 'lifecycle', data: { key: 'c', kind: 'composition', id: 'c', defs: { T: two, I: { kind: 'composition', id: 'i', defs: { T: job }, members: { t: 'T' }, events: { end: [to('t', 'end')] } } }, members: { a: 'T', i: 'I' }, events: { end: [to('i', 'end')] } } }, reach(m('i.t', 'done'))], { v: 'holds', len: 1 })
+  // 沒有用到的宣告寫錯也是不合法
+  tn('合成 沒用到的宣告也檢查', [{ kind: 'lifecycle', data: { key: 'c', kind: 'composition', id: 'c', defs: { T: two, U: { kind: 'composition', id: 'u', defs: { T: two }, members: { a: 'T' }, events: { go: [to('a', 'on'), to('a', 'on')] } } }, members: { a: 'T' }, events: { a: [to('a', 'on')] } } }, inv(L(true))], 'invalid')
+  // 條件能讀哪些 member（D503 (3)）：送得到的不能，沿選填的 routes 送得到的也不能，creates 的整份不能；effect 可以，讀到的是之前的
+  const reads = (c, x) => [c, fire('on', 'on'), cond('on', x), inv(L(true))]
+  tn('合成 條件讀自己會改的 member', reads(wire({ optional: true }), m('a', 'off')), 'invalid')
+  tn('合成 條件讀沿 routes 送得到的 member', reads(wire({ optional: true }), m('n', 'n0')), 'invalid')
+  tn('合成 條件讀送不到的 member', [wire({ optional: true }), fire('off', 'off'), cond('off', m('n', 'n0')), inv(L(true))], 'holds') // 關掉不送 signal
+  tn('合成 條件讀 creates 建立的那一份', [pair, op('mk', [], ok([], { creates: 'c' }), no()), cond('mk', m('a', 'off')), inv(L(true))], 'invalid')
+  tn('合成 effect 讀到的是之前的狀態', [pair, noun('was', B, { initial: false, per: { lifecycleId: 'c' } }), op('go', [], ok(['was'], { events: [{ lifecycleId: 'c', event: 'both', whenUnavailable: 'no' }] }), no()), eff('go', { was: If0(m('a', 'on')) }), inv(not(N('was')))], 'holds')
+  // creates：每一個 member 都從起始狀態開始；另一份已經動過也一樣
+  const made = [pair, op('mk', [], ok([], { creates: 'c' })), fire('go', 'both')]
+  tn('合成 creates 之後從起始狀態開始', [...made, claim({ kind: 'reachability', assert: all(m('a', 'on'), m('b', 'on')) })], { v: 'holds', len: 2 })
+  tn('合成 creates 每一份各自走，不會只動一個', [...made, inv(same)], 'holds') // 別的主體和這一個沒有關係，放一個就夠
+  // 保證：一直可以做、保證會做，最後兩個都打開
+  tn('合成 保證會做：最後都打開', [pair, fire('go', 'both'), must('go', { each: [{ lifecycleId: 'c' }] }), claim({ kind: 'eventually', assert: m('b', 'on') })], 'holds')
+  tn('合成 沒有保證：不一定', [pair, fire('go', 'both'), claim({ kind: 'eventually', assert: m('b', 'on') })], 'fails')
+  // 回不去的：merged 之後同步還能變，進度不能
+  tn('合成 進度回不去', [...flow, claim({ kind: 'recoverability', when: m('progress', 'merged'), assert: m('progress', 'draft') })], { v: 'fails', len: 2 })
+  tn('合成 同步回得去', [...flow, claim({ kind: 'recoverability', when: m('sync', 'conflicted'), assert: m('sync', 'clean') })], 'holds')
 }
 
 // ═══ 名字多準備 2 個有沒有差（和多準備 0、1 個比）═══
