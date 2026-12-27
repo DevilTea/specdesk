@@ -20,9 +20,13 @@ import { invariantAnchorIndex, type InvariantAnchorIndex } from './invariant-anc
 import { lifecycleModelOf } from './lifecycle-model'
 import { membersReached } from './lifecycle-touch'
 import { compileAnchorAssume, createEvaluationMemo, effectCompositionFindings, ruleCompositionFindings, worldResources, type EvaluationMemo, type SetOfTarget } from './expression-compile'
+import { claimFindings } from './claim-check'
+import { ruleClaims as statedClaims } from './claim-format'
 import { expressionReferences, inlineTypeElements, isListChange, ruleDefinitions, ruleEffects, ruleProperties, type ExpressionReference } from './expression-format'
 import { anchorSamplingFindings, ruleSamplingFindings } from './expression-sampling'
 import { ExpressionWorld } from './expression-world'
+import { nounStateFindings, perFindings } from './noun-state-check'
+import { OUTSIDE_FIELD, PER_FIELD, perTarget } from './noun-state'
 import { borrowedIdentityIssues, holdsInnerList, loosenIssues, MAX_RECORD_DEPTH, MAX_RESOLVED_FIELDS, NOUN_IDENTITY_TYPE, NOUN_LOOSEN, NOUN_ONLY_IF, nounFieldIssue, nounFieldReferences, nounTypeElements, onlyIfIssues, refIssue, refReferences, setOfIssue, setReferences, type StoredListType } from './noun-type'
 import { checkLifecycle, lifecycleDomainResolver, lifecycleModelRefusals } from './lifecycle-check'
 import { validateLifecycleElements } from './lifecycle-elements'
@@ -36,6 +40,7 @@ import { lifecycleTriggers, operationAvailabilityFindings, operationHasCondition
 import { rankTieFindings } from './rank-ties'
 import { replaceable } from './list-map'
 import { choiceCheckFindings } from './choice-checks'
+import { createsFindings } from './operation-creates'
 import { effectResultFindings } from './effect-results'
 import { choiceAnchorFindings, choiceFindings, nounsReadByAnchor, unpickedByEffect, unsourcedNouns } from './operation-choices'
 import { effectConflictFindings, effectValueFindings, invariantProofFindings } from './operation-conclusions'
@@ -142,6 +147,12 @@ export const EXPRESSION_REF_RELATION = 'expression.ref'
  */
 export const NOUN_DEFINED_BY_RELATION = 'noun.definedBy'
 
+/**
+ * 名詞、Lifecycle 的 `per` → 主體的 Lifecycle 或名詞（17 §1.1）：結構性引用，存在、種類、軟刪除和「不能是存下來的」由 `noun-state-check.ts` 報（`noun.per_*`、`lifecycle.per_*`）。
+ */
+export const NOUN_PER_RELATION = 'noun.per'
+export const LIFECYCLE_PER_RELATION = 'lifecycle.per'
+
 /** 公式和 Predicate 的引用在衍生索引裡的關係名稱（W-03d；21 §2 的 W-03 結構性引用表）。 */
 export const EXPRESSION_REF_RELATIONS: Readonly<Record<ExpressionReference['kind'], string>> = Object.freeze({
 	noun: 'expression.noun',
@@ -154,6 +165,10 @@ export const EXPRESSION_REF_RELATIONS: Readonly<Record<ExpressionReference['kind
 	enumValue: 'expression.enumValue',
 	// `{ state, in }`（D463）：Lifecycle 和狀態的兩層解析在 Rule 的檢查（`expression-compile.ts` 的閉包）。
 	state: 'expression.state',
+	// 主張（17 §2）：`{ happens }` 的操作、`with` 和 `for` 的名詞。
+	happens: 'claim.happens',
+	with: 'claim.with',
+	subject: 'claim.for',
 })
 
 /**
@@ -163,10 +178,11 @@ export const EXPRESSION_REF_RELATIONS: Readonly<Record<ExpressionReference['kind
  */
 const EXPRESSION_REF_TARGET_KINDS: Readonly<Partial<Record<ExpressionReference['kind'], readonly string[]>>> = Object.freeze({ noun: ['noun'], list: ['noun'], typeNoun: ['noun'], formula: ['formula'], predicate: ['predicate'], output: ['decisionTableOutput'] })
 
-function extract(kind: SemanticResourceKind, resource: IndexedResource): ContributedResource {
+function extract(kind: SemanticResourceKind, resource: IndexedResource, claims: boolean): ContributedResource {
 	const data = resource.data
+	if (claims) claimsOpen.add(resource)
 	// schema 診斷只有 A 級（無法存放，只有繞過服務的檔案才會有）；B 級的資料不一致在檢查階段報（{@link dataInconsistencyFindings}，21 §4，D472）。
-	const diagnostics = validateSemanticData(kind, data, { id: resource.id, scope: 'storage' })
+	const diagnostics = validateSemanticData(kind, data, { id: resource.id, scope: 'storage', claims })
 	const elements: { id: string; kind: string; path: string }[] = []
 	const references: ContributedResource['references'][number][] = []
 	for (const relation of relationFields(kind, data)) {
@@ -197,7 +213,8 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 		for (const element of decisionTableElements(data.decisionTable)) elements.push({ id: element.id, kind: element.kind, path: `/decisionTable${element.path.slice(0, -'/id'.length) || ''}` })
 		// 公式和 Predicate（W-03d）：引用存 ID（D324），每個引用一筆結構性引用；公式、Predicate 和直接寫的 enum 值是內嵌元素。
 		for (const reference of expressionReferences(data.expression)) {
-			const allowed = EXPRESSION_REF_TARGET_KINDS[reference.kind]
+			// 主張的引用全部由 `claim-check.ts` 報：引用已刪除在那裡是 error（17 §9.2），一般規則只警告。
+			const allowed = reference.path.startsWith('/expression/claims/') ? undefined : EXPRESSION_REF_TARGET_KINDS[reference.kind]
 			const element = reference.kind === 'formula' || reference.kind === 'predicate' || reference.kind === 'output' || reference.kind === 'field' || reference.kind === 'enumValue'
 			references.push({ path: reference.path, relation: EXPRESSION_REF_RELATIONS[reference.kind], category: 'structural', target: reference.target, ...(allowed ? { allowed } : { resolvedBy: 'contributor' as const }), ...(element ? { element: true as const } : {}) })
 		}
@@ -210,6 +227,7 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 		}
 		// 性質也是帶 ID 的元素（D361）：同一個 ID 出現在兩個檔案時擋 merge，和公式、Predicate 相同（11 §2）。
 		for (const property of ruleProperties(data.expression)) elements.push({ id: property.id, kind: 'property', path: property.path })
+		for (const claim of statedClaims(data.expression)) elements.push({ id: claim.id, kind: 'claim', path: claim.path })
 		for (const element of inlineTypeElements(data.expression)) elements.push({ id: element.id, kind: element.kind === 'field' ? 'nounField' : 'enumValue', path: element.path })
 		// statement 的引用片段（F-03，21 §2〔共識：D324〕，`fragments.ts`）：每個不同的目標一筆結構性引用，位置是第一次出現的片段，
 		// 目標的存在、種類和軟刪除由 validate 照 D110、D257 判斷。
@@ -296,6 +314,7 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 			references.push({ path: reference.path, relation: NOUN_REF_RELATION, category: 'structural', target: reference.target, resolvedBy: 'contributor' })
 		for (const reference of nounFieldReferences(data.type))
 			references.push({ path: reference.path, relation: NOUN_FIELD_NOUN_RELATION, category: 'structural', target: reference.target, resolvedBy: 'contributor' })
+		references.push(...perReferences(data, NOUN_PER_RELATION))
 		const definedBy = definedByOf(data)
 		if (definedBy) references.push({ path: `/${DEFINED_BY_FIELD}/${definedBy.kind}`, relation: NOUN_DEFINED_BY_RELATION, category: 'structural', target: definedBy.target, resolvedBy: 'contributor', element: true })
 	}
@@ -310,7 +329,17 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 	}
 	// 名詞的 `key`（F-02，名稱空間，D324、D341；`names.ts`）：衍生索引的名稱索引，`validate` 報重複。
 	const names = definedNames(kind, resource.id, data)
-	return { diagnostics, references, ...(parent ? { parent } : {}), ...(names.length > 0 ? { names } : {}), ...(elements.length > 0 ? { elements } : {}) }
+	// 名詞有沒有操作會改（`noun-state-check.ts`）：只有寫了 `per` 或 `outside` 的要看。
+	const readReferrers = kind === 'noun' && (Object.hasOwn(data, PER_FIELD) || Object.hasOwn(data, OUTSIDE_FIELD)) ? { readReferrers: ['operation'] } : {}
+	// 主張讀到的名詞是不是存下來的，要看有沒有操作會改它（17 §2）。
+	const closureReferrers = kind === 'rule' && statedClaims(data.expression).length > 0 ? { closureReferrers: ['operation'] } : {}
+	return { diagnostics, references, ...readReferrers, ...closureReferrers, ...(parent ? { parent } : {}), ...(names.length > 0 ? { names } : {}), ...(elements.length > 0 ? { elements } : {}) }
+}
+
+/** `per` 的引用（沒有寫、是 `"system"` 時是空的）。 */
+function perReferences(data: JsonObject, relation: string): ContributedResource['references'] {
+	const target = perTarget(data.per)
+	return target ? [{ path: target.path, relation, category: 'structural', target: target.id, resolvedBy: 'contributor' }] : []
 }
 
 /** 操作的 `params`、`changes`、`returns` 允許的目標（名詞）和 `creates` 允許的目標（Lifecycle）。 */
@@ -337,6 +366,8 @@ async function checkOperation(resource: IndexedResource, index: DerivedIndex, co
 		for (const finding of operationAvailabilityFindings(indexWorld(index), resource.id)) found.push({ ...finding, file: resource.file, node: resource.id })
 		// 別的操作改了這個操作回傳的名詞，或反過來（D515，`operation-returns.ts`）。
 		for (const finding of [...returnedElsewhereFindings(indexWorld(index), resource.id), ...computedParamFindings(indexWorld(index), resource.id)]) found.push({ ...finding, file: resource.file, node: resource.id })
+		// `creates` 建立的是哪一個主體、`whenExists`（17 §1.2、§1.4，`operation-creates.ts`）。
+		for (const finding of createsFindings(indexWorld(index), resource.id)) found.push({ ...finding, file: resource.file, node: resource.id })
 		// 系統自己挑的值（D524，`operation-choices.ts`）。
 		for (const finding of choiceFindings(indexWorld(index), resource.id)) found.push({ ...finding, file: resource.file, node: resource.id })
 		// 列在 `changes`、`returns`、沒有寫怎麼算的名詞（`operation-returns.ts`）。
@@ -388,6 +419,8 @@ async function checkRule(resource: IndexedResource, index: DerivedIndex, context
 		for (const finding of ruleCompositionFindings(indexWorld(index), resource.id, undefined, id => setOfTarget(index, id))) found.push({ ...finding, file: resource.file, node: resource.id })
 		// 效果（D463）：兩層的引用、型別和單位，`set` 寫了有 `definedBy` 的名詞。
 		for (const finding of effectCompositionFindings(indexWorld(index), resource.id)) found.push({ ...finding, file: resource.file, node: resource.id })
+		// 主張（17 §9.2）：引用、`for`、`assume` 和 `{ happens }`。
+		for (const finding of claimFindings(indexWorld(index), resource.id)) found.push({ ...finding, file: resource.file, node: resource.id })
 	}
 	return found
 }
@@ -673,6 +706,8 @@ function diagnosticsFree(resource: IndexedResource): boolean {
 }
 
 const fullChecks = new WeakMap<IndexedResource, readonly Diagnostic[]>()
+/** 用開放主張的設定擷取的資源（{@link semanticIndexContributors} 的 `claims`，17 §9.1）；每一份設定建自己的索引，資源不共用。 */
+const claimsOpen = new WeakSet<IndexedResource>()
 
 /**
  * 節點內容兩級都檢查的結果（`validateSemanticData` 的 `'all'`），每個索引裡的資源算一次：B 級的資料不一致（{@link dataInconsistencyFindings}）和
@@ -681,7 +716,7 @@ const fullChecks = new WeakMap<IndexedResource, readonly Diagnostic[]>()
 function fullSemanticCheck(kind: SemanticResourceKind, resource: IndexedResource): readonly Diagnostic[] {
 	let found = fullChecks.get(resource)
 	if (!found) {
-		found = validateSemanticData(kind, resource.data, { id: resource.id })
+		found = validateSemanticData(kind, resource.data, { id: resource.id, claims: claimsOpen.has(resource) })
 		fullChecks.set(resource, found)
 	}
 	return found
@@ -1057,10 +1092,18 @@ function setOfTarget(index: DerivedIndex, id: string): SetOfTarget | undefined {
 	return { kind: node.kind, deleted: node.deleted, ...(resource ? { type: resource.data.type } : {}), ...(actual ? { actual } : {}) }
 }
 
+/** 名詞的 `per`、`initial`、`outside` 要讀別的資源的檢查（17 §9.2 的 B 級，`noun-state-check.ts`）。同一個 ID 有好幾份名詞檔時只檢查索引裡的第一份。 */
+function stateFieldFindings(resource: IndexedResource, index: DerivedIndex): readonly ValidationDiagnostic[] {
+	const world = indexWorld(index)
+	if (world.noun(resource.id)?.file !== resource.file) return []
+	const level = resourceDeleted(index, resource) ? 'warning' as const : 'error' as const
+	return nounStateFindings(world, resource.id, id => index.resolveTarget(id)[0]).map(finding => ({ ...finding, level, file: resource.file, node: resource.id }))
+}
+
 /** 各種語意節點自己的檢查（B 級的資料不一致另外由 {@link dataInconsistencyFindings} 報，每一種都有）。 */
 const SEMANTIC_CHECKS: Readonly<Partial<Record<SemanticResourceKind, SemanticCheck>>> = Object.freeze({
 	rule: (resource, index, context) => checkRule(resource, index, context),
-	noun: async (resource, index) => [...idLikeFindings(resource, index, 'noun'), ...setOfFindings(resource, index), ...refFindings(resource, index), ...fieldNounFindings(resource, index), ...definedByFindings(resource, index)],
+	noun: async (resource, index) => [...idLikeFindings(resource, index, 'noun'), ...setOfFindings(resource, index), ...refFindings(resource, index), ...fieldNounFindings(resource, index), ...definedByFindings(resource, index), ...stateFieldFindings(resource, index)],
 	feature: async (resource, index) => checkFeatureHints(resource, index),
 	scenario: async (resource, index, context) => [...await checkEventPath(resource, index), ...idLikeFindings(resource, index, 'scenario'), ...await checkScenarioExamples(resource, index, context)],
 	operation: async (resource, index, context) => checkOperation(resource, index, context),
@@ -1073,7 +1116,7 @@ const SEMANTIC_CHECKS: Readonly<Partial<Record<SemanticResourceKind, SemanticChe
  * 診斷碼和訊息和原本寫入拒絕時相同（`semantic.*`），帶 `node`。
  */
 function dataInconsistencyFindings(kind: SemanticResourceKind, resource: IndexedResource, index: DerivedIndex): readonly ValidationDiagnostic[] {
-	const found = dataInconsistencies(fullSemanticCheck(kind, resource), validateSemanticData(kind, resource.data, { id: resource.id, scope: 'storage' }))
+	const found = dataInconsistencies(fullSemanticCheck(kind, resource), validateSemanticData(kind, resource.data, { id: resource.id, scope: 'storage', claims: claimsOpen.has(resource) }))
 	if (found.length === 0) return []
 	const level = resourceDeleted(index, resource) ? 'warning' as const : 'error' as const
 	return found.map(item => ({ ...item, level, file: resource.file, node: resource.id }))
@@ -1082,16 +1125,22 @@ function dataInconsistencyFindings(kind: SemanticResourceKind, resource: Indexed
 /** 引用同一個名詞的其他操作也要讀（D515）：一個操作回傳的名詞，別的操作不能改它，兩邊都報（`returnedElsewhereFindings`）。 */
 const OPERATION_NOUN_REFERRERS: Readonly<Record<string, readonly string[]>> = Object.freeze(Object.fromEntries([OPERATION_PARAMS_RELATION, OPERATION_CHANGES_RELATION, OPERATION_RETURNS_RELATION, OPERATION_CHOICES_RELATION].map(relation => [relation, ['operation']])))
 
+/** `per` 指到的名詞是不是存下來的，要看有沒有操作會改它。 */
+const PER_TARGET_REFERRERS: Readonly<Record<string, readonly string[]>> = Object.freeze({ [NOUN_PER_RELATION]: ['operation'], [LIFECYCLE_PER_RELATION]: ['operation'] })
+
 /** 有 ref 指到操作改的清單的名詞，和用到那些名詞的值的資源（D519、D520）。 */
 const OPERATION_NOUN_HOLDERS = Object.freeze({ kind: 'noun', referrers: Object.freeze(['operation', 'rule', 'scenario', 'fixture']) })
 
-/** 語意節點的六個集合（`story`、`feature`、`rule`、`scenario`、`noun`、`operation`）。 */
-export const SEMANTIC_INDEX_CONTRIBUTORS: readonly IndexContributor[] = Object.freeze(SEMANTIC_RESOURCE_KINDS.map((kind) => {
+/**
+ * 語意節點的六個集合（`story`、`feature`、`rule`、`scenario`、`noun`、`operation`）。`claims` 是主張開放了沒有：產品一律不開（{@link SEMANTIC_INDEX_CONTRIBUTORS}），只有測試傳
+ * `true`（17 §9.1〔共識：D563〕）。
+ */
+export const semanticIndexContributors = ({ claims = false }: Readonly<{ claims?: boolean }> = {}): readonly IndexContributor[] => Object.freeze(SEMANTIC_RESOURCE_KINDS.map((kind) => {
 	const own = SEMANTIC_CHECKS[kind]
 	return Object.freeze({
 		kind,
 		directory: SEMANTIC_DIRECTORIES[kind],
-		extract: (resource: IndexedResource) => extract(kind, resource),
+		extract: (resource: IndexedResource) => extract(kind, resource, claims),
 		check: async (resource: IndexedResource, index: DerivedIndex, context: ValidationContext) => [...dataInconsistencyFindings(kind, resource, index), ...(own ? await own(resource, index, context) : [])],
 		...(kind === 'rule' ? { claims: ruleClaims } : kind === 'operation' ? { claims: operationClaims } : {}),
 		// 操作也是引用方（D463 (4)）：Lifecycle 的條件事件、Rule 的事件錨點和 `eventPath` 經過的事件要知道哪些操作觸發它。
@@ -1105,7 +1154,7 @@ export const SEMANTIC_INDEX_CONTRIBUTORS: readonly IndexContributor[] = Object.f
 		...(kind === 'operation' ? { checksReferrers: true, followsReferrers: true, targetReferrerKinds: OPERATION_NOUN_REFERRERS, targetHolders: { [OPERATION_CHANGES_RELATION]: OPERATION_NOUN_HOLDERS, [OPERATION_RETURNS_RELATION]: OPERATION_NOUN_HOLDERS }, checkedWithReferrers: ['scenario'] } : {}),
 		...(NAME_SOURCE_KINDS.includes(kind) ? { nameSource: true } : {}),
 		...(kind === 'rule' || kind === 'noun' || kind === 'scenario' || kind === 'operation' ? { elementSource: true } : {}),
-		...(kind === 'noun' ? { followedRelations: [NOUN_SET_OF_RELATION, NOUN_REF_RELATION, NOUN_FIELD_NOUN_RELATION, NOUN_DEFINED_BY_RELATION] } : {}),
+		...(kind === 'noun' ? { followedRelations: [NOUN_SET_OF_RELATION, NOUN_REF_RELATION, NOUN_FIELD_NOUN_RELATION, NOUN_DEFINED_BY_RELATION, NOUN_PER_RELATION], targetReferrerKinds: PER_TARGET_REFERRERS } : {}),
 		...(kind === 'rule' ? { followedRelations: [EXPRESSION_SET_OF_RELATION, EXPRESSION_REF_RELATION] } : {}),
 		// 讀進來的操作列的名詞也讀：主張切出來的內容帶著它們（`claim-slice.ts`），少一個，換出來的 ID、樣本和反例就和整個 Workspace 的驗證不同。
 		...(kind === 'operation' ? { followedRelations: [OPERATION_PARAMS_RELATION, OPERATION_CHANGES_RELATION, OPERATION_RETURNS_RELATION, OPERATION_CHOICES_RELATION] } : {}),
@@ -1115,6 +1164,8 @@ export const SEMANTIC_INDEX_CONTRIBUTORS: readonly IndexContributor[] = Object.f
 		...(kind === 'scenario' ? { targetReferrers: ['eventPath.lifecycle', EXAMPLES_REF_RELATIONS.lifecycle, EXAMPLES_OPERATION_RELATION], targetReferences: { demonstrates: [ANCHOR_RELATION, ANCHOR_PREDICATE_RELATION], [EXAMPLES_OPERATION_RELATION]: [OPERATION_EVENTS_RELATION, OPERATION_CREATES_RELATION] }, targetReferencesReferrers: [OPERATION_EVENTS_RELATION, OPERATION_CREATES_RELATION] } : {}),
 	})
 }))
+
+export const SEMANTIC_INDEX_CONTRIBUTORS: readonly IndexContributor[] = semanticIndexContributors()
 
 /**
  * 追溯矩陣 Scenario 格的「經過檢查」（11 §6〔共識：D250〕；給 P1-15 的覆蓋計算和 P1-26 的矩陣）：帶 `eventPath` 的 Scenario 重放
@@ -1154,11 +1205,14 @@ export const LIFECYCLE_INDEX_CONTRIBUTOR: IndexContributor = Object.freeze({
 		const local = validateLifecycleElements(resource.data)
 		// `derivedFrom` → 主題（P1-09，11 §7.3〔推得：D250〕）：關係，目標的存在、種類和軟刪除由 validate 照 D110、D257 判斷；Impact 不沿它擴散（D147）。
 		const references = derivedFromRefs(resource.data).flatMap((target, index) => isUuidV7(target) ? [{ path: `/${DERIVED_FROM_FIELD}/${index}`, relation: DERIVED_FROM_FIELD, category: 'relation' as const, target, allowed: DERIVED_FROM_TARGET_KINDS }] : [])
-		return { diagnostics: local.length > 0 ? local : lifecycleModelRefusals(resource.data), references }
+		return { diagnostics: local.length > 0 ? local : lifecycleModelRefusals(resource.data), references: [...references, ...perReferences(resource.data, LIFECYCLE_PER_RELATION)] }
 	},
 	// 條件事件沒有 condition Rule（P1-18，11 §7.3、§7.4，D232、D241）：要看錨定它的 Rule。
 	checksReferrers: true,
-	check: async (resource: IndexedResource, index: DerivedIndex, context: ValidationContext) => [...conditionEventFindings(resource, index, event => triggeringOperations(index, resource.id, event)), ...await lifecycleCheckFindings(resource, index, context)],
+	targetReferrerKinds: PER_TARGET_REFERRERS,
+	// 操作的 `creates` 讀到它的 `per` 指到的名詞（`operation-creates.ts` 的訊息）。
+	followedRelations: [LIFECYCLE_PER_RELATION],
+	check: async (resource: IndexedResource, index: DerivedIndex, context: ValidationContext) => [...perFindings(indexWorld(index), 'lifecycle', resource.id, resource.data.per, id => index.resolveTarget(id)[0]).map(finding => ({ ...finding, level: resource.deleted ? 'warning' as const : 'error' as const, file: resource.file, node: resource.id })), ...conditionEventFindings(resource, index, event => triggeringOperations(index, resource.id, event)), ...await lifecycleCheckFindings(resource, index, context)],
 })
 
 /** 觸發這個事件的操作（`key`）和其中有沒有 `condition`、`permission` Rule（D463 (4)：它們算條件事件的 condition Rule）。 */

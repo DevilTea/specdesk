@@ -85,6 +85,8 @@ export interface OpenedDefinition {
 	readonly locate: (path: SourcePath, exact: boolean) => { readonly path: SourcePath, readonly exact: boolean }
 	/** 這種節點代表的集合。 */
 	readonly source: (node: OpenSetNode) => SetSource
+	/** 沿 ref 讀到的 `record`，裡面 `keys` 那個位置的集合；不是沿 ref 讀的沒有。 */
+	readonly followed: (node: object) => ((keys: readonly string[]) => SetSource) | undefined
 	/** 兩個都有值的集合相同；`list` 是展開之後的一份清單。 */
 	readonly same: (a: SetSource, b: SetSource, path: SourcePath) => ExpressionPredicate
 	readonly listed: (reads: { readonly list: string, readonly run?: ExpressionRun, readonly within?: { readonly of?: string } }, path: SourcePath) => SetSource
@@ -166,6 +168,7 @@ export function openDefinition(definition: ExpressionDefinition, limits: Readonl
 	const maxNodes = limits.maxNodes * NODES_FACTOR
 	const maxDepth = limits.maxDepth * DEPTH_FACTOR
 	const sources = new WeakMap<object, SetSource>()
+	const followed = new WeakMap<object, (keys: readonly string[]) => SetSource>()
 	let built = 0
 	let total = 0
 	let aliases = 0
@@ -514,10 +517,15 @@ export function openDefinition(definition: ExpressionDefinition, limits: Readonl
 			return Object.hasOwn(node.record, key) ? setAt(node.record[key]!, rest, [...path, 'record', key], scope) : absentSet(path)
 		}
 		if ('noun' in node || 'formula' in node || 'field' in node) {
-			const inside = setOf({ ...node, follow: [...node.follow ?? [], ...keys] }, path, scope)
-			const type = typeOf(node, scope)!
-			// 整筆沒有給時裡面的集合也沒有。
-			return mayLack(type) ? chosenSet(path, present(expression(node, path, scope), path), inside, absentSet(path), () => made({ op: 'if', condition: present(expression(node, path, scope), path), then: inside.given(), else: made({ absent: true }, path) }, path), false) : inside
+			const at = (depth: number): typeof node => depth === 0 ? node : { ...node, follow: [...node.follow ?? [], ...keys.slice(0, depth)] }
+			// 整筆或中間經過的一層沒有給時，裡面的集合也沒有；作者沒有自己往裡面讀，不是讀到沒有的值。
+			return keys.reduceRight<SetSource>((inside, _, depth) => {
+				const holder = at(depth)
+				if (!mayLack(typeOf(holder, scope)!))
+					return inside
+				const given = (): ExpressionPredicate => present(expression(holder, path, scope), path)
+				return chosenSet(path, given(), inside, absentSet(path), () => made({ op: 'if', condition: given(), then: inside.given(), else: made({ absent: true }, path) }, path), false)
+			}, setOf(at(keys.length), path, scope))
 		}
 		if ('op' in node && node.op === 'if') {
 			const when = predicate(node.condition, [...path, 'condition'], scope)
@@ -646,8 +654,15 @@ export function openDefinition(definition: ExpressionDefinition, limits: Readonl
 			return made({ ...node }, path, true)
 		}
 		if ('field' in node) {
-			touched ||= holdsOpenSetType(typeOf(node, scope)!)
-			return made({ ...node, of: readFrom(node, scope).alias }, path, true)
+			const source = readFrom(node, scope)
+			const { segments, type } = walkFields(definition as DeepReadonly<ExpressionDefinition>, source, node.field, node.follow) as Extract<ReturnType<typeof walkFields>, { segments: unknown }>
+			const read = made({ ...node, of: source.alias }, path, true)
+			if (holdsOpenSetType(type)) {
+				touched = true
+				if (segments.length > 1 && !isOpenSet(type))
+					followed.set(read, keys => fromField({ ...node, follow: [...node.follow!, ...keys] }, path, scope))
+			}
+			return read
 		}
 		if ('position' in node)
 			return made({ position: reachedFrom({ of: node.position }, scope).item.alias }, path, true)
@@ -1094,6 +1109,7 @@ export function openDefinition(definition: ExpressionDefinition, limits: Readonl
 		unchanged: key => !rewritten.has(key),
 		locate,
 		source: node => sources.get(node)!,
+		followed: node => followed.get(node),
 		same: (a, b, path) => real(allOf(path, every(a, value => member(b, value)), every(b, value => member(a, value))), path),
 		listed: (reads, path) => ({ kind: 'list', path, name: reads.list, reads, given: () => givenAt(path), certain: true, sure: true }),
 	}

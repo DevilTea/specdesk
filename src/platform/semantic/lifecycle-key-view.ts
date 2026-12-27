@@ -170,6 +170,7 @@ export function lifecycleKeyView(doc: LifecycleElements): JsonObject {
 			merge: Object.fromEntries(Object.entries(doc.fold.merge).map(([fine, coarse]) => [String(key(fine)), key(coarse)])),
 		}
 	}
+	if (doc.per !== undefined) view.per = doc.per
 	if (doc.notes !== undefined) view.notes = doc.notes
 	if (doc.derivedFrom !== undefined) view.derivedFrom = [...doc.derivedFrom]
 	return view
