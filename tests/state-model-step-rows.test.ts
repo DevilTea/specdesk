@@ -10,7 +10,7 @@ import { stateAt } from '../src/platform/semantic/operation-lifecycle'
 import { hasUnknown, reachOf } from '../src/platform/semantic/state-model/moment'
 import { createStepper, type Step } from '../src/platform/semantic/state-model/step'
 import { cmp, effect, failure, FEATURE, field, int, type Json, lamp, lit, noun, operation, outcome, pair, predicated, rule, stateIndex, stateWorkspace, TEXT, yes } from './support/state-model'
-import { given, shown } from './support/state-step'
+import { covers, given, hidden, shown } from './support/state-step'
 import { rng, type Rng } from './support/random-spec'
 
 /**
@@ -102,26 +102,6 @@ const momentOf = ({ n: below, chance, pick }: Rng): Json => {
 		a: digit(), b: String(below(7) - 2), maybe: absent(digit()), color: pick(COLORS), flag: chance(0.5), box: { size: digit(), ...chance(0.5) ? { note: 'n' } : {} },
 		rows: ['x', 'y', 'z'].slice(0, below(4)).map(id => ({ id, v: digit() })), p: digit(), o: absent(digit()), s: pick(['x', 'y', 'w']), yes: chance(0.5),
 	}
-}
-
-/** 隨機把一些地方換成不知道。 */
-function hidden({ chance }: Rng, value: unknown, share: number): unknown {
-	if (chance(share)) return UNKNOWN_VALUE
-	if (Array.isArray(value)) return value.map(row => Object.fromEntries(Object.entries(row as Json).map(([name, cell]) => [name, chance(share) ? UNKNOWN_VALUE : cell])))
-	return value
-}
-/** 「知道比較少」的一步，說的有沒有包含實際的那一步。 */
-function covers(less: Step, real: Step): boolean {
-	if (less.outcome !== real.outcome) return less.kind === 'lost' && less.outcome === undefined
-	if (less.kind === 'lost') return true
-	if (real.kind === 'lost') return false
-	const fits = (known: unknown, value: unknown): boolean => {
-		if (known === UNKNOWN_VALUE) return true
-		if (Array.isArray(known)) return Array.isArray(value) && known.length === value.length && known.every((row, index) => fits(row, value[index]))
-		if (typeof known === 'object' && known !== null) return typeof value === 'object' && value !== null && Object.keys(known).length === Object.keys(value).length && Object.entries(known).every(([name, cell]) => fits(cell, (value as Json)[name]))
-		return known === value
-	}
-	return [...real.nouns].every(([noun, value]) => fits(less.nouns.get(noun), value)) && [...real.lifecycles].every(([lifecycle, row]) => fits(less.lifecycles.get(lifecycle), row))
 }
 
 let next = 0

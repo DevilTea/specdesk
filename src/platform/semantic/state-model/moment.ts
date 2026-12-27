@@ -5,7 +5,7 @@ import { compiledName } from '../decision-table-compile'
 import { definitionGraph } from '../definition-graph'
 import type { StateVariable } from '../expression-compile'
 import type { ExpressionWorld } from '../expression-world'
-import type { StoredFieldType, StoredNounType } from '../noun-type'
+import { mayLack, type StoredFieldType, type StoredNounType } from '../noun-type'
 import { lifecycleReach, stateAt, type LifecycleReach } from '../operation-lifecycle'
 import type { Reason } from './reasons'
 import { isNow, type Reads } from './reads'
@@ -39,6 +39,9 @@ export function settled(type: StoredFieldType | StoredNounType, value: unknown):
 /** 指出這種主體的參數或挑的值這次沒有值：這次呼叫沒有這種主體（17 §1.5）。 */
 export const notGiven = ({ given }: Pick<View, 'given'>, subject: string | undefined): boolean => subject !== undefined && given.get(subject) === null
 
+/** 指出這種主體的選填參數有沒有值不知道：這次呼叫可能沒有這種主體。 */
+export const mayNotBeGiven = (world: ExpressionWorld, { given }: Pick<View, 'given'>, subject: string | undefined): boolean => subject !== undefined && given.get(subject) === UNKNOWN_VALUE && mayLack(world.noun(subject)?.type)
+
 const subjectOf = (world: ExpressionWorld, noun: string): string | undefined => {
 	const owner = ownerOf(world, noun)
 	return owner.kind === 'subject' ? owner.subject : undefined
@@ -47,7 +50,8 @@ const subjectOf = (world: ExpressionWorld, noun: string): string | undefined => 
 /** 讀一個名詞（不是由定義算出的）。 */
 export function readNoun(world: ExpressionWorld, view: View, noun: string): unknown {
 	if (view.given.has(noun) && !isNow(world, noun)) return view.given.get(noun)
-	if (notGiven(view, subjectOf(world, noun)) || !view.moment.nouns.has(noun)) return UNKNOWN_VALUE
+	const subject = subjectOf(world, noun)
+	if (notGiven(view, subject) || mayNotBeGiven(world, view, subject) || !view.moment.nouns.has(noun)) return UNKNOWN_VALUE
 	return view.moment.nouns.get(noun)
 }
 
@@ -61,7 +65,8 @@ export function reachOf(world: ExpressionWorld, lifecycle: string): CompleteReac
 
 /** 一份 Lifecycle 的快照。 */
 export function readSnapshot(world: ExpressionWorld, view: View, lifecycle: string): number | ExpressionUnknown {
-	return notGiven(view, lifecycleSubject(world, lifecycle)) ? UNKNOWN_VALUE : view.moment.lifecycles.get(lifecycle) ?? UNKNOWN_VALUE
+	const subject = lifecycleSubject(world, lifecycle)
+	return notGiven(view, subject) || mayNotBeGiven(world, view, subject) ? UNKNOWN_VALUE : view.moment.lifecycles.get(lifecycle) ?? UNKNOWN_VALUE
 }
 
 /** 一份 Lifecycle 的一個 member 的狀態（編譯後的名稱）。 */
@@ -76,21 +81,28 @@ export function readState(world: ExpressionWorld, view: View, { lifecycleId, mem
 export function unknownReads(world: ExpressionWorld, view: View, reads: Pick<Reads, 'nouns' | 'given' | 'lifecycles'>, at: Omit<Reason, 'code'>): readonly Reason[] {
 	const graph = definitionGraph(world)
 	const missing = new Set<string>()
-	const nouns = [...new Set([...reads.nouns, ...reads.given])].filter((noun) => {
+	/** 有沒有給都不知道的主體。 */
+	const unsure = new Set<string>()
+	const read = [...new Set([...reads.nouns, ...reads.given])].filter((noun) => {
 		if (graph.computed(noun) && !view.given.has(noun)) return false
 		const subject = view.given.has(noun) ? undefined : subjectOf(world, noun)
 		if (notGiven(view, subject)) {
 			missing.add(subject!)
 			return false
 		}
+		if (mayNotBeGiven(world, view, subject)) {
+			unsure.add(subject!)
+			return false
+		}
 		return hasUnknown(readNoun(world, view, noun))
 	})
 	const lifecycles = [...reads.lifecycles].filter((lifecycle) => {
 		const subject = lifecycleSubject(world, lifecycle)
-		if (!notGiven(view, subject)) return readSnapshot(world, view, lifecycle) === UNKNOWN_VALUE
-		missing.add(subject!)
+		if (!notGiven(view, subject) && !mayNotBeGiven(world, view, subject)) return readSnapshot(world, view, lifecycle) === UNKNOWN_VALUE
+		;(notGiven(view, subject) ? missing : unsure).add(subject!)
 		return false
 	})
+	const nouns = [...new Set([...read, ...unsure])]
 	const others: readonly Reason[] = nouns.length + lifecycles.length > 0 || missing.size === 0
 		? [{ code: 'value_unknown', ...at, ...(nouns.length > 0 ? { nouns: nouns.sort() } : {}), ...(lifecycles.length > 0 ? { lifecycles: lifecycles.sort() } : {}) }]
 		: []

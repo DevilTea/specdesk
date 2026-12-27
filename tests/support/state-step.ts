@@ -8,6 +8,7 @@ import type { StoredFieldType, StoredNounType } from '../../src/platform/semanti
 import type { Truth } from '../../src/platform/semantic/state-model/evaluate'
 import type { Reason } from '../../src/platform/semantic/state-model/reasons'
 import { createStepper, type Step } from '../../src/platform/semantic/state-model/step'
+import type { Rng } from './random-spec'
 import { FEATURE, type Json, stateIndex, stateWorkspace } from './state-model'
 
 // 「一次呼叫會怎樣」（17 §1.4、§1.5）的測試共用的：用名稱寫時刻、參數和挑的值，每一種可能寫成一行。
@@ -50,6 +51,8 @@ export type Asked = Readonly<{
 	picks?: Readonly<Record<string, readonly Json[]>>
 	some?: true
 	exists?: (value: unknown) => Truth
+	/** 同一種主體裡 `now` 沒有給值的每一個存的這個名詞；沒有列的是沒有全部放進來。 */
+	others?: Readonly<Record<string, readonly unknown[]>>
 	nouns?: readonly string[]
 }>
 
@@ -67,11 +70,12 @@ export async function stepSpace(cleanup: string[], operations: readonly Semantic
 	const names = new Map(Object.entries(space.ids).map(([alias, id]) => [id, alias.slice(4)]))
 	const id = (name: string) => space.ids[`tmp:${name}`]!
 	const values = (written: Json = {}) => new Map(Object.entries(written).map(([key, value]) => [id(key), given(world.noun(id(key))!.type!, value)]))
-	const raw = (operation: string, { now, at = {}, params, picks, some, exists, nouns }: Asked = {}) => createStepper(world, nouns ? { nouns: new Set(nouns.map(id)) } : {})({
+	const raw = (operation: string, { now, at = {}, params, picks, some, exists, others, nouns }: Asked = {}) => createStepper(world, nouns ? { nouns: new Set(nouns.map(id)) } : {})({
 		operation: id(operation),
 		moment: { nouns: values(now), lifecycles: new Map(Object.entries(at).map(([key, row]) => [id(key), row === U ? UNKNOWN_VALUE : row as number])) },
 		params: values(params),
 		...(picks ? { picks: outcome => ({ options: (picks[outcome.key] ?? []).map(item => ({ values: values(item) })), complete: !some }) } : {}),
+		...(others ? { others: noun => others[names.get(noun)!]?.map(value => given(world.noun(noun)!.type!, value)) } : {}),
 		...(exists ? { exists: (_, value) => exists(value) } : {}),
 	})
 	const outcomes = new Map(world.operations().flatMap(operation => operation.outcomes.map(outcome => [outcome.id, outcome.key])))
@@ -91,4 +95,24 @@ export async function stepSpace(cleanup: string[], operations: readonly Semantic
 			return [...what, ...(step.doubts.length > 0 ? [`~ ${because(step.doubts)}`] : [])].join(' ')
 		}).sort(),
 	}
+}
+
+/** 隨機把一些地方換成不知道。 */
+export function hidden({ chance }: Rng, value: unknown, share: number): unknown {
+	if (chance(share)) return UNKNOWN_VALUE
+	if (Array.isArray(value)) return value.map(row => Object.fromEntries(Object.entries(row as Json).map(([name, cell]) => [name, chance(share) ? UNKNOWN_VALUE : cell])))
+	return value
+}
+/** 「知道比較少」的一步，說的有沒有包含實際的那一步。 */
+export function covers(less: Step, real: Step): boolean {
+	if (less.outcome !== real.outcome) return less.kind === 'lost' && less.outcome === undefined
+	if (less.kind === 'lost') return true
+	if (real.kind === 'lost') return false
+	const fits = (known: unknown, value: unknown): boolean => {
+		if (known === UNKNOWN_VALUE) return true
+		if (Array.isArray(known)) return Array.isArray(value) && known.length === value.length && known.every((row, index) => fits(row, value[index]))
+		if (typeof known === 'object' && known !== null) return typeof value === 'object' && value !== null && Object.keys(known).length === Object.keys(value).length && Object.entries(known).every(([name, cell]) => fits(cell, (value as Json)[name]))
+		return known === value
+	}
+	return [...real.nouns].every(([noun, value]) => fits(less.nouns.get(noun), value)) && [...real.lifecycles].every(([lifecycle, row]) => fits(less.lifecycles.get(lifecycle), row))
 }

@@ -1,12 +1,13 @@
 import { UNKNOWN_VALUE, type ExpressionUnknown } from 'bedrock/expression'
 
 import type { ExpressionWorld } from '../expression-world'
+import { mayLack } from '../noun-type'
 import type { StoredOutcome } from '../operation'
 import { firstUnavailable, fireEvents } from '../operation-lifecycle'
 import { chooseOutcomes } from './choose'
-import { compileEffects, type Effects } from './effects'
+import { compileEffects, type CompiledEffects } from './effects'
 import { createEvaluator, type Truth } from './evaluate'
-import { notGiven, reachOf, readSnapshot, unknownReads, type Moment, type View } from './moment'
+import { mayNotBeGiven, notGiven, reachOf, readSnapshot, unknownReads, type Moment, type View } from './moment'
 import { operationParts, type OperationParts, type OutcomePart } from './parts'
 import { distinctReasons, type Reason } from './reasons'
 import { lifecycleSubject, operationTouches, ownerOf } from './subjects'
@@ -26,9 +27,18 @@ export type Call = Readonly<{
 	picks?: (outcome: StoredOutcome) => Picks
 	/** 用名詞指出來的主體已經有了沒有；結果要建立它時才會問。`fresh` 挑的一定還沒有，也由呼叫端回答。 */
 	exists?: (subject: string, value: unknown) => Truth
+	/**
+	 * 同一種主體裡，**`moment` 沒有給值的每一個**，存的這個名詞做這一步之前的值（`moment` 沒有列這個名詞時，就是每一個）。操作讓清單少一筆時，要看它們存的 `ref` 還指不指得到（D573 (2)）。
+	 * 那種主體沒有全部放進來時回 undefined；沒有給這個函式也一樣，一律多算一步「不知道會變成什麼」。
+	 */
+	others?: (noun: string) => readonly unknown[] | undefined
 }>
 
-/** `complete` 是值全部列出來了；沒有全部列出來時，挑不挑得到可能看不出來。 */
+/**
+ * `complete` 是值全部列出來了；沒有全部列出來時，挑不挑得到可能看不出來。
+ *
+ * 有挑得到的、又沒有全部列出來時，**沒列的值會走到哪裡不會出現在答案裡**，也沒有標：由呼叫端記住少試了值（17 §5.1「只試了幾個值」），不能當成全部的走法。
+ */
 export type Picks = Readonly<{ options: readonly Pick[]; complete: boolean }>
 /** 挑的一組值。`moment` 是挑了之後才知道碰到誰時，限制和 `effect` 讀到的時刻；`doubts` 是這一組能不能挑本來就不確定的原因。 */
 export type Pick = Readonly<{ values: ReadonlyMap<string, unknown>; moment?: Moment; doubts?: readonly Reason[] }>
@@ -62,7 +72,7 @@ const NO_PICKS: Picks = { options: [], complete: false }
  */
 export function createStepper(world: ExpressionWorld, { nouns }: Readonly<{ nouns?: ReadonlySet<string> }> = {}): Stepper {
 	const evaluator = createEvaluator(world)
-	const compiled = new Map<string, ((view: View) => Effects) | undefined>()
+	const compiled = new Map<string, CompiledEffects | undefined>()
 	const effectsOf = (operation: string, part: OutcomePart) => {
 		const { id } = part.outcome
 		if (!compiled.has(id)) compiled.set(id, compileEffects(world, evaluator, operation, part, nouns))
@@ -95,11 +105,13 @@ export function createStepper(world: ExpressionWorld, { nouns }: Readonly<{ noun
 				if (value === null) return [lost([{ code: 'subject_not_given', ...at, noun: named! }], more, picked)]
 				const exists = value === UNKNOWN_VALUE ? 'unknown' : call.exists?.(named!, value) ?? 'unknown'
 				const unsure: readonly Reason[] = exists === 'unknown' ? [...more, { code: 'value_unknown', ...at, nouns: [named!] }] : more
+				// 選填的，不知道這次有沒有給。
+				const absent = value === UNKNOWN_VALUE && mayLack(world.noun(named!)?.type) ? [lost([{ code: 'subject_not_given', ...at, noun: named! }], unsure, picked)] : []
 				const taken = parts.operation.outcomes.find(item => item.id === outcome.whenExists)
 				const replaced = (): Finished => taken
 					? { step: { kind: 'done', outcome: taken.id, doubts: distinctReasons([...doubts, ...unsure]), picked: NOTHING, nouns: NOTHING, why: NOTHING, lifecycles: NOTHING }, selected: { outcome: taken, doubts: [...before, ...unsure] } }
 					: lost([{ code: 'exists_unhandled', ...at }], unsure)
-				return [...exists === false ? [] : [replaced()], ...exists === true ? [] : go(unsure).map(item => ({ ...item, selected: { outcome, doubts: [...before, ...unsure] } }))]
+				return [...absent, ...exists === false ? [] : [replaced()], ...exists === true ? [] : go(unsure).map(item => ({ ...item, selected: { outcome, doubts: [...before, ...unsure] } }))]
 			}
 			const known = (items: readonly Finished[]): readonly Finished[] => named === undefined ? items.map(item => ({ ...item, selected: { outcome, doubts: before } })) : items
 			const make = (more: readonly Reason[], picked: ReadonlyMap<string, unknown>, moment: Moment) => done({ part, doubts: distinctReasons([...doubts, ...more]), picked, view: { moment, given: new Map([...call.params, ...picked]) }, created })
@@ -125,21 +137,26 @@ export function createStepper(world: ExpressionWorld, { nouns }: Readonly<{ noun
 		}
 
 		/** 挑好了，也確定（或當成）還沒有：算 `effect`，走事件。 */
-		const done = ({ part, doubts, picked, view: seen, created }: Readonly<{ part: OutcomePart; doubts: readonly Reason[]; picked: ReadonlyMap<string, unknown>; view: View; created: string | undefined }>): readonly Finished[] => {
+		const done = ({ part, doubts: before, picked, view: seen, created }: Readonly<{ part: OutcomePart; doubts: readonly Reason[]; picked: ReadonlyMap<string, unknown>; view: View; created: string | undefined }>): readonly Finished[] => {
 			const { outcome } = part
 			const at = { operation: call.operation, outcome: outcome.id }
-			const lost = (reasons: readonly Reason[], more: readonly Reason[] = []): Finished => ({ step: { kind: 'lost', outcome: outcome.id, doubts: distinctReasons([...doubts, ...more]), reasons, picked } })
 			// 結果用到的主體，這次沒有給。
 			const used = [...outcome.changes.flatMap((noun) => {
 				const owner = ownerOf(world, noun)
 				return owner.kind === 'subject' ? [owner.subject] : []
 			}), ...(outcome.events ?? []).flatMap(event => lifecycleSubject(world, event.lifecycleId) ?? []), ...created === undefined ? [] : [created]]
 			const missing = [...new Set(used)].filter(subject => notGiven(seen, subject))
-			if (missing.length > 0) return [lost(missing.map(noun => ({ code: 'subject_not_given', ...at, noun })))]
+			// 不知道有沒有給的：可能沒有給，兩步都只算可能。
+			const unsure = [...new Set(used)].filter(subject => mayNotBeGiven(world, seen, subject))
+			const doubts = unsure.length > 0 ? distinctReasons([...before, { code: 'value_unknown', ...at, nouns: unsure.sort() }]) : before
+			const lost = (reasons: readonly Reason[], more: readonly Reason[] = []): Finished => ({ step: { kind: 'lost', outcome: outcome.id, doubts: distinctReasons([...doubts, ...more]), reasons, picked } })
+			const notHere = (subjects: readonly string[]) => lost(subjects.map(noun => ({ code: 'subject_not_given', ...at, noun })))
+			if (missing.length > 0) return [notHere(missing)]
+			const absent = unsure.length > 0 ? [notHere(unsure)] : []
 			const effects = effectsOf(call.operation, part)
-			if (!effects) return [lost([{ code: 'spec_invalid', ...at }])]
-			const { values, why, outside, mayOutside, doubts: conflicts } = effects(seen)
-			if (outside.length > 0) return [lost(outside, conflicts)]
+			if (!effects) return [...absent, lost([{ code: 'spec_invalid', ...at }])]
+			const { values, why, outside, mayOutside, doubts: conflicts } = effects(seen, call.others)
+			if (outside.length > 0) return [...absent, lost(outside, conflicts)]
 			const lifecycles = new Map<string, number | ExpressionUnknown>()
 			for (const [lifecycle, events] of eventsOf(outcome)) {
 				const start = startOf(world, seen, lifecycle, created)
@@ -149,7 +166,7 @@ export function createStepper(world: ExpressionWorld, { nouns }: Readonly<{ noun
 			}
 			const open = [...conflicts, ...mayOutside]
 			const step: Step = { kind: 'done', outcome: outcome.id, doubts: distinctReasons([...doubts, ...open]), picked, nouns: values, why, lifecycles, ...outcome.creates === undefined ? {} : { created: outcome.creates } }
-			return [{ step }, ...mayOutside.length > 0 ? [lost(mayOutside, open)] : []]
+			return [...absent, { step }, ...mayOutside.length > 0 ? [lost(mayOutside, open)] : []]
 		}
 
 		const selected = chosen.flatMap(item => replacements(world, parts, view, item.outcome, item.doubts)).flatMap(finish)

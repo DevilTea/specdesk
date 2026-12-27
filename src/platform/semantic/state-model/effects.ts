@@ -13,11 +13,11 @@ import { refReferences, type StoredFieldType, type StoredListType, type StoredNo
 import { TRUE } from '../stored-conditions'
 import type { Evaluator } from './evaluate'
 import { alwaysFits } from './fits'
-import { hasUnknown, settled, unknownReads, type View } from './moment'
+import { hasUnknown, notGiven, settled, unknownReads, type View } from './moment'
 import type { EffectPart, OutcomePart } from './parts'
 import { mergeReads } from './reads'
 import { distinctReasons, type Reason } from './reasons'
-import { ownerOf } from './subjects'
+import { operationTouches, ownerOf } from './subjects'
 
 /**
  * 一個結果的 `effect` 做完之後（17 §1.4 第 6 點、§1.5〔共識：D555、D570〕）：全部用操作之前的值算，一次寫入。
@@ -35,6 +35,10 @@ export type Effects = Readonly<{
 	doubts: readonly Reason[]
 }>
 
+/** `others` 是同一種主體裡 `moment` 沒有給值的每一個存的這個名詞，沒有全部放進來時是 undefined（`step.ts` 的 `Call`）。 */
+type Others = ((noun: string) => readonly unknown[] | undefined) | undefined
+export type CompiledEffects = (view: View, others?: Others) => Effects
+
 type Place = Readonly<{ operation: string; outcome: string }>
 const STEP = 'step'
 const pairName = (index: number): string => `pair${index}`
@@ -42,7 +46,7 @@ const pairName = (index: number): string => `pair${index}`
 /**
  * 編譯一個結果的 `effect` 一次，對很多個時刻套用。`nouns` 是要看的名詞，沒有給時是全部；其他的改了什麼都不算。編譯不過、或好幾個 `effect` 合不起來時（A、B 級的錯）是 undefined。
  */
-export function compileEffects(world: ExpressionWorld, evaluator: Evaluator, operation: string, part: OutcomePart, nouns?: ReadonlySet<string>): ((view: View) => Effects) | undefined {
+export function compileEffects(world: ExpressionWorld, evaluator: Evaluator, operation: string, part: OutcomePart, nouns?: ReadonlySet<string>): CompiledEffects | undefined {
 	const at: Place = { operation, outcome: part.outcome.id }
 	const changes = part.outcome.changes.filter(noun => (nouns?.has(noun) ?? true) && definedByOf(world.noun(noun)?.data) === undefined)
 	const written = changes.flatMap((noun) => {
@@ -77,9 +81,9 @@ export function compileEffects(world: ExpressionWorld, evaluator: Evaluator, ope
 		return { closure, next: compileUncertainExpressionFollowUp(result.data, STEP, { remember: true }), same }
 	})()
 	if (written.length > 0 && !compiled) return undefined
-	const integrity = integrityOf(world, written, new Set(unwritten), nouns)
+	const integrity = integrityOf(world, written, new Set(unwritten), operationTouches(world, operation).subjects, nouns)
 
-	return (view) => {
+	return (view, others) => {
 		const values = new Map<string, unknown>(unwritten.map(noun => [noun, UNKNOWN_VALUE]))
 		const why = new Map<string, readonly Reason[]>(unwritten.map(noun => [noun, [{ code: 'effect_missing', ...at, noun }]]))
 		const outside: Reason[] = []
@@ -92,8 +96,10 @@ export function compileEffects(world: ExpressionWorld, evaluator: Evaluator, ope
 			const same = compiled.same?.(inputs)
 			for (const { noun, type, effects, fits, reads } of written) {
 				const next = result.success ? result.nouns[compiledName(noun)] : undefined
+				// 逐筆改的是存下來的那一份，輸入只放得下參數的那一份：當成不知道，好幾個 `effect` 也比不出來。
+				const hidden = view.given.has(noun) && effects.some(effect => listChange(effect.entry) !== undefined)
 				const agreed = pairs.flatMap((pair, index) => {
-					const item = pair.noun === noun ? same?.success ? same.predicates[pairName(index)] : { status: 'unknown' as const } : undefined
+					const item = pair.noun === noun ? same?.success && !hidden ? same.predicates[pairName(index)] : { status: 'unknown' as const } : undefined
 					return item ? [item.status === 'value' ? item.value : 'unknown'] : []
 				})
 				const unread = () => unknownReads(world, view, reads, { ...at, noun })
@@ -105,8 +111,6 @@ export function compileEffects(world: ExpressionWorld, evaluator: Evaluator, ope
 					if (!fits) mayNotFit(noun)
 					continue
 				}
-				// 逐筆改的是存下來的那一份，輸入只放得下參數的那一份：當成不知道。
-				const hidden = view.given.has(noun) && effects.some(effect => listChange(effect.entry) !== undefined)
 				if (next?.status === 'outside' && !hidden) {
 					outside.push({ code: 'value_out_of_type', ...at, noun })
 					values.set(noun, UNKNOWN_VALUE)
@@ -120,9 +124,10 @@ export function compileEffects(world: ExpressionWorld, evaluator: Evaluator, ope
 				if (!fits && computedUnknown(type, effects, value)) mayNotFit(noun, reasons)
 			}
 		}
-		const found = integrity(view, values)
+		const found = integrity(view, values, others)
 		for (const noun of found.broken) outside.push({ code: 'value_out_of_type', ...at, noun })
-		for (const noun of found.unsure) mayNotFit(noun)
+		// 清單沒有寫 `effect` 才看不出來的，原因也列。
+		for (const [noun, lists] of found.unsure) mayNotFit(noun, [...lists].filter(list => unwritten.includes(list)).map(list => ({ code: 'effect_missing', ...at, noun: list })))
 		return { values, why, outside: distinctReasons(outside), mayOutside: distinctReasons(mayOutside), doubts: distinctReasons(doubts) }
 	}
 }
@@ -141,44 +146,67 @@ function computedUnknown(type: StoredNounType, effects: readonly EffectPart[], v
 // ---- 做完之後才看得出來的：識別值重複，和存下來的 `ref` 指不到 ----
 
 type WrittenNoun = Readonly<{ noun: string; type: StoredNounType; effects: readonly EffectPart[]; fits: boolean }>
-type Broken = Readonly<{ broken: readonly string[]; unsure: readonly string[] }>
+/** `unsure` 是看不出來的，和指到哪幾份清單的 `ref` 看不出來。 */
+type Broken = Readonly<{ broken: ReadonlySet<string>; unsure: ReadonlyMap<string, ReadonlySet<string>> }>
 
-/** 只看這一步改到的，和指到改過的清單的。沒寫 `effect` 的是型別裡的任何一個值，一定合型別（17 §1.5），不看。 */
-function integrityOf(world: ExpressionWorld, written: readonly WrittenNoun[], unwritten: ReadonlySet<string>, nouns?: ReadonlySet<string>): (view: View, values: ReadonlyMap<string, unknown>) => Broken {
+/**
+ * 只看這一步改到的，和指到改過的清單的。沒寫 `effect` 的是型別裡的任何一個值，自己一定合型別（17 §1.5），不看；但是清單沒寫 `effect` 時，別的名詞指到的那一筆可能不在了（D573 (1)）。
+ * `touched` 是操作碰到的主體。`ref` 屬於某一種主體時，沒有碰到的那幾個也要看（D573 (2)）。
+ */
+function integrityOf(world: ExpressionWorld, written: readonly WrittenNoun[], unwritten: ReadonlySet<string>, touched: ReadonlySet<string>, nouns?: ReadonlySet<string>): (view: View, values: ReadonlyMap<string, unknown>, others: Others) => Broken {
 	const changed = new Map(written.map(item => [item.noun, item]))
 	/** 原本在的那一筆，做完之後可能不在了。 */
-	const shrinks = new Set(written.flatMap(({ noun, type, effects }) => type.type === 'list' && effects.some(({ entry }) => {
+	const shrinks = new Set([...[...unwritten].filter(noun => world.noun(noun)?.type?.type === 'list'), ...written.flatMap(({ noun, type, effects }) => type.type === 'list' && effects.some(({ entry }) => {
 		const change = listChange(entry)
 		return !change || wholeFormula(entry) !== undefined || change.remove !== undefined || (type.identity !== undefined && Object.hasOwn(change.change?.set ?? {}, type.identity))
-	}) ? [noun] : []))
+	}) ? [noun] : [])])
 	const referring = world.nouns().flatMap(({ id, type, deleted }) => {
-		if (deleted || !type || unwritten.has(id) || !(nouns?.has(id) ?? true) || ownerOf(world, id).kind === 'none') return []
-		const targets = new Set(refReferences(type).map(reference => reference.target))
-		return changed.has(id) ? [...targets].map(target => ({ id, type, target })) : [...targets].filter(target => changed.has(target)).map(target => ({ id, type, target }))
+		const owner = ownerOf(world, id)
+		if (deleted || !type || !(nouns?.has(id) ?? true) || owner.kind === 'none') return []
+		const subject = owner.kind === 'subject' ? owner.subject : undefined
+		const here = subject === undefined || touched.has(subject)
+		return [...new Set(refReferences(type).map(reference => reference.target))].filter(target => changed.has(id) || changed.has(target) || shrinks.has(target)).map(target => ({ id, type, target, subject, here }))
 	})
-	return ({ moment }, values) => {
+	return (view, values, others) => {
+		const { moment } = view
 		const after = (noun: string): unknown => values.has(noun) ? values.get(noun) : moment.nouns.has(noun) ? moment.nouns.get(noun) : UNKNOWN_VALUE
 		const broken = new Set<string>()
-		const unsure = new Set<string>()
+		const unsure = new Map<string, Set<string>>()
+		const unclear = (noun: string, list?: string) => {
+			const lists = unsure.get(noun) ?? new Set<string>()
+			unsure.set(noun, list === undefined ? lists : lists.add(list))
+		}
 		for (const { noun, type, fits } of written) {
 			if (type.type !== 'list' || type.identity === undefined) continue
 			const { known, open } = identities(type, after(noun)) ?? { known: [], open: false }
 			if (new Set(known).size < known.length) broken.add(noun)
-			else if (open && !fits) unsure.add(noun)
+			else if (open && !fits) unclear(noun)
 		}
-		for (const { id, type, target } of referring) {
+		for (const { id, type, target, subject, here } of referring) {
 			const list = world.noun(target)?.type
 			const items = list?.type === 'list' ? identities(list, after(target)) : undefined
-			const refs = refsTo(type, target, after(id))
-			for (const ref of refs) {
-				if (ref !== UNKNOWN_VALUE && items) {
-					if (!items.known.includes(canonical(ref))) (items.open ? unsure : broken).add(id)
+			// 清單自己也屬於某一種主體時，別的主體（或整個系統）的 `ref` 指的不一定是這一份：找不到也不能說一定指不到。
+			const owner = ownerOf(world, target)
+			const check = (value: unknown, sameList: boolean) => {
+				for (const ref of refsTo(type, target, value)) {
+					if (ref !== UNKNOWN_VALUE && items) {
+						if (items.known.includes(canonical(ref))) continue
+						if (items.open || !sameList) unclear(id, target)
+						else broken.add(id)
+					}
+					// 不知道是哪一筆，或不知道對方有哪幾筆：原本在的不見了才會指不到；這次才存進來的另外看一不一定合型別。
+					else if (shrinks.has(target) || (!items && changed.get(id)?.fits === false)) unclear(id, target)
 				}
-				// 不知道是哪一筆，或不知道對方有哪幾筆：原本在的不見了才會指不到；這次才存進來的另外看一不一定合型別。
-				else if (shrinks.has(target) || (!items && changed.get(id)?.fits === false)) unsure.add(id)
 			}
+			// 操作用不到這種主體，呼叫端還是給了其中一個的值時也要看：`others` 不包括它。
+			if (!unwritten.has(id) && !notGiven(view, subject) && (here || moment.nouns.has(id))) check(after(id), owner.kind !== 'subject' || owner.subject === subject)
+			if (subject === undefined || !shrinks.has(target)) continue
+			const rest = others?.(id)
+			if (!rest) unclear(id, target)
+			else for (const value of rest) check(value, owner.kind !== 'subject')
 		}
-		return { broken: [...broken], unsure: [...unsure].filter(noun => !broken.has(noun)) }
+		for (const noun of broken) unsure.delete(noun)
+		return { broken, unsure }
 	}
 }
 

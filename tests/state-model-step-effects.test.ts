@@ -147,6 +147,99 @@ describe('清單和 ref', () => {
 		const alone = await space(people, lead, who, ...useLeads, ...go([{ leads: { edit: { add: [{ record: { of: n('who') } }] } } }], ['who']))
 		expect(alone.step('go', { now: { people: two, leads: [] }, params: { who: 'c' } })).toEqual(['lost done value_out_of_type(leads)'])
 	})
+	const clear = operation('clear', [outcome('done', { changes: ['people'] })])
+	const MAYBE_LEADS = 'effect_missing(people), value_out_of_type(leads)'
+	it('清單沒寫 effect 時，指到它的 ref 可能指不到；一筆都沒有指就沒有關係（D573 (1)）', async () => {
+		const { step } = await space(people, lead, ...useLeads, clear)
+		expect(step('clear', { now: { people: two, leads: [{ of: 'a' }] } })).toEqual([`done people=? ~ ${MAYBE_LEADS}`, `lost done ${MAYBE_LEADS} ~ ${MAYBE_LEADS}`])
+		expect(step('clear', { now: { people: two, leads: [] } })).toEqual(['done people=?'])
+		// 沒有要看 `leads` 時不算。
+		expect(step('clear', { now: { people: two, leads: [{ of: 'a' }] }, nouns: ['people'] })).toEqual(['done people=?'])
+	})
+	it('自己也沒寫 effect 的不看', async () => {
+		const { step } = await space(people, lead, operation('both', [outcome('done', { changes: ['people', 'leads'] })]))
+		expect(step('both', { now: { people: two, leads: [{ of: 'a' }] } })).toEqual(['done leads=? people=?'])
+	})
+
+	describe('ref 屬於某一種主體（D573 (2)）', () => {
+		const crew = noun('crew', { type: 'list', fields: [field('of', { type: 'ref', list: 'people' })] }, { initial: [], per: { lifecycleId: 'tmp:car' } })
+		const trips = noun('trips', NUMBER, { initial: '0', per: { lifecycleId: 'tmp:car' } })
+		const EMPTY = { edit: { remove: { where: cmp('eq', int(1), int(1)) } } }
+		const useCrew = [operation('dismiss', [outcome('dismissed', { changes: ['crew'] })]), effect('tmp:dismissAll', 'dismiss', 'dismissed', { crew: EMPTY })]
+		/** 一輛車的人。 */
+		const of = (...ids: readonly string[]) => ids.map(id => ({ of: id }))
+		const cars = (set: Json, ...more: readonly SemanticOperation[]) => space(noun('plate', TEXT), lamp('car', { per: { nounId: 'plate' } }), people, crew, trips, who, ...useCrew, ...go([set], ['who', 'plate']), ...more)
+		const fire = { people: { edit: { remove: { where: cmp('eq', f('id'), n('who')) } } } }
+		const now = { people: two, crew: of('b'), trips: '0' }
+		const LEFT = 'people=[{id:b}]'
+		const LOST = 'lost done value_out_of_type(crew)'
+		const maybe = (done: string) => [`${done} ~ value_out_of_type(crew)`, `${LOST} ~ value_out_of_type(crew)`].sort()
+
+		it('沒有全部放進來時一律多算一步；全部都放了就照它們的值看', async () => {
+			const { step } = await cars({ ...fire, trips: add(n('trips')) })
+			const done = `done ${LEFT} trips=1`
+			expect(step('go', { now, params: { who: 'a', plate: 'P' } })).toEqual(maybe(done))
+			expect(step('go', { now, params: { who: 'a', plate: 'P' }, others: { crew: [of('b'), []] } })).toEqual([done])
+			expect(step('go', { now, params: { who: 'a', plate: 'P' }, others: { crew: [] } })).toEqual([done])
+			expect(step('go', { now, params: { who: 'a', plate: 'P' }, others: { crew: [of('b'), of('b', 'a')] } })).toEqual([LOST])
+			expect(step('go', { now, params: { who: 'a', plate: 'P' }, others: { crew: [U] } })).toEqual(maybe(done))
+			// 自己指到的不見了，別輛怎樣都一樣。
+			expect(step('go', { now: { ...now, crew: of('a') }, params: { who: 'a', plate: 'P' } })).toEqual([LOST])
+		})
+		it('沒有碰到這種主體的操作，看的是每一個', async () => {
+			const { step } = await cars(fire)
+			expect(step('go', { now: { people: two }, params: { who: 'a' } })).toEqual(maybe(`done ${LEFT}`))
+			expect(step('go', { now: { people: two }, params: { who: 'a' }, others: { crew: [of('b'), of('b')] } })).toEqual([`done ${LEFT}`])
+			expect(step('go', { now: { people: two }, params: { who: 'a' }, others: { crew: [of('b'), of('b', 'a')] } })).toEqual([LOST])
+		})
+		it('操作有指出哪一輛、卻沒有用到車的資料時，給了的那一輛照樣要看', async () => {
+			const { step } = await cars(fire)
+			expect(step('go', { now, params: { who: 'b', plate: 'P' }, others: { crew: [] } })).toEqual([LOST])
+			expect(step('go', { now, params: { who: 'a', plate: 'P' }, others: { crew: [] } })).toEqual([`done ${LEFT}`])
+		})
+		it('清單自己也是一輛車一份時，別的 ref 不一定指這一份，不說一定指不到', async () => {
+			const seats = noun('seats', { type: 'list', identity: 'id', fields: [field('id', TEXT)] }, { initial: [], per: { lifecycleId: 'tmp:car' } })
+			const refs = { type: 'list', fields: [field('of', { type: 'ref', list: 'seats' })] }
+			const taken = noun('taken', refs, { initial: [], per: { lifecycleId: 'tmp:car' } })
+			const reset = [operation('reset', [outcome('empty', { changes: ['taken'] })]), effect('tmp:resetTaken', 'reset', 'empty', { taken: EMPTY })]
+			const { step } = await space(noun('plate', TEXT), lamp('car', { per: { nounId: 'plate' } }), seats, taken, who, ...reset, ...go([{ seats: { edit: { remove: { where: cmp('eq', f('id'), n('who')) } } } }], ['who', 'plate']))
+			const own = { seats: [{ id: 'a' }, { id: 'b' }], taken: of('b') }
+			const params = { who: 'a', plate: 'P' }
+			expect(step('go', { now: own, params, others: { taken: [[]] } })).toEqual(['done seats=[{id:b}]'])
+			expect(step('go', { now: own, params, others: { taken: [of('a')] } })).toEqual(['done seats=[{id:b}] ~ value_out_of_type(taken)', 'lost done value_out_of_type(taken) ~ value_out_of_type(taken)'])
+			// 這一輛自己的指的就是這一份。
+			expect(step('go', { now: { ...own, taken: of('a') }, params, others: { taken: [] } })).toEqual(['lost done value_out_of_type(taken)'])
+		})
+		it('清單沒寫 effect、或自己那一份這次改掉，別輛照樣要看；只新增的不用', async () => {
+			const none = await cars({ trips: add(n('trips')) }, clear)
+			expect(none.step('clear', { now: { people: two } })).toEqual(['done people=? ~ effect_missing(people), value_out_of_type(crew)', 'lost done effect_missing(people), value_out_of_type(crew) ~ effect_missing(people), value_out_of_type(crew)'])
+			const own = await cars({ ...fire, crew: EMPTY })
+			expect(own.step('go', { now, params: { who: 'a', plate: 'P' } })).toEqual(maybe(`done crew=[] ${LEFT}`))
+			const hire = await cars({ people: { edit: { add: [{ record: { id: n('who') } }] } }, trips: add(n('trips')) })
+			expect(hire.step('go', { now, params: { who: 'c', plate: 'P' } })).toEqual(['done people=[{id:a age:1}{id:b}{id:c}] trips=1'])
+		})
+	})
+
+	it('清單名詞同時是參數、又有好幾個 effect 逐筆改時，比不出來', async () => {
+		const set = (value: unknown) => ({ people: { op: 'map', set: { age: value } } })
+		const CONFLICT = 'done people=? ~ effect_conflict(people), value_unknown(people)'
+		const { step } = await space(people, noun('q', SMALL), ...go([set(int(1)), set(n('q'))], ['people', 'q']))
+		// 參數那一份是空的，兩個 `effect` 看起來相同；改的是存下來的那一份。
+		for (const given of [[], two]) expect(step('go', { now: { people: two }, params: { people: given, q: '2' } })).toEqual([CONFLICT])
+	})
+	it('沒寫 ordered 或寫了 ordered 的清單，新增的都放最後面，逐筆改的不換位置', async () => {
+		const steps = noun('steps', { type: 'list', ordered: true, identity: 'id', fields: [field('id', TEXT), field('at', NUMBER)] }, { initial: [], ...SYSTEM })
+		const { step } = await space(steps, who, ...go([{ steps: { edit: { remove: { where: cmp('eq', f('id'), n('who')) }, change: { as: 's', where: cmp('gt', { position: 's' }, int(1)), set: { at: { position: 's' } } }, add: [{ record: { id: lit('text', 'last'), at: int(9) } }] } } }], ['who']))
+		expect(step('go', { now: { steps: [{ id: 'c', at: '0' }, { id: 'a', at: '0' }, { id: 'b', at: '0' }] }, params: { who: 'a' } })).toEqual(['done steps=[{id:c at:0}{id:b at:3}{id:last at:9}]'])
+	})
+	it('onlyIf 的欄位該有卻沒有、不該有卻有，是不合型別', async () => {
+		const fees = noun('fees', { type: 'list', fields: [field('kind', { noun: 'kind' }), field('price', { ...NUMBER, onlyIf: { kind: ['PAID'] } })] }, { initial: [], ...SYSTEM })
+		const kind = noun('kind', { type: 'enum', values: ['FREE', 'PAID'] })
+		const { step } = await space(fees, kind, ...go([{ fees: { edit: { add: [{ record: { kind: n('kind'), price: int(3) } }] } } }], ['kind']))
+		expect(step('go', { now: { fees: [] }, params: { kind: 'PAID' } })).toEqual(['done fees=[{kind:PAID price:3}]'])
+		expect(step('go', { now: { fees: [] }, params: { kind: 'FREE' } })).toEqual(['lost done value_out_of_type(fees)'])
+		expect(step('go', { now: { fees: [] }, params: { kind: U } }).map(line => line.split(' ~ ')[0]!.replace(/ value_unknown.*$/u, ''))).toEqual(['done fees=?', 'lost done value_out_of_type(fees),'])
+	})
 	it('超過筆數上限是不合型別；型別沒有上限時多少筆都照算', async () => {
 		const few = noun('few', { type: 'list', fields: [field('age', NUMBER)], maxItems: 2 }, { initial: [], ...SYSTEM })
 		const many = noun('many', { type: 'list', fields: [field('age', NUMBER)] }, { initial: [], ...SYSTEM })
@@ -180,7 +273,26 @@ describe('choices', () => {
 	})
 })
 
+describe('用得完的 fresh', () => {
+	it('呼叫端列出還沒用過的；全部用過就是挑不到，挑到清單裡有的是不合型別', async () => {
+		const table = { type: 'integer', min: '1', max: '2' }
+		const seats = noun('seats', { type: 'list', identity: 'no', fields: [field('no', table)] }, { initial: [], ...SYSTEM })
+		const { step } = await space(seats, noun('seat', table), ...go([{ seats: { edit: { add: [{ record: { no: n('seat') } }] } } }], [], { choices: [{ noun: 'seat', fresh: true }] }))
+		const pick = (...values: readonly string[]) => ({ done: values.map(seat => ({ seat })) })
+		expect(step('go', { now: { seats: [{ no: '1' }] }, picks: pick('2') })).toEqual(['done pick:seat=2 seats=[{no:1}{no:2}]'])
+		expect(step('go', { now: { seats: [{ no: '1' }, { no: '2' }] }, picks: pick() })).toEqual(['lost done choice_impossible(seat)'])
+		expect(step('go', { now: { seats: [{ no: '1' }] }, picks: pick('1') })).toEqual(['lost done seat=1 value_out_of_type(seats)'])
+	})
+})
+
 describe('建立主體', () => {
+	it('指出它的選填參數不知道有沒有給：可能沒有給，每一步都不確定', async () => {
+		const maybe = await space(noun('acc', { ...TEXT, optional: true }), lamp('account', { per: { nounId: 'acc' } }), operation('go', [failure('taken'), outcome('done', { creates: 'tmp:account', whenExists: 'taken' })], ['acc']))
+		expect(maybe.step('go', { params: { acc: U } })).toEqual(['done new:account ~ value_unknown(acc)', 'lost done subject_not_given(acc) ~ value_unknown(acc)', 'taken ~ value_unknown(acc)'])
+		// 一定有值的，只是不知道是哪一個。
+		const always = await space(noun('acc', TEXT), lamp('account', { per: { nounId: 'acc' } }), operation('go', [failure('taken'), outcome('done', { creates: 'tmp:account', whenExists: 'taken' })], ['acc']))
+		expect(always.step('go', { params: { acc: U } })).toEqual(['done new:account ~ value_unknown(acc)', 'taken ~ value_unknown(acc)'])
+	})
 	it('effect 讀到新主體的是呼叫端放的 initial，事件從初始狀態走', async () => {
 		const { step } = await space(noun('acc', TEXT), lamp('account', { per: { nounId: 'acc' } }), noun('tries', NUMBER, { initial: '0', per: { nounId: 'acc' } }), operation('go', [failure('taken'), outcome('done', { creates: 'tmp:account', whenExists: 'taken', changes: ['tries'], events: [{ lifecycleId: 'tmp:account', event: 'turnOn' }] })], ['acc']), effect('tmp:e', 'go', 'done', { tries: add(n('tries')) }))
 		expect(step('go', { now: { tries: '0' }, params: { acc: 'A' }, exists: () => false })).toEqual(['done tries=1 account=1 new:account'])

@@ -106,6 +106,34 @@ describe('決策表', () => {
 		const gap = await space(...numbers, go, table('tmp:t', ['x'], [[{ x: { lte: '2' } }, 'small'], [{ x: { gt: '2' } }, 'large']]), table('tmp:s', ['y'], [[{ y: { lt: '0' } }, 'small'], [{ y: { gt: '9' } }, 'large'], [{ y: '5' }, 'denied']]))
 		expect(gap.step('go', at('1', '1'))).toEqual(['denied ~ outcome_undecided', 'large ~ outcome_undecided', 'small ~ outcome_undecided'])
 	})
+	it('deny-overrides：對得上的列有一列拒絕就是拒絕；不知道的格子照樣不確定', async () => {
+		const { step } = await space(...numbers, go, table('tmp:t', ['x', 'y'], [[{ x: { lte: '5' } }, 'small'], [{ y: { gt: '2' } }, 'denied'], [{ x: { lte: '1' } }, 'late']], { hitPolicy: 'deny-overrides', deny: { output: 'result', values: ['denied', 'late'] } }))
+		expect(step('go', at('3', '1'))).toEqual(['small'])
+		expect(step('go', at('3', '3'))).toEqual(['denied'])
+		expect(step('go', at('9', '3'))).toEqual(['denied'])
+		// 兩種拒絕都對得上是矛盾；都對不上是缺口。
+		expect(step('go', at('1', '3'))).toEqual(['denied', 'late', 'small'].map(item => `${item} ~ outcome_undecided`))
+		expect(step('go', at('9', '1'))).toEqual(['denied', 'late', 'small'].map(item => `${item} ~ outcome_undecided`))
+		expect(step('go', at('3', U))).toEqual(['denied', 'late', 'small'].map(item => `${item} ~ value_unknown(y)`))
+	})
+	it('infeasible：落在裡面和缺口一樣，不管有沒有一列對得上；看不出來也一樣', async () => {
+		const { step } = await space(...numbers, go, table('tmp:t', ['x', 'y'], [[{ x: { lte: '5' } }, 'small'], [{ x: { gt: '5' } }, 'large']], { infeasible: [{ when: { x: { gt: '5' }, y: { gt: '5' } }, why: '不會發生。' }] }), predicated('condition', 'tmp:a', 'go', 'denied', yes(n('p'))))
+		expect(step('go', at('9', '1'))).toEqual(['large'])
+		expect(step('go', at('9', '9'))).toEqual(['large ~ outcome_undecided', 'small ~ outcome_undecided'])
+		expect(step('go', at('9', '9', false))).toEqual(['denied ~ outcome_undecided'])
+		expect(step('go', at('9', U))).toEqual(['large ~ value_unknown(y)', 'small ~ value_unknown(y)'])
+		// 前面的格子已經對不上，不看 `y`。
+		expect(step('go', at('1', U))).toEqual(['small'])
+	})
+	it('一張表的輸出接到另一張：前一張沒有答案，後一張就不知道', async () => {
+		const first = rule('tmp:first', { decisionTable: { key: 'first', inputs: ['x'], outputs: [{ key: 'o', type: NUMBER }], hitPolicy: 'unique', rules: [{ key: 'l', when: { x: { lte: '2' } }, then: { o: '1' } }, { key: 'h', when: { x: { gt: '5' } }, then: { o: '2' } }] } })
+		const second = rule('tmp:second', { decisionTable: { key: 'second', inputs: ['first.o', 'y'], outputs: [{ key: 'ok', type: BOOL }], hitPolicy: 'first', rules: [{ key: 'one', when: { 'first.o': '1' }, then: { ok: true } }, { key: 'rest', then: { ok: false } }] } })
+		const { step } = await space(...numbers, go, first, second, table('tmp:t', ['second.ok'], [[{ 'second.ok': true }, 'small'], [{ 'second.ok': false }, 'denied']]))
+		expect(step('go', at('1'))).toEqual(['small'])
+		expect(step('go', at('9'))).toEqual(['denied'])
+		expect(step('go', at('3')).map(line => line.split(' ~ ')[0])).toEqual(['denied', 'small'])
+		expect(step('go', at(U))).toEqual(['denied ~ value_unknown(x)', 'small ~ value_unknown(x)'])
+	})
 	it('只看適用這個操作的列', async () => {
 		const other = operation('other', [failure('no'), outcome('fine')], ['x'])
 		const shared = rule('tmp:t', {
@@ -119,6 +147,9 @@ describe('決策表', () => {
 		const { step } = await space(...numbers, go, other, shared)
 		expect(step('other', { params: { x: '3' } })).toEqual(['no'])
 		expect(step('go', at('3'))).toEqual(['small ~ outcome_undecided'])
+		// 不知道的格子也只列適用的列寫的。
+		expect(step('go', at(U))).toEqual(['small ~ value_unknown(x)'])
+		expect(step('other', { params: { x: U } })).toEqual(['fine ~ value_unknown(x)', 'no ~ value_unknown(x)'])
 	})
 	it('輸入可以是公式、另一張表的輸出和 Lifecycle 的狀態', async () => {
 		const level = rule('tmp:level', { decisionTable: { key: 'level', inputs: ['x'], outputs: [{ key: 'high', type: BOOL }], hitPolicy: 'unique', rules: [{ key: 'l', when: { x: { lte: '2' } }, then: { high: false } }, { key: 'h', when: { x: { gt: '2' } }, then: { high: true } }] } })
@@ -215,6 +246,15 @@ describe('指出主體的參數沒有給', () => {
 		expect(step('go', { params: { acc: 'A', p: true }, now: { cnt: '0' } })).toEqual(['done cnt=1'])
 		expect(step('go', { params: { acc: null, p: false }, now: { cnt: '0' } })).toEqual(['missing'])
 		expect(step('go', { params: { acc: null, p: true }, now: { cnt: '0' } })).toEqual(['lost done subject_not_given(acc) ~ subject_not_given(acc)', 'many ~ subject_not_given(acc)'])
+	})
+	it('不知道有沒有給：讀到它的資料是不知道，改它時可能沒有這個主體，都不確定', async () => {
+		const { step } = await setup()
+		expect(step('go', { params: { acc: U, p: true }, now: { cnt: '0' } })).toEqual(['done cnt=1 ~ value_unknown(acc)', 'lost done subject_not_given(acc) ~ value_unknown(acc)', 'many ~ value_unknown(acc)'])
+		expect(step('go', { params: { acc: U, p: false }, now: { cnt: '0' } })).toEqual(['missing'])
+		// 沒有條件讀它，只有最後的結果改它、觸發它的事件。
+		const plain = await space(noun('acc', { ...TEXT, optional: true }), lamp('door', { per: { nounId: 'acc' } }), operation('go', [failure('stuck'), outcome('done', { events: [{ lifecycleId: 'tmp:door', event: 'turnOn', whenUnavailable: 'stuck' }] })], ['acc']))
+		expect(plain.step('go', { params: { acc: 'A' }, at: { door: 0 } })).toEqual(['done door=1'])
+		expect(plain.step('go', { params: { acc: U }, at: { door: 0 } })).toEqual(['done door=? ~ value_unknown(acc)', 'lost done subject_not_given(acc) ~ value_unknown(acc)', 'stuck ~ value_unknown(acc)'])
 	})
 })
 
