@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync, cpSync, mkdirSync, symlinkSync, mkdtempSyn
 const here=join(dirname(fileURLToPath(import.meta.url)),'..'),root=join(here,'../../..'),src=readFileSync(join(here,'engine/model.mjs'),'utf8')
 const G=[1,1500],T=[20001,200],W=[25001,200],K=[30001,200],R=[35001,300],M1=[45001,200],D1=[50001,300],C1=[55001,300],X1=[60001,200],S=[70001,500],Q=g=>[g*1000+1,300]
 const COUNTS="counts=d.outcome!==undefined?undefined:!real.length?'no':own.every(win)?'yes':own.some(i=>i<0||win(i))||!allReal?'maybe':!q.may?'yes':q.sure?'no':'maybe'"
-/** [規則, 錯在哪裡, 只跑有這些寫法的（空的是全部）, [[原本, 換成, 出現次數]], 跑哪幾組] */
+/** [規則, 錯在哪裡, 只跑有這些寫法的（空的是全部）, [[原本, 換成, 出現次數]], 跑哪幾組, 要不要看漏報] */
 export const M=[
  ['A1','別的主體做的事當成不會發生，也不說','',[["...(many||plainExists.has(S)?[]:['*'])]","]"]],[G,S]],
  ['A2','會留下紀錄的失敗，一律算做了','會記錄的失敗',[[COUNTS,"counts=d.outcome!==undefined?undefined:!real.length?'no':allReal?'yes':'maybe'"]],[G,D1]],
@@ -12,7 +12,7 @@ export const M=[
  ['A4','整數編號照數字處理，刪掉之後重複用','整數 fresh',[["return nameIds(D)}","D.named=new Set();D.ids=new Set();return D}"],["&&!old.includes('#'+ch.noun+'='+v)",""]],[G,R]],
  ['A4','消失過的名字還當成同一個','總有一次',[["gone:k=>k.split(SEP).slice(1).some(v=>pool.includes(v)&&!rig.includes(v)&&!inside.has(v))","gone:()=>false"]],[Q(81),G,R]],
  ['B1','碰不到門檻也說成立','',[["if(no)return unsure(no);farOps();","farOps();",3]],[G,C1]],
- ['B4','放不下時，每份清單都不加，也不當成問題','清單|失敗新增一筆|一對多的規格',[["{loose.add(z.k);if(cut)looseLists.add(cut)}continue}const certain","{}continue}const certain"]],[G,M1,S]],
+ ['B4','放不下時，每份清單都不加，也不當成問題','清單|失敗新增一筆|一對多的規格',[["{loose.add(z.k);if(cut)looseLists.add(cut);","{"]],[G,M1,S]],
  ['B5','清單的計數器封頂少一格','清單的計數器',[["(fieldCaps[l]??={})[k]=Math.max(0,...A)+1","(fieldCaps[l]??={})[k]=Math.max(0,...A)"]],[G,C1]],
  ['B6','時間點參數不試前後一格','日期參數',[["return[...new Set([...sums].flatMap(d=>[d-1,d,d+1]))]})()","return[...sums]})()"]],[Q(82),G]],
  ['§6','時間點之間的空檔縮得太短','時間點互比|日期參數|時間點互比的規格',[["wide=past+spanSum+2","wide=1"]],[G,X1]],
@@ -28,7 +28,7 @@ export const M=[
  ['§2','happens 算到別的主體做的','happens|happens.with|共用的資料一組',[["finish(t,w.mine?{op:c.o.key,","finish(t,true?{op:c.o.key,"],["finish(t,w.mine?{op:l.op,","finish(t,true?{op:l.op,"],["on.every(S=>!about.has(S)||inst[S]===1)","true"]],[G,S]],
  ['§1.1','沒寫 per，當成整個系統一份','漏寫',[["return p===undefined?undefined:p==='system'?null","return p===undefined?null:p==='system'?null"]],[G]],
  ['§1.2','建立時不管 effect，只用 initial','creates|建立',[["t[n]=x;if(!raw&&(hide","t[n]=q.creates&&w.made&&owner[n]===w.made&&D.nouns[n].initial!==undefined?parse(T(n),D.nouns[n].initial):x;if(!raw&&(hide"]],[G,S]],
- ['§1.3','不知道是哪一對主體，卻當成確定','一個操作碰兩種主體|兩種主體|共用的資料',[["sure=!(olds.length>1&&!olds.every(fixed))&&!(byItem&&olds.some(S=>S[0]==='L'))&&","sure="]],[G,S]],
+ ['§1.3','不知道是哪一對主體，卻當成確定','一個操作碰兩種主體|兩種主體|共用的資料',[["return!(old.length>1&&!old.every(fixed))&&!(byItem&&old.some(S=>S[0]==='L'))&&","sure="]],[G,S]],
  ['§1.3','別的主體要先有人建立，卻當成確定','creates|建立',[["sure:sure&&!vs.some(([S,i])=>i==='*'&&S!==made&&born.has(S))","sure"]],[Q(84),G,S]],
  ['§3.1','each 沒列主體，也拿來說成立','each 沒列主體',[["&&!anon&&w.sure&&!d.weak.length&&canMake","&&!anon&&w.sure&&canMake"],["d.weak.length>0,triesOf","false,triesOf"]],[[80001,1000],S]],
  ['§5.1','不看放幾個主體的門檻','',[["if(ok&&!miss.length)return end(q","if(ok)return end(q"]],[Q(85),G,S]],
@@ -53,7 +53,7 @@ export const M=[
  ['§1.3','無關的名詞沒寫屬於誰，當成沒碰到別種','',[["S===undefined?everChanged.has(n)?'?':null:S","S===undefined?null:S"]],[Q(80)]],
  ['§1.2','建立的主體沒有指出來，照樣往下查','',[["if(own&&!o.params.includes(own)&&!pick)say('creates_unnamed');",""]],[Q(80)]],
  ['§6','剛做的事停在 a，沒有把會換掉它的操作和「現在」放進來','',[["pushed=new Set(claim.kind==='eventually'&&happensOff(D,claim.assert)?","pushed=new Set(false?"],["if(claim.kind==='eventually'&&happensOff(D,claim.assert))for","if(false)for"]],[Q(92)]],
- ['§1.3','指出主體的選填參數沒有給值，當成不能這樣呼叫','',[["nil:solo?[]:","nil:true?[]:"]],[Q(92)]],
+ ['§1.3','指出主體的選填參數沒有給值，當成不能這樣呼叫','',[["const none=nilable.reduce(","const none=[].reduce("]],[Q(92)]],
  ['§1.3','參數蓋過同名的名詞，仍然當成讀到那個名詞','',[["if(!o.params.includes(n)||","if(true||"]],[Q(92)]],
  ['§6','改識別欄位不算移除','',[["||typeOf(D,D.nouns[n].type).identity in(x.edit.change?.set??{})",""]],[Q(92)]],
  // ---- 2026-12-27 第三輪定案
@@ -68,12 +68,28 @@ export const M=[
  ['§1.1','主張說兩種主體，happens 的操作只看得出碰到一種，就不問沒寫屬於誰的','',[["[...about].every(S=>t.has(S))","[...t].some(S=>about.has(S))"]],[[100801,100]]],
  ['§3.1','保證的操作會建立主體，條件又讀到它的資料，each 沒寫是哪一個也拿來說成立','',[["S=>t.has(S)&&!(made.has(S)&&(S[0]!=='N'||","S=>t.has(S)&&!(made.has(S)&&(true||"]],[Q(94)]],
  // ---- 2026-12-27 第四輪定案；專門的規格是第二批編號的 295001 起（295001–296000 只拿來開發，不算沒看過的）
- ['§1.1','fresh 可以和已經建立的主體同名','',[["...(rig.includes(called)?[called]:","...(false?[called]:"]],[[295001,300]]],
- ['§5.1','數字參數被存入、和會變的數比、with 或 each 讀到，也不算限定','',[["!enough(o,p)","!(enough(o,p)||group.has(p))"]],[[295001,300]]],
- ['§5.1','只要有一種主體的值全部放進來，別種主體也當成放完了','',[["types.filter(S=>!plainExists.has(S)).every(S=>finite(S)<=many)","types.filter(S=>!plainExists.has(S)).some(S=>finite(S)<=many)"]],[[295001,300]]],
+ ['§1.1','fresh 可以和已經建立的主體同名','',[["...(rig.includes(called)?[called]:","...(false?[called]:"]],[[295001,1000]]],
+ ['§5.1','數字參數被存入、和會變的數比、with 或 each 讀到，也不算限定','',[["!enough(o,p)","!(enough(o,p)||group.has(p))"]],[[295001,1000]]],
+ ['§5.1','只要有一種主體的值全部放進來，別種主體也當成放完了','',[["types.filter(S=>!plainExists.has(S)).every(S=>finite(S)<=many)","types.filter(S=>!plainExists.has(S)).some(S=>finite(S)<=many)"]],[[295001,1000]]],
+ ['§5.1','有保證的事超出範圍，當成之後都不知道','',[["if(t==='cut'){open=true;","if(t==='cut'){open=true;if(keys.length)lost({...label,note:'超出'},{});"]],[[295001,1000]],1],
+ ['§5.1','成立時不寫哪些保證的走法沒有看','',[["verdict==='成立'?[...limits,...over]:limits","limits"]],[]],
+ ['§3.1','保證的操作建立匿名的主體，each 沒列也當成靠不住','',[["S=>t.has(S)&&!(made.has(S)&&(S[0]!=='N'||","S=>t.has(S)&&!(made.has(S)&&S[0]==='N'&&("]],[[295001,1000]],1],
+ ['§3.1','each 列了正要建立的主體，照樣往下查','',[["[...badCreates(D),...badEach(D)]","badCreates(D)"]],[[295001,1000]]],
+ ['§5.1','只問數字參數有沒有值，也列成限定','',[["if(/* 只問有沒有值 */y.op==='isPresent'&&me(y.args[0]))return true;",""]],[[295001,1000]],1],
+ ['§2','沒寫 when 時，主體還沒建立也判斷','',[["g.states[i].$lost||aboutHere(g.states[i])","true"]],[[295001,1000]]],
+ ['§2','沒寫 when 當成不知道','',[["g.states[i].$lost||aboutHere(g.states[i])","TOP"]],[[295001,1000]],1],
+ ['§1.5','試的值都不合挑值的限制，當成不能這樣呼叫','',[["if(q.choices.some(h=>h.fresh&&NUM.includes(T(h.noun).type)))continue}","continue}"]],[[295001,1000]]],
+ ['§5.1','和設定加一這種算出來的數比，也不算限定','',[["if(v===undefined)ok=false;else K.push(v)","if(v===undefined)ok=ok&&y.args.some(z=>z.op==='add'&&!z.args.some(me));else K.push(v)"]],[[295001,1000]]],
+ ['§1.2','沒有放進來的帳號，當成不存在','',[["rest=many&&duties.length?","rest=false?"]],[[295001,1000]]],
+ ['§1.2','沒有放進來的帳號，當成不知道在什麼狀態','',[["w.onlyMay&&still(n)?","false?"]],[[1801,10]],1],
+ ['§1.2','「沒有」也算一個主體','',[["named=n=>[","named=n=>false&&["]],[[295001,1000]]],
+ ['§1.5','指出主體的參數沒有給值，不管用不用得到都當成不知道','',[["usesNil=(c,q,w)=>!!w.nil&&","usesNil=(c,q,w)=>!!w.nil||false&&"]],[[295001,1000]],1],
+ ['§1.5','指出主體的參數沒有給值，用到它也當成照常做完','',[["usesNil=(c,q,w)=>!!w.nil&&","usesNil=(c,q,w)=>false&&"]],[[295001,1000]]],
+ ['§1.5','指出主體的參數沒有給值，happens 還是算對主張說的那一個做的','',[["nil:new Set(Z),who:","nil:new Set(Z),mine:true,who:"]],[[295001,1000]]],
+ ['§1.1','欄位沒有人讀的清單，空的和有一筆的當成同一個狀態','',[["L[n].length+':'+",""]],[[295001,1000]]],
 ]
 if(process.argv[1].endsWith('mutate.mjs')){const[which='all',mode]=process.argv.slice(2),pick=which==='all'?M.map((_,i)=>i):which.split(',').map(Number),made=pick.map(i=>{const[code,name,,reps]=M[i];let s=src;for(const[a,b,n=1]of reps){const c=s.split(a).length-1;if(c!==n)throw new Error(`${i} ${name}：字串出現 ${c} 次，應該 ${n} 次：${a.slice(0,90)}`);s=s.split(a).join(b)}return{i,s}});if(mode==='write'){for(const{i,s}of made)writeFileSync(join(here,`engine/.bug${i}.mjs`),s);console.log(made.map(m=>m.i).join());process.exit()}else if(mode==='check'){console.log(`${made.length} 種都對得上`);process.exit(0)}
  const box=mkdtempSync(join(process.env.TMP_DIR??tmpdir(),'mutate-')),rel=relative(root,here);mkdirSync(join(box,dirname(rel)),{recursive:true});cpSync(here,join(box,rel),{recursive:true});for(const l of['packages','src','node_modules'])symlinkSync(join(root,l),join(box,l));for(const{i,s}of made)writeFileSync(join(box,rel,`engine/model-bug${i}.mjs`),s)
- const one=(i,[from,count])=>new Promise(done=>{const[code,name,tags]=M[i],p=spawn('sh',[join(box,rel,'run.sh'),'compare/fuzz.mjs',String(from),String(count),'0'],{cwd:box,env:{...process.env,MODEL:`../engine/model-bug${i}.mjs`,BASE:'../engine/model.mjs',STOP:'1',QUIET:'1',...(tags&&from<80000?{ONLY:tags}:{}),...(code==='A3'||name.startsWith('寫了 whenExists 還是不知道')?{MISS:'1'}:{})}});let o='';p.stdout.on('data',d=>o+=d);p.stderr.on('data',d=>o+=d);const t=setTimeout(()=>p.kill(),+(process.env.EACH??900000));p.on('close',c=>{clearTimeout(t);const hit=/第 (\d+) 份抓到（seed (\d+)[^\n]*/.exec(o),same=[...o.matchAll(/"和最終版一樣":(\d+)/g)].reduce((a,m)=>a+ +m[1],0);done(hit?{at:+hit[1],text:hit[0]}:{text:c===0?`沒抓到（和正確的結論相同 ${same} 份）`:`沒跑完（${c}）${o.slice(-200)}`})})})
- /* 專門的一組先跑，抓到就不跑一般的 */if(mode==='fixed'){/* 隨機沒抓到的，看固定檢查抓不抓得到：和沒改的引擎比，輸出不同（狀態數、時間以外的結論）就算 */const files=['subjects','creator','omitted','creates-named','others-lose','touch-irrelevant','oracle-gaps','third-round','fourth-round','checks','fx','ex',...['c1','d1','d3','d5','d6','d7','d8','d9','d10','s1','s2','s3','s4','s5','s6'].map(f=>'rd/'+f)],run=f=>new Promise(ok=>{const p=spawn('sh',[join(box,rel,'run.sh'),`checks/${f}.mjs`],{cwd:box,env:{...process.env,...(/^(rd|checks$|fx|ex)/.test(f)?{SYS:'1'}:{})}});let o='';p.stdout.on('data',d=>o+=d);p.stderr.on('data',d=>o+=d);p.on('close',()=>ok(o.replace(/\d+(\.\d+)? ?(ms|個狀態)/g,'')))}),good={};for(const f of files)good[f]=await run(f);for(const{i,s}of made){writeFileSync(join(box,rel,'engine/model.mjs'),s);const hit=[];for(const f of files)if(await run(f)!==good[f])hit.push(f);console.log([i,M[i][0],M[i][1],hit.join('、')||'固定檢查也沒抓到'].join('\t'))}rmSync(box,{recursive:true,force:true});process.exit(0)}
+ const one=(i,[from,count])=>new Promise(done=>{const[code,name,tags]=M[i],p=spawn('sh',[join(box,rel,'run.sh'),'compare/fuzz.mjs',String(from),String(count),'0'],{cwd:box,env:{...process.env,MODEL:`../engine/model-bug${i}.mjs`,BASE:'../engine/model.mjs',STOP:'1',QUIET:'1',...(tags&&from<80000?{ONLY:tags}:{}),...(M[i][5]||code==='A3'||name.startsWith('寫了 whenExists 還是不知道')?{MISS:'1'}:{})}});let o='';p.stdout.on('data',d=>o+=d);p.stderr.on('data',d=>o+=d);const t=setTimeout(()=>p.kill(),+(process.env.EACH??900000));p.on('close',c=>{clearTimeout(t);const hit=/第 (\d+) 份抓到（seed (\d+)[^\n]*/.exec(o),same=[...o.matchAll(/"和最終版一樣":(\d+)/g)].reduce((a,m)=>a+ +m[1],0);done(hit?{at:+hit[1],text:hit[0]}:{text:c===0?`沒抓到（和正確的結論相同 ${same} 份）`:`沒跑完（${c}）${o.slice(-200)}`})})})
+ /* 專門的一組先跑，抓到就不跑一般的 */if(mode==='fixed'){/* 隨機沒抓到的，看固定檢查抓不抓得到：和沒改的引擎比，輸出不同（狀態數、時間以外的結論）就算 */const files=process.env.FILES?.split(',')??['subjects','creator','omitted','creates-named','others-lose','touch-irrelevant','oracle-gaps','third-round','fourth-round','checks','fx','ex',...['c1','d1','d3','d5','d6','d7','d8','d9','d10','s1','s2','s3','s4','s5','s6'].map(f=>'rd/'+f)],run=f=>new Promise(ok=>{const p=spawn('sh',[join(box,rel,'run.sh'),`checks/${f}.mjs`],{cwd:box,env:{...process.env,...(/^(rd|checks$|fx|ex)/.test(f)?{SYS:'1'}:{})}});let o='';p.stdout.on('data',d=>o+=d);p.stderr.on('data',d=>o+=d);p.on('close',()=>ok(o.replace(/\d+(\.\d+)? ?(ms|個狀態)/g,'')))}),good={};for(const f of files)good[f]=await run(f);for(const{i,s}of made){writeFileSync(join(box,rel,'engine/model.mjs'),s);const hit=[];for(const f of files)if(await run(f)!==good[f])hit.push(f);console.log([i,M[i][0],M[i][1],hit.join('、')||'固定檢查也沒抓到'].join('\t'))}rmSync(box,{recursive:true,force:true});process.exit(0)}
  const jobs=[...pick],work=async()=>{for(let i;(i=jobs.shift())!==undefined;)for(const s of process.env.RANGE?[process.env.RANGE.split(':').map(Number)]:[...M[i][4].filter(g=>g!==G),...M[i][4].filter(g=>g===G)]){const r=await one(i,s);console.log([i,M[i][0],M[i][1],`${s[0]}–${s[0]+s[1]-1}`,r.at??'—',r.text].join('\t'));if(r.at)break}};await Promise.all([work(),work()]);rmSync(box,{recursive:true,force:true})}

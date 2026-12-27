@@ -1,0 +1,213 @@
+[
+ {
+  "kind": "noun",
+  "data": {
+   "key": "acc",
+   "type": {
+    "type": "text"
+   }
+  }
+ },
+ {
+  "kind": "noun",
+  "data": {
+   "key": "cnt",
+   "type": {
+    "type": "integer",
+    "min": "0"
+   },
+   "initial": "0",
+   "per": "system"
+  }
+ },
+ {
+  "kind": "noun",
+  "data": {
+   "key": "vip",
+   "type": {
+    "type": "boolean"
+   },
+   "initial": false,
+   "per": {
+    "noun": "acc"
+   }
+  }
+ },
+ {
+  "kind": "lifecycle",
+  "data": {
+   "key": "account",
+   "initial": "active",
+   "states": {
+    "active": {
+     "on": {}
+    }
+   },
+   "per": {
+    "noun": "acc"
+   }
+  }
+ },
+ {
+  "kind": "operation",
+  "data": {
+   "key": "promote",
+   "params": [
+    "acc"
+   ],
+   "outcomes": [
+    {
+     "key": "ok",
+     "kind": "success",
+     "changes": [
+      "vip"
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "kind": "operation",
+  "data": {
+   "key": "register",
+   "params": [],
+   "outcomes": [
+    {
+     "key": "no",
+     "kind": "failure",
+     "changes": []
+    },
+    {
+     "key": "ok",
+     "kind": "success",
+     "changes": [
+      "cnt"
+     ],
+     "creates": "account",
+     "choices": [
+      {
+       "noun": "acc",
+       "fresh": true
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "kind": "rule",
+  "data": {
+   "anchors": [
+    {
+     "operationId": "promote",
+     "kind": "effect",
+     "outcome": "ok"
+    }
+   ],
+   "expression": {
+    "effects": [
+     {
+      "outcome": "ok",
+      "set": {
+       "vip": {
+        "literal": {
+         "type": "boolean",
+         "value": true
+        }
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "kind": "rule",
+  "data": {
+   "anchors": [
+    {
+     "operationId": "register",
+     "kind": "condition",
+     "outcome": "no",
+     "predicate": "p0"
+    },
+    {
+     "operationId": "register",
+     "kind": "effect",
+     "outcome": "ok"
+    },
+    {
+     "operationId": "register",
+     "kind": "mustRun"
+    }
+   ],
+   "expression": {
+    "effects": [
+     {
+      "outcome": "ok",
+      "set": {
+       "cnt": {
+        "op": "add",
+        "args": [
+         {
+          "noun": "cnt"
+         },
+         {
+          "literal": {
+           "type": "integer",
+           "value": "1"
+          }
+         }
+        ]
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "kind": "rule",
+  "data": {
+   "expression": {
+    "predicates": {
+     "p0": {
+      "predicate": {
+       "op": "not",
+       "args": [
+        {
+         "noun": "vip"
+        }
+       ]
+      }
+     }
+    },
+    "claims": {
+     "c": {
+      "kind": "eventually",
+      "when": {
+       "literal": {
+        "type": "boolean",
+        "value": true
+       }
+      },
+      "assert": {
+       "op": "gte",
+       "args": [
+        {
+         "noun": "cnt"
+        },
+        {
+         "literal": {
+          "type": "integer",
+          "value": "1"
+         }
+        }
+       ]
+      }
+     }
+    }
+   }
+  }
+ }
+]
