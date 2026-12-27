@@ -114,7 +114,7 @@ function tableCheck(world: ExpressionWorld, table: WorldDecisionTable, lifecycle
  * - `free`：分析超過預算、但知道表沒有缺口也沒有矛盾：每個輸入都有值，只是寫不出是哪個，輸出當成自由的值（證明成立照樣成立，反例可能不是真的）。
  * - `expression`：同一件事寫成由表的輸入算出的式子（{@link decidedValue}），性質用（D542）：`undecided` 的輸入也算得出一個值，用的一方要另外排除。寫不出來時沒有。
  * - `possible`：輸入在表決定得出值的區域或 `undecided` 裡；不成立的是宣告成 `infeasible` 的組合和走不到的狀態，不會發生。沒有寫的是每一組都可能。
- * - `impossible`：宣告成 `infeasible` 的組合。照給的值看表時（例子列）那裡也沒有答案。
+ * - `impossible`：宣告成 `infeasible` 的組合。照給的值看表時（例子列）那裡也沒有答案；`free` 時也有，這個不靠分析。
  * - `options`：寫成 `expression` 的每個值和它的區域；式子太大時，拿來算一組輸入的答案（`table-outputs.ts`）。
  * - `values`：表決定得出的每一個值（編譯後的寫法），重放時逐一試（{@link replayOnce}）；寫不出來時沒有。
  */
@@ -131,18 +131,20 @@ export async function outputFacts(world: ExpressionWorld, outputId: string, life
 	if (!output || !check?.compiled || !type || !analysis) return { undecided: TRUE, why: `${shown} is not valid or was deleted (validate reports it), so the output has no value` }
 	if (definitionGraph(world).cycles.some(cycle => cycle.nodes.some(node => node.kind === 'table' && node.id === output.table.id))) return { undecided: TRUE, why: `${shown} depends on itself (validate reports it), so the output has no value` }
 	if (check.compiled.columns.some(column => column.kind === 'operation')) return { undecided: TRUE, why: `${shown} has an operation column, which has a value only for the operation under test` }
-	const groups = analysis.outputs?.[outputId]
-	if (analysis.status !== 'complete' || !groups) {
-		const reason = `the analysis of ${shown} did not finish`
-		return analysis.gap.exists === false && analysis.contradiction.exists === false ? { free: reason } : { undecided: TRUE, why: `${reason}, and it has or may have inputs without a single answer` }
-	}
 	const inputs = new Map((check.compiled.table.inputs as readonly Readonly<{ id: string; source: Readonly<{ member?: readonly string[] }> }>[]).map(column => [column.id, column.source.member]))
 	const columns = new Map<string, ColumnSource>(check.compiled.columns.map((column) => {
 		const member = inputs.get(column.id)
 		return [column.id, { source: { kind: column.kind, target: column.target, ...(member ? { member } : {}) }, type: column.type }]
 	}))
-	const defined = columnsDefined(world, columns.values())
 	const region = (boxes: StoredRegion) => regionPredicate(columns, boxes)
+	const infeasible = (check.compiled.table.infeasible ?? []) as readonly Readonly<{ when: StoredRegion[number] }>[]
+	const impossible = infeasible.length === 0 ? {} : { impossible: region(infeasible.map(item => item.when)) }
+	const groups = analysis.outputs?.[outputId]
+	if (analysis.status !== 'complete' || !groups) {
+		const reason = `the analysis of ${shown} did not finish`
+		return analysis.gap.exists === false && analysis.contradiction.exists === false ? { free: reason, ...impossible } : { undecided: TRUE, why: `${reason}, and it has or may have inputs without a single answer` }
+	}
+	const defined = columnsDefined(world, columns.values())
 	const gaps = analysis.gaps ?? []
 	const contradicted = (analysis.contradictions ?? []).flatMap(group => group.region)
 	// 欄讀到的值求不出時先停在這裡，後面的區域才不會求到它。
@@ -154,14 +156,13 @@ export async function outputFacts(world: ExpressionWorld, outputId: string, life
 	const options = decided.map(item => ({ value: given(item.value as string | boolean), region: item.region }))
 	const values = [...new Set(options.map(item => item.value))]
 	// 缺口只算走得到的狀態，所以有 Lifecycle 欄時也可能有哪裡都不在的輸入。
-	const infeasible = (check.compiled.table.infeasible ?? []) as readonly Readonly<{ when: StoredRegion[number] }>[]
 	const total = infeasible.length === 0 && !check.compiled.columns.some(column => column.kind === 'lifecycle')
 	return {
 		constraint: either(decided.map(({ value, region: inside }) => allOf([conditionPredicate({ output: outputId }, type, value), inside]))),
 		values,
 		...(decided.length === 0 ? {} : { expression: decidedValue(defined, decided.map(item => ({ value: valueLiteral(type, item.value), region: item.region }))), options }),
 		...(total ? {} : { possible: either(decided.map(item => item.region)) }),
-		...(infeasible.length === 0 ? {} : { impossible: region(infeasible.map(item => item.when)) }),
+		...impossible,
 		...(unanswered === undefined ? {} : { undecided, why: unanswered.why }),
 	}
 }

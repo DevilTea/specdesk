@@ -2926,6 +2926,18 @@ export function statesReadBy(world: ExpressionWorld, start: Readonly<{ kind: 'ta
 	return result
 }
 
+/** 決策表的每一欄（在 `inputs` 的位置）讀到哪些狀態：Lifecycle 欄讀的那一個，其他的沿定義、輸出讀到的（{@link statesReadBy}）。`columns` 有給時只算這些欄（欄的 ID）。 */
+export function columnStatesRead(world: ExpressionWorld, table: WorldDecisionTable, columns?: ReadonlySet<string>): readonly Readonly<{ id: string; position: number; states: readonly StateRead[] }>[] {
+	const stored = Array.isArray(table.table.inputs) ? table.table.inputs : []
+	return tableInputs(table).filter(column => columns === undefined || columns.has(column.id)).map((column) => {
+		const { lifecycleId, member } = column.source
+		const states = typeof lifecycleId === 'string'
+			? [{ lifecycleId, ...(Array.isArray(member) && member.length > 0 ? { member: member as string[] } : {}) }]
+			: columnReadStarts(table, new Set([column.id])).flatMap(start => statesReadBy(world, start))
+		return { id: column.id, position: stored.indexOf(column as never), states }
+	})
+}
+
 /** 一張表的輸入或一個定義的值會不會跟著這份 Lifecycle 的狀態變（{@link statesReadBy}）。 */
 function readsLifecycle(world: ExpressionWorld, start: Readonly<{ kind: 'table' | 'definition'; id: string }>, lifecycleId: string): boolean {
 	return statesReadBy(world, start).some(state => state.lifecycleId === lifecycleId)

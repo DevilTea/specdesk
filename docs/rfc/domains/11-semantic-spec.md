@@ -834,6 +834,7 @@
     - 合成的 Lifecycle 照 member 分〔共識：D503 (3)〕：這個操作任何一個結果的任何一個事件送得到的 member 都算會被改到；其他 member 可以讀，讀到的是操作之前的狀態。單一狀態圖沒有 member，整份不能讀。例子：變更集的 merge 只送到進度，條件可以讀同步狀態是不是「沒有衝突」。
       - 只看格式，不跑狀態圖〔推得：D503 (3)〕：事件送到了、但在那個狀態不會換狀態的也算；`dispatch` 送到的 member 發出的 signal 經過 `routes` 再送到的 member 也算，signal 可不可能發出照它的 `select` 判斷。事件或 Lifecycle 解析不到時整份都算。
       - 訊息寫出讀到哪一個 member、哪些事件會送到它〔推得：D503 (3)〕。
+      - 現況：用輸出是結果的決策表決定時，表的欄讀什麼就是條件讀什麼，一樣是 B 級，讀 `creates` 的 Lifecycle 也是〔推得：D463、D489、D493 (3)、D503 (3)〕。位置是讀它的那一欄；同一欄對好幾個錨點、操作都不對時是一筆。表錨在好幾個操作上時，只有別的操作的列看的欄不算。同一個操作既建立又觸發同一份 Lifecycle 時，表照欄判斷，各欄報各自的（一欄讀建立的、另一欄讀觸發的，是兩筆）；Predicate 照舊只報觸發的一筆。
     - 錨點依種類定必填〔共識：D489〕：`condition`、`permission` 比照 invariant 錨點帶 `predicate`；寫 Predicate 或只有文字時，`outcome`（不通過時回的失敗結果）必填；用輸出是結果的決策表時，`predicate` 和 `outcome` 都不寫。`effect`、`invariant` 的 `outcome` 必填。組合不合是寫入拒絕（A 級）；`outcome` 不是這個操作的結果、`condition`／`permission` 的 `outcome` 是成功的結果，是 B 級。Predicate 是通過的條件，不成立時回 `outcome`（D489 的例子 `callerIsNotToken`）。
       - 2026-12-25 補充〔共識：D524 (3)(5)〕：錨在操作上的錨點多 `choice`：系統在這個結果挑的值要符合什麼（§2「操作」的 `choices`）。`outcome`、`predicate` 都必填（A 級，`semantic.anchor_choice_predicate`）；Predicate 要讀到這個結果挑的名詞，沿定義讀到也算，否則是 B 級（`anchor.choice_reads_no_choice`）。
         - 好幾條 `choice` 錨在同一個結果上時，挑到的值要符合每一條；一個 Predicate 可以讀好幾個挑的名詞〔推得：D524、D463〕。
