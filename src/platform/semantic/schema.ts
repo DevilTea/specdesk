@@ -8,7 +8,7 @@ import { validateExamplesField, validateStepValues, type StoredExamples } from '
 import { localExpressionIssues } from './expression-compile'
 import { checksConsistency, type CheckScope } from './grades'
 import { EFFECT_INVALID, ruleEffects, validateRuleExpression, type StoredRuleExpression } from './expression-format'
-import { INITIAL_FIELD, OUTSIDE_FIELD, PER_FIELD, validateNounState, type StoredOutside, type StoredPer } from './noun-state'
+import { validateNounState, type StoredOutside, type StoredPer } from './noun-state'
 import { validateNounType, type StoredNounType } from './noun-type'
 import { validateOperationData, type OperationData } from './operation'
 import { DEFINED_BY_FIELD, validateDefinedByField, type StoredDefinedBy } from './defined-by'
@@ -409,8 +409,8 @@ export function isNounKey(value: unknown): value is string {
 	return typeof value === 'string' && value.length <= MAX_NOUN_KEY_LENGTH && NOUN_KEY_PATTERN.test(value)
 }
 
-/** 名詞的欄位。 */
-const NOUN_FIELDS: readonly string[] = Object.freeze(['key', 'title', 'definition', 'type', DEFINED_BY_FIELD, PER_FIELD, INITIAL_FIELD, OUTSIDE_FIELD, 'notes', DERIVED_FROM_FIELD])
+/** 名詞的欄位。`noun-state.ts` 的三個直接寫名稱：那個檔案和這裡互相引用，載入時它的常數可能還沒有值。 */
+const NOUN_FIELDS: readonly string[] = Object.freeze(['key', 'title', 'definition', 'type', DEFINED_BY_FIELD, 'per', 'initial', 'outside', 'notes', DERIVED_FROM_FIELD])
 
 /** 沒給資源 ID 時，閉包在同一條 Rule 裡的型別檢查用的 ID（只用來把診斷對回同一份內容）。 */
 const LOCAL_RULE_ID = '00000000-0000-7000-8000-000000000000'
