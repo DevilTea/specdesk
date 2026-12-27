@@ -8,8 +8,8 @@ owner 2026-12-26 對 [specdesk#347](https://github.com/DevilTea/specdesk/issues/
 
 | 分類 | 題數 |
 | --- | --- |
-| 已經符合 | 74 |
-| 不同，要改 | 3 |
+| 已經符合 | 77 |
+| 不同，要改 | 0 |
 | 還沒做（第 2、3 階段） | 25 |
 | 文件決定，不涉及程式 | 2 |
 
@@ -57,7 +57,7 @@ owner 2026-12-26 對 [specdesk#347](https://github.com/DevilTea/specdesk/issues/
 - 結果的 ID 在寫入時和整個 Workspace 比，重複就拒絕。
 - 有 `definedBy` 的名詞列在任何操作的 `params` 都是 B 級，不只是別的操作回傳的。merge 之前先看 `specdesk-spec` 有沒有這種寫法。
 
-### PR 5：閱讀畫面
+### PR 5：閱讀畫面（#368，已完成）
 
 - **檔案**：`src/platform/semantic/feature-page.ts`、`src/platform/semantic/rule-reading.ts`、`app/components/spec/SpecFeaturePage.vue`、`app/components/spec/SpecRuleExample.vue`、`app/utils/feature-page.ts`、`app/i18n/locales/` 和測試。
 - Feature 頁多一組操作。
@@ -178,13 +178,13 @@ owner 2026-12-26 對 [specdesk#347](https://github.com/DevilTea/specdesk/issues/
 | --- | --- | --- |
 | (1) `chapter` 相同就接受 | 符合 | `nodes.ts` 281（不同時 `semantic.position_changed`） |
 | (2) 其他情境在選單裡 | 符合 | `app/utils/feature-page.ts` 12、`app/components/spec/SpecFeaturePage.vue` 50–53 |
-| (3) 列出有關的操作 | **不同**（PR 5） | `feature-page.ts` 126–127、230–243：沒有操作那一組；操作效果和資料形狀用到的名詞已經有（97） |
+| (3) 列出有關的操作 | 符合（#368） | `feature-page.ts` 的 `operations`（自己的 Rule 錨定的，加上情境的 `when` 引用的）；`SpecFeaturePage.vue` 的「操作」 |
 | (4) 摘要只數自己的 | 符合 | `feature-page.ts` 227–233 |
 | (5) 位置不在這一章 | 符合 | `batch.ts` 2079（`semantic.invalid_place`） |
 | (6) 章的順序有變 | 符合 | `src/product/workspace-impact.ts` 85–96 |
 | (7) 決策表優先 | 符合 | `rule-reading.ts` 64 |
-| (8) 有公式、沒有例子 | **不同**（PR 5） | `rule-reading.ts` 64：有錨點時改用錨點 |
-| (9) 只連到操作 | **不同**（PR 5） | `rule-reading.ts` 223 `anchorFragments`：沒有操作錨點，顯示成對不到 |
+| (8) 有公式、沒有例子 | 符合（#368） | `rule-reading.ts` 的 `ruleReadingExample`：公式和 Predicate 都算 |
+| (9) 只連到操作 | 符合（#368） | `rule-reading.ts` 的 `operationFragment`、`SpecRuleExample.vue`；照錨點存放的順序 |
 | (10)「第一個」照 ID | 符合 | `rule-reading.ts` 179 |
 
 ### 2.7 型別和運算（D551）

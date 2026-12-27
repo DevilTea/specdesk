@@ -28,6 +28,7 @@ import { keyViewOf } from './support/lifecycle-elements'
 // (4) 和情境有關：`demonstrates` 的 Rule 是強關聯；錨點落在情境 `eventPath` 上的 Rule 是弱關聯（D457 (3)、D460 (8)）；名詞取步驟和例子欄的引用；Lifecycle 的路徑上色。
 // (5) 正確性（D457 (6)、D460 (10)）：每條 Rule 一個標記，看 D455 報告裡的全部結果：任何一列不符是「有不符」；扣掉經證實走不到的目標之後每個目標都通過是「已驗證」；
 //     沒有可以定位的目標是「只有文字」；其他是「部分驗證」。作者模式切到情境時每條 Rule 旁是這個情境的列的結果；頁首摘要分這四類，覆蓋放次要。
+// (7) 操作另外一組：自己的 Rule 說到的，加上情境的 `when` 呼叫到的（11 §6〔共識：D550 (3)〕）；和名詞一樣不算已經刪除的、只有別的 Feature 的 Rule 說到的。切到情境時，它的 `when` 引用的操作亮起。
 // (6) 提示寫「為什麼檢查不了」：沒有 `eventPath` 的情境、只有文字的 Rule（D457 (5)）。
 
 const cleanup: string[] = []
@@ -203,6 +204,37 @@ describe('Feature page (11 §6, D457, D460)', () => {
 		expect(after.scenarios[wrong]!.results[ids.decision!]).toEqual({ counts: { mismatch: 1 } })
 	})
 
+	it('lists the operations the own Rules speak about or the scenarios call as their own group, and lights up the one a scenario tests (D550 (3))', async () => {
+		const { engine } = await expressionWorkspace(cleanup)
+		const operation = (alias: string, title: string): SemanticOperation => ({ op: 'create', kind: 'operation', alias, data: { key: alias.slice(4), title, outcomes: [{ key: 'done', code: 'DONE', title: '完成', kind: 'success' }, { key: 'refused', code: 'REFUSED', title: '拒絕', kind: 'failure' }] } })
+		const anchored = (alias: string, parent: string, operations: readonly string[], extra: JsonObject = {}): SemanticOperation => ({ op: 'create', kind: 'rule', alias, data: { parent, statement: alias.slice(4), anchors: operations.map(operationId => ({ operationId, kind: 'condition', outcome: 'refused' })), ...extra } })
+		const { aliases } = await write(engine, [
+			operation('tmp:submit', '送出訂單'), operation('tmp:cancel', '取消訂單'), operation('tmp:ship', '出貨'), operation('tmp:old', '舊的操作'), operation('tmp:untold', '沒有規則說到'), operation('tmp:unused', '沒有人用到'),
+			{ op: 'create', kind: 'feature', alias: 'tmp:order', data: { title: '訂單', summary: '下單。' } },
+			{ op: 'create', kind: 'feature', alias: 'tmp:other', data: { title: '出貨', summary: '別的功能。' } },
+			anchored('tmp:stock', 'tmp:order', ['tmp:submit', 'tmp:old']),
+			anchored('tmp:hours', 'tmp:order', ['tmp:cancel', 'tmp:submit']),
+			anchored('tmp:address', 'tmp:other', ['tmp:ship'], { constrains: ['tmp:stock'] }),
+			scenario('tmp:submits', ['tmp:stock'], { when: ['呼叫 {{ref:submit}}'] }),
+			scenario('tmp:plain', ['tmp:order']),
+			scenario('tmp:calls', ['tmp:order'], { when: ['呼叫 {{ref:untold}}', '呼叫 {{ref:old}}'] }),
+			// 不是這個 Feature 的情境：它呼叫的不算。
+			scenario('tmp:elsewhere', ['tmp:other'], { when: ['呼叫 {{ref:unused}}'] }),
+		])
+		const id = (name: string) => aliases[`tmp:${name}`]!
+		await write(engine, [{ op: 'delete', id: id('old') }], { [id('old')]: await revisionOf(engine, 'operation', id('old')) })
+		const view = await page(engine, id('order'))
+		const titles = view.operations.map(item => item.title)
+		expect(titles).toEqual(['取消訂單', '送出訂單', '沒有規則說到'].sort(new Intl.Collator('zh-TW').compare))
+		expect(view.operations).toContainEqual({ id: id('submit'), title: '送出訂單', key: 'submit' })
+		expect(view.scenarios[id('submits')]!.operations).toEqual([id('submit')])
+		expect(view.scenarios[id('plain')]!.operations).toEqual([])
+		expect(view.scenarios[id('calls')]!.operations).toEqual([id('untold')])
+		// 別的 Feature 的約束仍然在 Rule 那一組，它的操作列在它自己的 Feature。
+		expect(view.constraints.map(rule => rule.id)).toEqual([id('address')])
+		expect((await page(engine, id('other'))).operations.map(item => item.id).sort()).toEqual([id('ship'), id('unused')].sort())
+	})
+
 	// review 的 probe2：兩列命中同一個分支，一列通過、一列沒寫預期值，要是「通過 1 列、缺預期值 1 列」，不是各目標的結果。
 	it('counts the rows of a scenario on a Rule, each row once with the strongest result of the targets it reaches', async () => {
 		const { engine } = await expressionWorkspace(cleanup)
@@ -236,17 +268,18 @@ describe('reading-mode marks (D460 (10))', () => {
 })
 
 describe('Feature page screen helpers (D457 (3), D460 (8))', () => {
-	const scenarioView = { id: 's', title: 's', eventPath: true, strong: ['r1'], weak: ['r2'], nouns: ['n1'], lifecycles: ['l1'], results: {} }
+	const scenarioView = { id: 's', title: 's', eventPath: true, strong: ['r1'], weak: ['r2'], nouns: ['n1'], lifecycles: ['l1'], operations: ['o1'], results: {} }
 	it('tabs the key scenarios in order and puts the others in the menu', () => {
 		expect(scenarioChoices({ keyScenarios: ['b', 'a'], otherScenarios: ['c'] })).toEqual({ tabs: ['b', 'a'], menu: ['c'] })
 		expect(scenarioChoices({ keyScenarios: [], otherScenarios: [] })).toEqual({ tabs: [], menu: [] })
 	})
 
-	it('lights up a Rule as strong or weak, a noun or Lifecycle as used, and nothing on "All"', () => {
+	it('lights up a Rule as strong or weak, a noun, Lifecycle or operation as used, and nothing on "All"', () => {
 		expect(['r1', 'r2', 'r3'].map(id => featureRelation(scenarioView, 'rule', id))).toEqual(['strong', 'weak', 'none'])
 		expect(featureRelation(scenarioView, 'noun', 'n1')).toBe('used')
 		expect(featureRelation(scenarioView, 'noun', 'r1')).toBe('none')
 		expect(featureRelation(scenarioView, 'lifecycle', 'l1')).toBe('used')
+		expect(['o1', 'l1'].map(id => featureRelation(scenarioView, 'operation', id))).toEqual(['used', 'none'])
 		expect(featureRelation(undefined, 'rule', 'r1')).toBe('off')
 	})
 })

@@ -1,5 +1,6 @@
 import { isRecord, type JsonObject, type JsonValue } from '../../domain/validation'
 import type { DerivedIndex } from '../derived-index/index'
+import { indexedOperation, resourceDeleted } from './anchors'
 import { workspaceExampleAnalyses } from './coverage'
 import { decisionTableColumnNames } from './decision-table-key-view'
 import { prepareEvaluation, type EvaluationPlainValue } from './expression-compile'
@@ -8,6 +9,7 @@ import { stateView, eventView, type ReadingEventView, type ReadingStateView } fr
 import type { LifecycleCompositionElement, LifecycleFsmElement, LifecycleMachineElement, LifecycleMemberPath } from './lifecycle-elements'
 import type { LifecycleModel } from './lifecycle-model'
 import type { SemanticSource } from './nodes'
+import { operationOutcomes } from './operation'
 import { loadedLifecycles } from './reads'
 import { RULE_DECISION_TABLE_EXAMPLE_FIELD } from './schema'
 import { shapeField } from './shape-anchors'
@@ -19,12 +21,13 @@ import { shapeField } from './shape-anchors'
  * - `table`：決策表的一條規則（作者用 `decisionTableExample` 指定的，沒有寫時第一條，D440），條件和結果各寫成「欄 → 值」，畫面組成一句話；規則寫了 `why` 時帶它的顯示字串。欄的名稱是給人看的名稱：
  *   名詞、公式、Predicate 的 title、Lifecycle member 的 title（沒有時是 Lifecycle 的 title），其他照節點檢視的表頭（`decisionTableColumnNames`）；狀態的值寫
  *   狀態的 title（沒有時是 key）。對不上任何欄的 key 照寫。
- * - `values`：有例子表、算到這條 Rule 的 Scenario 裡，示範這條 Rule 的先、再依 ID，第一個的第一列（「算到」和「在例子上的值」同一份判斷，
+ * - `values`：有例子表、示範或算到這條 Rule 的 Scenario 裡，示範的先、再依 ID，第一個的第一列（「算到」和「在例子上的值」同一份判斷，
  *   `rule-examples-view.ts`；一列沒有給齊任何一個定義的輸入時往下找）：這一列給的、這條 Rule 的定義要讀的名詞和值，以及算出的每個公式和
  *   Predicate。
  * - `anchor`：只有錨點時，每個錨點在狀態圖上的一小段：事件錨點是這個事件的轉換（從哪些狀態到哪個狀態），狀態錨點是這個狀態和進出它的事件；錨在名詞上的
- *   （`shape`，11 §7.3）是名詞和它講的欄位，`missing` 是名詞裡找不到的有幾個。
- * - `none`：都沒有（畫面寫「還沒有例子」）。
+ *   （`shape`，11 §7.3）是名詞和它講的欄位，`missing` 是名詞裡找不到的有幾個；錨在操作上的是操作和結果的名稱（D550 (9)），`missing` 是找不到操作或結果。
+ *   照錨點存放的順序。
+ * - `none`：都沒有，或有公式、Predicate 但是沒有任何一列例子（D550 (8)，不改用錨點）（畫面寫「還沒有例子」）。
  *
  * 值照傳輸格式（十進位字串、enum 的值、boolean）。只讀。
  */
@@ -42,7 +45,9 @@ export type AnchorFragment = Readonly<{ lifecycleId: string; lifecycleTitle: str
 	| Readonly<{ at: 'event'; event: ReadingEventView; transitions: readonly Readonly<{ from: ReadingStateView; to: ReadingStateView }>[] }>
 	| Readonly<{ at: 'state'; state: ReadingStateView; incoming: readonly ReadingEventView[]; outgoing: readonly ReadingEventView[] }>
 	| Readonly<{ at: 'unresolved' }>
-) | Readonly<{ at: 'fields'; nounId: string; nounTitle: string; anchorKind: string; fields: readonly string[]; missing?: number }>
+)
+	| Readonly<{ at: 'fields'; nounId: string; nounTitle: string; anchorKind: string; fields: readonly string[]; missing?: number }>
+	| Readonly<{ at: 'operation'; operationId: string; operationTitle: string; anchorKind: string; outcome?: string; missing?: 'operation' | 'outcome' }>
 
 const text = (value: unknown): string => typeof value === 'string' ? value : ''
 const isObject = (value: unknown): value is JsonObject => isRecord(value)
@@ -67,11 +72,16 @@ export async function ruleReadingExample(index: DerivedIndex, world: ExpressionW
 		if (table) return table
 	}
 	if (world.definitionsOf(ruleId).length > 0) {
-		const values = await valuesExample(index, world, ruleId)
+		const analyses = await workspaceExampleAnalyses(index)
+		const demonstrating = demonstratingRows(index, ruleId)
+		const values = valuesExample(index, world, ruleId, analyses, demonstrating)
 		if (values) return values
+		// 一列例子都沒有：寫「還沒有例子」，不改用錨點（D550 (8)）。有例子、但是這裡算不出來的（例如讀決策表輸出的定義，或例子表、公式有錯）照樣往下看錨點。
+		// 看有沒有例子列，不只看求值算到了沒有：沒寫預期欄、有錯或預算用完時算不到。
+		if (demonstrating.size === 0 && ![...analyses.values()].some(analysis => analysis.reached.has(ruleId))) return { kind: 'none' }
 	}
 	if (Array.isArray(data.anchors) && data.anchors.length > 0) {
-		const fragments = await anchorFragments(world, source, data)
+		const fragments = await anchorFragments(index, world, source, data)
 		if (fragments.length > 0) return { kind: 'anchor', fragments }
 	}
 	return { kind: 'none' }
@@ -176,7 +186,13 @@ function readableValue(world: ExpressionWorld, lifecycles: LifecycleLookup, sour
 	return shown
 }
 
-async function valuesExample(index: DerivedIndex, world: ExpressionWorld, ruleId: string): Promise<RuleReadingExample | undefined> {
+/** 示範這條 Rule、有例子列、沒有刪除的 Scenario。 */
+function demonstratingRows(index: DerivedIndex, ruleId: string): ReadonlySet<string> {
+	return new Set(index.resources.filter(({ kind, data }) => kind === 'scenario' && Array.isArray(data.demonstrates) && data.demonstrates.includes(ruleId) && isRecord(data.examples) && Array.isArray(data.examples.rows) && data.examples.rows.length > 0)
+		.filter(resource => !resourceDeleted(index, resource)).map(resource => resource.id))
+}
+
+function valuesExample(index: DerivedIndex, world: ExpressionWorld, ruleId: string, analyses: Awaited<ReturnType<typeof workspaceExampleAnalyses>>, demonstrating: ReadonlySet<string>): RuleReadingExample | undefined {
 	const prepared = world.definitionsOf(ruleId).flatMap((definition) => {
 		const ready = prepareEvaluation(world, [definition.id])
 		// 讀決策表輸出的定義（D468）要先決策，這裡只用列給的名詞，不列它。
@@ -184,11 +200,9 @@ async function valuesExample(index: DerivedIndex, world: ExpressionWorld, ruleId
 	})
 	if (prepared.length === 0) return undefined
 	// 示範這條 Rule 的 Scenario 先（D439 (7)），依 ID；之後是其他算到它的。
-	const analyses = await workspaceExampleAnalyses(index)
-	const demonstrating = new Set(index.resources.filter(resource => resource.kind === 'scenario' && Array.isArray(resource.data.demonstrates) && resource.data.demonstrates.includes(ruleId)).map(resource => resource.id))
 	const ordered = [...analyses].sort(([left], [right]) => Number(demonstrating.has(right)) - Number(demonstrating.has(left)) || (left < right ? -1 : left > right ? 1 : 0))
 	for (const [scenario, analysis] of ordered) {
-		if (!analysis.usable || !analysis.reached.has(ruleId)) continue
+		if (!analysis.usable || !(demonstrating.has(scenario) || analysis.reached.has(ruleId))) continue
 		for (const facts of analysis.facts) {
 			const ready = prepared.filter(item => item.nouns.every(noun => facts.nouns.get(noun) !== undefined))
 			if (ready.length === 0) continue
@@ -220,7 +234,7 @@ async function valuesExample(index: DerivedIndex, world: ExpressionWorld, ruleId
 	return undefined
 }
 
-async function anchorFragments(world: ExpressionWorld, source: SemanticSource, data: JsonObject): Promise<readonly AnchorFragment[]> {
+async function anchorFragments(index: DerivedIndex, world: ExpressionWorld, source: SemanticSource, data: JsonObject): Promise<readonly AnchorFragment[]> {
 	const lifecycles = await loadedLifecycles(source, data)
 	const titles = new Map<string, string>()
 	const fragments: AnchorFragment[] = []
@@ -230,6 +244,12 @@ async function anchorFragments(world: ExpressionWorld, source: SemanticSource, d
 			const paths = (Array.isArray(anchor.fields) ? anchor.fields : []).map(path => Array.isArray(path) ? shapeField(noun?.type, path) : undefined)
 			const fields = paths.flatMap(path => path?.length ? [path.map(field => text(field.title) || field.key).join(' › ')] : [])
 			fragments.push({ at: 'fields', nounId: anchor.nounId, nounTitle: text(noun?.data.title) || (world.keyOf(anchor.nounId) ?? ''), anchorKind: text(anchor.kind), fields, ...(fields.length < paths.length ? { missing: paths.length - fields.length } : {}) })
+			continue
+		}
+		if (typeof anchor.operationId === 'string') {
+			// 同一個操作和結果可以有好幾種錨點，寫出來是同一行，只列一次。
+			const fragment = operationFragment(index, anchor.operationId, anchor)
+			if (!fragments.some(item => item.at === 'operation' && item.operationId === fragment.operationId && item.outcome === fragment.outcome && item.missing === fragment.missing)) fragments.push(fragment)
 			continue
 		}
 		const lifecycleId = text(anchor.lifecycleId)
@@ -265,6 +285,16 @@ async function anchorFragments(world: ExpressionWorld, source: SemanticSource, d
 		}
 	}
 	return fragments
+}
+
+/** 錨在操作上的一小段：操作的名稱（沒有時是 key），錨點寫了結果時加上它的名稱。已刪除的操作照樣寫名稱，和名詞相同。 */
+function operationFragment(index: DerivedIndex, operationId: string, anchor: Readonly<Record<string, unknown>>): AnchorFragment & Readonly<{ at: 'operation' }> {
+	const data = indexedOperation(index, operationId)?.data
+	const base = { at: 'operation' as const, operationId, operationTitle: text(data?.title) || text(data?.key), anchorKind: text(anchor.kind) }
+	if (!data) return { ...base, missing: 'operation' }
+	if (anchor.outcome === undefined) return base
+	const outcome = operationOutcomes(data).find(item => item.id === anchor.outcome)
+	return outcome ? { ...base, outcome: text(outcome.title) || outcome.key } : { ...base, missing: 'outcome' }
 }
 
 /**

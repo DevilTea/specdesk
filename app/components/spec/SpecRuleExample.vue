@@ -3,14 +3,14 @@ import { computed } from 'vue'
 import type { RouteLocationRaw } from 'vue-router'
 import { useI18n } from '#imports'
 import type { ReadingEventView, ReadingStateView } from '../../../src/platform/semantic/feature-reading'
-import type { ReadingCell, ReadingResult, RuleReadingExample } from '../../../src/platform/semantic/rule-reading'
+import type { AnchorFragment, ReadingCell, ReadingResult, RuleReadingExample } from '../../../src/platform/semantic/rule-reading'
 import { transportValueText } from '../../utils/spec-structured'
 import { cellText, cjkGap } from '../../utils/spec-view'
 import SpecRuleExampleCells from './SpecRuleExampleCells.vue'
 
 /**
  * Rule 在閱讀模式第 2 層的一個例子（11 §6〔共識：D435 (4)〕〔推得：D439 (7)〕，資料是伺服器的 `rule-reading.ts`）：決策表的一條規則（作者指定的，沒有指定時第一條，D440）寫成
- * 一句話；公式或 Predicate 是一列例子和算出的值；只有錨點時是狀態圖的一小段；都沒有時寫「還沒有例子」。值只用插值顯示（`<bdi>`），真假寫成
+ * 一句話；公式或 Predicate 是一列例子和算出的值；只有錨點時是狀態圖的一小段，錨在操作上的寫操作和結果的名稱（「送出訂單：庫存不足」，D550 (9)）；都沒有時寫「還沒有例子」。值只用插值顯示（`<bdi>`），真假寫成
  * 「是／否」，Predicate 寫「成立／不成立」。
  */
 const props = defineProps<{
@@ -70,6 +70,10 @@ const values = computed(() => {
 	return { ...props.example, inputs: pairs(props.example.inputs, inputValue, undefined, false), shown: results }
 })
 const fragments = computed(() => props.example.kind === 'anchor' ? props.example.fragments : [])
+/** 一小段開頭的名稱：名詞、操作或 Lifecycle。 */
+const fragmentName = (fragment: AnchorFragment): string => fragment.at === 'fields'
+	? fragment.nounTitle || fragment.nounId
+	: fragment.at === 'operation' ? fragment.operationTitle || fragment.operationId : fragment.lifecycleTitle || fragment.lifecycleId
 
 const stateName = (state: ReadingStateView) => state.title ?? state.key
 const eventName = (event: ReadingEventView) => event.title ?? event.key
@@ -153,7 +157,7 @@ const events = (list: readonly ReadingEventView[]) => list.map(event => t('spec.
       </p>
     </div>
 
-    <!-- 只有錨點：狀態圖的一小段 -->
+    <!-- 只有錨點：狀態圖的一小段，或操作和結果 -->
     <ul
       v-else-if="fragments.length"
       class="space-y-1"
@@ -166,7 +170,7 @@ const events = (list: readonly ReadingEventView[]) => list.map(event => t('spec.
         :data-spec-rule-example-at="fragment.at"
       >
         <span class="text-xs text-muted">
-          <bdi>{{ fragment.at === 'fields' ? fragment.nounTitle || fragment.nounId : fragment.lifecycleTitle || fragment.lifecycleId }}</bdi>{{ t('spec.reading.example.colon') }}
+          <bdi>{{ fragmentName(fragment) }}</bdi><template v-if="fragment.at !== 'operation' || fragment.outcome || fragment.missing">{{ t('spec.reading.example.colon') }}</template>
         </span>
         <template v-if="fragment.at === 'fields'">
           <span v-if="fragment.fields.length">{{ t('spec.reading.example.fields', { fields: fragment.fields.join(t('spec.reading.example.listSeparator')) }) }}</span>
@@ -175,6 +179,14 @@ const events = (list: readonly ReadingEventView[]) => list.map(event => t('spec.
             class="text-muted"
             data-spec-rule-example-missing
           >{{ t('spec.reading.example.fieldsMissing', { n: fragment.missing }, fragment.missing) }}</span>
+        </template>
+        <template v-else-if="fragment.at === 'operation'">
+          <bdi v-if="fragment.outcome">{{ fragment.outcome }}</bdi>
+          <span
+            v-else-if="fragment.missing"
+            class="text-muted"
+            data-spec-rule-example-missing
+          >{{ t(`spec.reading.example.missing.${fragment.missing}`) }}</span>
         </template>
         <template v-else-if="fragment.at === 'event'">
           <span
