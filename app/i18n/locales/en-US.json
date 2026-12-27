@@ -761,7 +761,7 @@
       "operation_deleted": "The anchor points to a deleted operation.",
       "outcome_missing": "The anchor’s outcome is not an outcome of this operation.",
       "outcome_kind": "A condition or permission anchor must name a failure outcome.",
-      "operation_reads_triggered_state": "A condition or permission Rule reads the state of a Lifecycle this operation triggers; that state only changes after the operation.",
+      "operation_reads_triggered_state": "A condition or permission Rule reads a state this operation changes. It is judged before the operation; a member of the Lifecycle that no event of the operation reaches can be read.",
       "operation_reads_created_state": "A condition or permission Rule reads the state of a Lifecycle this operation creates; before the operation the subject does not exist.",
       "operation_reads_returned_noun": "A condition or permission Rule reads, directly or through another definition, a noun this operation returns, which has no value before the operation. Read what it is computed from instead.",
       "operation_reads_chosen_noun": "The Rule reads, directly or through another definition, a noun the system picks, and it has no value here: conditions and permissions are judged before anything is picked, and other Rules can read only what their own outcome picks.",

@@ -1,12 +1,13 @@
 import { getLifecycleEnabledEventTable, verifyLifecycleAssertions, type LifecycleAssertionResult, type LifecycleSnapshot } from 'bedrock/lifecycle'
 
 import { canonicalJsonStringify } from '../../domain/canonical-json'
+import { isRecord } from '../../domain/validation'
 import { activeLifecycleLimits } from './check-limits'
 import { canonical, shift } from './boundary-coverage'
 import { checkDecisionTable, type DecisionTableAnalysisView, type LifecycleDomainResolver, type ResolvedColumn } from './decision-table-check'
 import type { StoredRegion } from './decision-table-compile'
 import { compareDecimals, isAbsence, isDecimalString, latticeScale, localDefinitionTypes, NO_VALUE, validateDecisionTable, type StoredCell, type StoredCondition, type StoredDecisionTable, type StoredInput } from './decision-table'
-import { guardsOfLifecycle, nounsReadBy } from './examples-check'
+import { guardsOfLifecycle, nounsReadBy, statesReadBy } from './examples-check'
 import { activeGuardLimits, GUARD_COMBINATION_LIMIT_VARIABLE, GUARD_WORK_LIMIT_VARIABLE, type GuardAbstractionLimits } from './guard-limits'
 import type { ExpressionWorld, WorldDecisionTable } from './expression-world'
 import { snapshotStateKeys } from './lifecycle'
@@ -14,8 +15,12 @@ import { assertionElement, assertionFailure, checkLifecycle, defineLifecycleMode
 import { lifecycleCompiledName } from './lifecycle-elements'
 import { lifecycleModelOf, type LifecycleStateRef } from './lifecycle-model'
 import type { StoredOutcome } from './operation'
+import { nounsInCondition, readsStateOf, sourceAtState, type SourceAtState, type StatefulSource } from './state-values'
+import { sameMember } from './output-facts'
+import { outputName } from './output-reads'
+import { FALSE, TRUE } from './stored-conditions'
 import { choiceRules, predicateReads } from './operation-choices'
-import { derivedGuards, lifecycleTriggers } from './operation-lifecycle'
+import { derivedGuards, lifecycleTriggers, guardVariableKey, statefulKey, type DerivedStateful } from './operation-lifecycle'
 import { returnedReadByConditions, returnedReadByEffect } from './operation-returns'
 import { operationTestDependencies } from './operation-under-test'
 
@@ -27,6 +32,10 @@ import { operationTestDependencies } from './operation-under-test'
  * Lifecycle 的同一個 member，在每張表都是同一個變數）。讀這份 Lifecycle 自己狀態的欄不是變數，在每個快照上讀那時的狀態。每個變數只取能分出差別的值：
  * 表的區域（可能的區域、每個 guard 產生和不產生事件的區域）在那個變數上的條件把值分成幾類，每一類取最小的代表值（數值的候選是每個端點和它前後一格、
  * 型別的上下限）。公式和 Predicate 當成獨立的值，不追它們讀的名詞〔推得：D405，實作細節〕。
+ *
+ * **跟著狀態變的值**〔推得：D405、D503 (3)〕：沿公式、Predicate、決策表輸出或由定義算出的名詞讀到這份 Lifecycle 狀態的欄，值在路徑上會變，不是變數。在每個快照把那時的狀態代進去
+ * （`state-values.ts`）：狀態就決定的是一個值；還要看名詞的，剩下的條件（不再讀狀態）是變數；還要看操作的參數的照推出的 guard 投影掉。代不出來時是
+ * `lifecycle.guard_check_incomplete`，不當成一個不變的值去推論。
  *
  * **一個組合**：每個變數取一類的代表值。不讀這份 Lifecycle 狀態的表，組合落在可能的區域之外（`infeasible` 排除的部分）時整個組合不可能，不算。
  * 在一個快照上，條件事件的某個 guard 落在「不產生」的區域時那條邊不存在；落在「產生」的區域、或表沒有決定（缺口、矛盾、不可能）時照原本的分析
@@ -89,11 +98,13 @@ export type GuardAbstraction = Readonly<{
 export type GuardAbstractionContext = Readonly<{ world: ExpressionWorld; lifecycles: LifecycleDomainResolver; limits?: GuardAbstractionLimits }>
 
 type Variable = { key: string; display: string; label: (value: StoredInput) => string; type: ResolvedColumn['type']; conditions: StoredCell[]; classes?: readonly StoredInput[] }
-type GuardTable = Readonly<{ table: WorldDecisionTable; analysis: DecisionTableAnalysisView; columns: readonly ResolvedColumn[]; members: ReadonlyMap<string, readonly string[] | undefined>; readsSelf: boolean; variables: ReadonlyMap<string, string> }>
+type GuardTable = Readonly<{ table: WorldDecisionTable; analysis: DecisionTableAnalysisView; columns: readonly ResolvedColumn[]; members: ReadonlyMap<string, readonly string[] | undefined>; stateful: ReadonlyMap<string, string>; readsSelf: boolean; variables: ReadonlyMap<string, string> }>
 type Guard = Readonly<{ event: string; table: GuardTable; index: number }>
 /** 由操作推出的 guard：區域以變數的 key 寫，`self` 的欄讀快照的狀態。 */
 type DerivedGuard = Readonly<{ region: StoredRegion; selfMembers: ReadonlyMap<string, readonly string[] | undefined>; numeric: ReadonlySet<string>; collapsed?: string }>
-type Row = Readonly<{ snapshot: LifecycleSnapshot; states: readonly LifecycleStateRef[]; keys: readonly string[]; transitions: readonly Readonly<{ event: string; target: number; edge: number }>[] }>
+/** 沿定義讀這份 Lifecycle 狀態的值在一個快照上（見檔頭「跟著狀態變的值」）：給一個組合算出值；`free` 是還要看操作的參數，不限。 */
+type ValueAtRow = (point: ReadonlyMap<string, StoredInput>) => StoredInput | 'free'
+type Row = Readonly<{ stateful: ReadonlyMap<string, ValueAtRow>; snapshot: LifecycleSnapshot; states: readonly LifecycleStateRef[]; keys: readonly string[]; transitions: readonly Readonly<{ event: string; target: number; edge: number }>[] }>
 /** 一個 assertion 在所有組合上合起來的結果：有沒有哪一組成立、第一個不成立的組合的值和 witness。 */
 type Merged = { passed: boolean; failed?: Readonly<{ values: readonly StoredInput[]; witness?: string }> }
 
@@ -167,6 +178,8 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 	// guard 所在的表：分析不了時整個抽象不做。
 	const tables = new Map<string, GuardTable>()
 	const variables = new Map<string, Variable>()
+	/** 跟著這份 Lifecycle 的狀態變的值（見檔頭）：key → 來源。 */
+	const stateful = new Map<string, DerivedStateful>()
 	for (const entry of entries) {
 		if (tables.has(entry.table.id)) continue
 		const analyzed = await analyzeTable(entry.table, context)
@@ -175,6 +188,7 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 		const sources = new Map(inputs.map(column => [column.id, column.source]))
 		const members = new Map<string, readonly string[] | undefined>()
 		const tableVariables = new Map<string, string>()
+		const tableStateful = new Map<string, string>()
 		const regions = [analyzed.analysis.possible ?? [], ...(analyzed.analysis.guards ?? []).flatMap(guard => [guard.occurs, guard.absent])]
 		for (const column of analyzed.columns) {
 			const member = sources.get(column.id)?.member
@@ -182,13 +196,22 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 				members.set(column.id, member)
 				continue
 			}
+			if (column.kind !== 'lifecycle' && column.kind !== 'operation') {
+				const source: StatefulSource = { kind: column.kind, target: column.target }
+				if (readsStateOf(context.world, source, lifecycleId)) {
+					const key = statefulKey(source, undefined)
+					tableStateful.set(column.id, key)
+					stateful.set(key, { source, params: new Set() })
+					continue
+				}
+			}
 			const key = `${column.kind}\u0000${column.target}${column.kind === 'lifecycle' ? `\u0000${(member ?? []).join('.')}` : ''}`
 			tableVariables.set(column.id, key)
 			let variable = variables.get(key)
 			if (!variable) variables.set(key, variable = { key, display: column.display, label: column.label, type: column.type, conditions: [] })
 			for (const region of regions) for (const box of region) if (Object.hasOwn(box, column.id)) variable.conditions.push(box[column.id]!)
 		}
-		tables.set(entry.table.id, { table: entry.table, analysis: analyzed.analysis, columns: analyzed.columns, members, readsSelf: members.size > 0, variables: tableVariables })
+		tables.set(entry.table.id, { table: entry.table, analysis: analyzed.analysis, columns: analyzed.columns, members, stateful: tableStateful, readsSelf: members.size > 0 || tableStateful.size > 0, variables: tableVariables })
 	}
 	// 推出的 guard 的變數：和決策表的 guard 讀同一個來源時是同一個變數。
 	// 成本（D415 的上限照舊）：區域有不限任何欄的方塊（觸發的操作沒有 Rule，或被選中的結果不受條件限制）的事件不受限，不當 guard；只出現在區域裡的欄才是變數；
@@ -211,7 +234,7 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 			const region = derived.regions.get(event) ?? []
 			const keys = [...new Set(region.flatMap(box => Object.keys(box)))]
 			const name = lifecycleCompiledName(event)
-			if (keys.every(key => !derived.selfMembers.has(key) && !tableKeys.has(key) && usedBy.get(key)!.size === 1)) {
+			if (keys.every(key => !derived.selfMembers.has(key) && !derived.stateful.has(key) && !tableKeys.has(key) && usedBy.get(key)!.size === 1)) {
 				const own = keys.flatMap(key => variableOf(key) ?? [])
 				for (const variable of own) for (const box of region) if (Object.hasOwn(box, variable.key)) variable.conditions.push(box[variable.key]!)
 				const collapsed = await collapseRegion(region, own, limits.combinations, budget)
@@ -232,6 +255,12 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 			for (const box of region) {
 				for (const [key, cell] of Object.entries(box)) {
 					if (derived.selfMembers.has(key)) continue
+					const follows = derived.stateful.get(key)
+					if (follows) {
+						stateful.set(key, follows)
+						if (isNumeric(derived.variables.get(key)!.type)) numeric.add(key)
+						continue
+					}
 					let variable = variables.get(key)
 					if (!variable) {
 						const created = variableOf(key)
@@ -254,6 +283,21 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 		if (index >= 0) guards.push({ event: lifecycleCompiledName(entry.event), table, index })
 	}
 
+	// 可用事件表：快照的索引、葉子狀態和邊。有跟著狀態變的值時，要先有快照才知道有哪些變數。
+	const definition = defineLifecycleModel(model.compiled.config)
+	if (!definition.valid) return unchanged(advisory)
+	const fsm = (definition.data as Readonly<{ kind?: unknown }>).kind === 'fsm'
+	const listRows = () => {
+		const listed = getLifecycleEnabledEventTable(definition, { analysis: activeLifecycleLimits() })
+		return listed.status === 'complete' ? listed : undefined
+	}
+	const leaves = (snapshot: LifecycleSnapshot) => snapshotStateKeys(snapshot, fsm).flatMap(key => model.leafOfCompiledKey(key) ?? [])
+	const early = stateful.size > 0 ? listRows() : undefined
+	if (stateful.size > 0 && !early) return incomplete(`The guard check under ${guardsLabel} did not run: listing the reachable snapshots went over the check budget (checked 0 combinations)`)
+	const followed = early ? await followStates(lifecycleId, stateful, early.rows.map(row => leaves(row.snapshot)), context, variables, budget) : []
+	if (followed === 'over') return incomplete(`The guard check under ${guardsLabel} did not finish within its work budget of ${limits.work} (${GUARD_WORK_LIMIT_VARIABLE}; stopped while working out the values that follow the state, before checking any combination)`)
+	if ('reason' in followed) return incomplete(`The guard check under ${guardsLabel} did not run: ${followed.reason}`)
+
 	const ordered = [...variables.values()].sort((left, right) => left.key < right.key ? -1 : left.key > right.key ? 1 : 0)
 	let total = 1
 	for (const variable of ordered) {
@@ -262,12 +306,8 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 	}
 	if (total > limits.combinations) return incomplete(`The guard check under ${guardsLabel} did not run: the guards read ${ordered.length} value(s) with ${total} combinations, over the limit of ${limits.combinations} (${GUARD_COMBINATION_LIMIT_VARIABLE}; checked 0 of ${total})`)
 
-	// 可用事件表：快照的索引、葉子狀態和邊。
-	const definition = defineLifecycleModel(model.compiled.config)
-	if (!definition.valid) return unchanged(advisory)
-	const table = getLifecycleEnabledEventTable(definition, { analysis: activeLifecycleLimits() })
-	if (table.status !== 'complete') return incomplete(`The guard check under ${guardsLabel} did not run: listing the reachable snapshots went over the check budget (checked 0 of ${total})`)
-	const fsm = (definition.data as Readonly<{ kind?: unknown }>).kind === 'fsm'
+	const table = early ?? listRows()
+	if (!table) return incomplete(`The guard check under ${guardsLabel} did not run: listing the reachable snapshots went over the check budget (checked 0 of ${total})`)
 	const index = new Map<string, number>()
 	table.rows.forEach((row, at) => index.set(canonicalJsonStringify(row.snapshot), at))
 	// 邊的編號：一個快照上的一個事件是一條邊。「被拿掉的邊」存成編號由小到大的陣列，一種只佔幾十個位元組（D415）。
@@ -280,7 +320,7 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 	}
 	const rows: Row[] = table.rows.map((row, at) => {
 		const keys = snapshotStateKeys(row.snapshot, fsm)
-		return { snapshot: row.snapshot, keys, states: keys.flatMap(key => model.leafOfCompiledKey(key) ?? []), transitions: row.transitions.map(item => ({ event: item.event, target: index.get(canonicalJsonStringify(item.target))!, edge: edgeOf(at, item.event) })) }
+		return { stateful: followed[at] ?? new Map(), snapshot: row.snapshot, keys, states: keys.flatMap(key => model.leafOfCompiledKey(key) ?? []), transitions: row.transitions.map(item => ({ event: item.event, target: index.get(canonicalJsonStringify(item.target))!, edge: edgeOf(at, item.event) })) }
 	})
 	const guarded = new Map<string, Guard[]>()
 	for (const guard of guards) guarded.set(guard.event, [...(guarded.get(guard.event) ?? []), guard])
@@ -320,7 +360,7 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 		for (const guardTable of tables.values()) {
 			if (guardTable.readsSelf) continue
 			work += guardTable.analysis.possible?.length ?? 0
-			if (!inRegion(guardTable.analysis.possible ?? [], tablePoint(guardTable, point, undefined))) feasible = false
+			if (!inRegion(guardTable.analysis.possible ?? [], tablePoint(guardTable, point))) feasible = false
 		}
 		if (!feasible) {
 			done++
@@ -332,7 +372,7 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 				const fromOperations = derivedOf.get(transition.event)
 				if (fromOperations) {
 					work += Math.max(1, fromOperations.region.length)
-					if (!inDerived(fromOperations, point, row.states)) {
+					if (!inDerived(fromOperations, point, row)) {
 						disallowed.push(transition.edge)
 						continue
 					}
@@ -340,7 +380,7 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 				for (const guard of guarded.get(transition.event) ?? []) {
 					const result = guard.table.analysis.guards![guard.index]!
 					work += Math.max(1, result.absent.length)
-					if (inRegion(result.absent, tablePoint(guard.table, point, row.states))) {
+					if (inRegion(result.absent, tablePoint(guard.table, point, row))) {
 						disallowed.push(transition.edge)
 						break
 					}
@@ -432,13 +472,79 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 }
 
 /** 點在推出的區域裡（見 {@link DerivedGuard}）；沒有值的欄不算在裡面。 */
-function inDerived(guard: DerivedGuard, point: ReadonlyMap<string, StoredInput>, states: readonly LifecycleStateRef[]): boolean {
+function inDerived(guard: DerivedGuard, point: ReadonlyMap<string, StoredInput>, row: Row): boolean {
 	if (guard.collapsed !== undefined) return point.get(guard.collapsed) === true
 	return guard.region.some(box => Object.entries(box).every(([key, cell]) => {
 		const member = guard.selfMembers.get(key)
-		const value = guard.selfMembers.has(key) ? states.find(state => sameMember(state.member, member))?.state : point.get(key)
+		const value = guard.selfMembers.has(key) ? row.states.find(state => sameMember(state.member, member))?.state : row.stateful.get(key)?.(point) ?? point.get(key)
+		if (value === 'free') return true
 		return value !== undefined && cellHas(cell, value, guard.numeric.has(key))
 	}))
+}
+
+/**
+ * 跟著這份 Lifecycle 狀態變的值（見檔頭）在每個快照上怎麼算。同一個來源只看它讀到的 member，狀態相同的快照共用一份。剩下的條件加進 `variables`：一個來源在每個狀態剩下的都是同一個條件時，
+ * 整個條件是一個 boolean；剩下的不只一種時拆到 `all`、`any`、`not` 底下的每一個條件，它們之間的關聯才不會丟掉。寫不出來時回原因；用完工作量上限時是 `over`。
+ */
+async function followStates(lifecycleId: string, stateful: ReadonlyMap<string, DerivedStateful>, rows: readonly (readonly LifecycleStateRef[])[], context: GuardAbstractionContext, variables: Map<string, Variable>, budget: CollapseBudget): Promise<readonly ReadonlyMap<string, ValueAtRow>[] | 'over' | Readonly<{ reason: string }>> {
+	const { world, lifecycles } = context
+	const result = rows.map(() => new Map<string, ValueAtRow>())
+	const nameOf = ({ kind, target }: StatefulSource) => kind === 'output' ? outputName(world, target) : world.keyOf(target) ?? target
+	/** 一個條件是哪個變數；沒有的加進去。只是一個 Predicate 時和直接讀它的欄是同一個變數。 */
+	const variableOf = (condition: unknown, source: StatefulSource): string => {
+		const predicate = isRecord(condition) && Object.keys(condition).length === 1 && typeof condition.predicate === 'string' ? condition.predicate : undefined
+		const key = predicate === undefined ? `condition\u0000${canonicalJsonStringify(condition)}` : guardVariableKey('predicate', predicate)
+		if (!variables.has(key)) {
+			const parts = [...variables.values()].filter(item => item.key.startsWith('condition\u0000')).length
+			variables.set(key, { key, display: predicate === undefined ? `condition ${parts + 1} left of ${nameOf(source)} once the state is known` : world.keyOf(predicate) ?? predicate, label: value => value === true ? 'true' : 'false', type: { type: 'boolean' }, conditions: [true] })
+		}
+		return key
+	}
+	const compile = (condition: unknown, source: StatefulSource, whole: boolean): (point: ReadonlyMap<string, StoredInput>) => boolean => {
+		if (condition === TRUE) return () => true
+		if (condition === FALSE) return () => false
+		if (isRecord(condition) && Array.isArray(condition.args)) {
+			if (!whole && (condition.op === 'all' || condition.op === 'any')) {
+				const parts = condition.args.map(item => compile(item, source, false))
+				return condition.op === 'all' ? point => parts.every(part => part(point)) : point => parts.some(part => part(point))
+			}
+			if (condition.op === 'not') {
+				const part = compile(condition.args[0], source, whole)
+				return point => !part(point)
+			}
+		}
+		const key = variableOf(condition, source)
+		return point => point.get(key) === true
+	}
+	for (const [key, { source, params }] of stateful) {
+		const start = { kind: source.kind === 'noun' || source.kind === 'output' ? source.kind : 'definition' as const, id: source.target }
+		const members = statesReadBy(world, start).filter(state => state.lifecycleId === lifecycleId).map(state => state.member)
+		const groups = new Map<string, number[]>()
+		for (const [at, states] of rows.entries()) {
+			const id = JSON.stringify(members.map(member => states.find(state => sameMember(state.member, member))?.state ?? null))
+			groups.set(id, [...groups.get(id) ?? [], at])
+		}
+		const resolved: Readonly<{ rows: readonly number[]; at: SourceAtState }>[] = []
+		for (const group of groups.values()) {
+			if (budget.work >= budget.limit) return 'over'
+			budget.work++
+			if (performance.now() - budget.yielded >= GUARD_YIELD_INTERVAL_MS) {
+				await new Promise<void>(resolve => setImmediate(resolve))
+				budget.yielded = performance.now()
+			}
+			const at = await sourceAtState(world, source, lifecycleId, rows[group[0]!]!, lifecycles)
+			if (at.status === 'unknown') return { reason: `the guards read ${nameOf(source)}, which changes with the state of this Lifecycle, and ${at.reason}` }
+			resolved.push({ rows: group, at })
+		}
+		/** 剩下的條件還要看操作的參數：每次呼叫各自取值，投影掉。讀到什麼不知道時也是。 */
+		const open = (condition: unknown) => params.size > 0 && [...nounsInCondition(world, condition) ?? params].some(noun => params.has(noun))
+		const left = new Set(resolved.flatMap(({ at }) => at.status === 'condition' && !open(at.condition) ? [canonicalJsonStringify(at.condition)] : []))
+		for (const { rows: group, at } of resolved) {
+			const value: ValueAtRow = at.status === 'value' ? () => at.value : at.status === 'condition' && !open(at.condition) ? compile(at.condition, source, left.size === 1) : () => 'free'
+			for (const row of group) result[row]!.set(key, value)
+		}
+	}
+	return result
 }
 
 /** 併成 boolean 時找區域外的值的工作量：每試一組值算區域的方塊數；和組合檢查共用 `limits.work`（D415 (3)）。 */
@@ -565,20 +671,18 @@ async function analyzeTable(table: WorldDecisionTable, context: GuardAbstraction
 
 const edgeKey = (row: number, event: string) => `${row}\u0000${event}`
 
-function tablePoint(table: GuardTable, point: ReadonlyMap<string, StoredInput>, states: readonly LifecycleStateRef[] | undefined): Readonly<{ values: ReadonlyMap<string, StoredInput | undefined>; numeric: ReadonlySet<string> }> {
+function tablePoint(table: GuardTable, point: ReadonlyMap<string, StoredInput>, row?: Row): Readonly<{ values: ReadonlyMap<string, StoredInput | undefined>; numeric: ReadonlySet<string> }> {
 	const values = new Map<string, StoredInput | undefined>()
 	const numeric = new Set<string>()
 	for (const column of table.columns) {
 		if (isNumeric(column.type)) numeric.add(column.id)
 		const variable = table.variables.get(column.id)
+		const follows = table.stateful.get(column.id)
 		if (variable !== undefined) values.set(column.id, point.get(variable))
-		else if (states) values.set(column.id, states.find(state => sameMember(state.member, table.members.get(column.id)))?.state)
+		else if (follows !== undefined) values.set(column.id, row?.stateful.get(follows)?.(point))
+		else if (row) values.set(column.id, row.states.find(state => sameMember(state.member, table.members.get(column.id)))?.state)
 	}
 	return { values, numeric }
-}
-
-function sameMember(left: readonly string[] | undefined, right: readonly string[] | undefined): boolean {
-	return (left ?? []).length === (right ?? []).length && (left ?? []).every((item, at) => item === right![at])
 }
 
 /** 點在不在區域裡；沒有值的欄（快照上找不到那個 member）不算在裡面。 */

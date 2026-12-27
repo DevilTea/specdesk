@@ -29,6 +29,7 @@ import { cellHas } from './guard-abstraction'
 import { columnReferences, outputsRead } from './output-reads'
 import { dataVersionsOf, type DataVersions } from './text-patterns'
 import { candidateRows, derivedGuards, fireEvents, lifecycleReach, lifecycleTriggers, replacementsFrom, resolveFromCandidates, stateAt, type BeforeCandidates, type GivenState, type LifecycleReach } from './operation-lifecycle'
+import { nounsInCondition, sourceAtState } from './state-values'
 
 /**
  * 例子表的 validate 和一致性檢查（W-03f；11 §2「例子表」、§7.4「各診斷的歸屬」〔共識：D276、D312、D314、D327、D371〕〔推得：D276、D312、D314〕，
@@ -1339,7 +1340,16 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				const state = snapshotAt(step)?.find(item => sameMember(item.member, member))?.state
 				return state === undefined ? { missing: `the state of ${memberName(eventPath!.lifecycleId, member)}` } : { value: state }
 			}
-			const [kind, target, member] = key.split('\u0000') as [string, string, string | undefined]
+			// 沿定義讀這份 Lifecycle 狀態的欄（D503 (3)）：那一步的狀態代進去就有值的用它；還要看那個操作的參數的投影掉；其他的照那一步的狀態求值。
+			const follows = pathDerived.stateful.get(key)
+			if (follows && follows.params.size > 0) {
+				const at = await sourceAtState(world, follows.source, eventPath!.lifecycleId, snapshotAt(step) ?? [], context.lifecycleDomains)
+				if (at.status === 'value') return { value: at.value }
+				if (at.status === 'unknown') return { failed: `${display} also depends on the params of the operation, and ${at.reason}` }
+				const reads = nounsInCondition(world, at.condition)
+				if (!reads || [...reads].some(noun => follows.params.has(noun))) return 'free'
+			}
+			const [kind, target, member] = (follows ? [follows.source.kind, follows.source.target, undefined] : key.split('\u0000')) as [string, string, string | undefined]
 			// 沒給（D498 (1)）是 {@link NO_VALUE}。
 			const asStored = (value: unknown): StoredInput => value === null ? NO_VALUE : variable?.type.type === 'enum' && typeof value === 'string' && !isUuidV7(value) ? variable.type.values.find(item => item.value === value)?.id ?? value : value as StoredValue
 			switch (kind) {
@@ -2143,11 +2153,13 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			const region = pathDerived.regions.get(step.event) ?? []
 			const known = new Map<string, StoredInput>()
 			const missingInputs: string[] = []
+			/** 不限的欄（投影掉）：只有文字的錨點，和代進狀態之後還要看操作的參數的。 */
+			const open = new Set<string>()
 			let failure: Readonly<{ failed: string; incomplete?: true }> | undefined
 			for (const key of new Set(region.flatMap(box => Object.keys(box)))) {
 				const found = await derivedValue(key, step.index)
-				if (found === 'free') continue
-				if ('value' in found) known.set(key, found.value)
+				if (found === 'free') open.add(key)
+				else if ('value' in found) known.set(key, found.value)
 				else if ('missing' in found) missingInputs.push(found.missing)
 				else failure ??= found
 			}
@@ -2159,11 +2171,11 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				const type = pathDerived.variables.get(key)?.type
 				return type?.type === 'integer' || type?.type === 'decimal' || type?.type === 'money'
 			}
-			/** 一個方塊對這一列：成立、不成立，或缺值時不知道。只有文字的錨點的欄不限（投影掉）。 */
+			/** 一個方塊對這一列：成立、不成立，或缺值時不知道。`open` 的欄不限。 */
 			const boxState = (box: StoredRegion[number]): 'yes' | 'no' | 'unknown' => {
 				let state: 'yes' | 'unknown' = 'yes'
 				for (const [key, cell] of Object.entries(box)) {
-					if (key.startsWith('text\u0000')) continue
+					if (open.has(key)) continue
 					const value = known.get(key)
 					if (value === undefined) state = 'unknown'
 					else if (!cellHas(cell as StoredCell, value, numeric(key))) return 'no'
@@ -2839,18 +2851,23 @@ function closureReads(world: ExpressionWorld, definition: string): ClosureReads 
 	return found ?? undefined
 }
 
-const lifecycleReads = new WeakMap<ExpressionWorld, Map<string, boolean>>()
+/** 讀到的一個 Lifecycle 狀態：哪一份、哪個 member（根是 FSM 時沒有）。 */
+export type StateRead = Readonly<{ lifecycleId: string; member?: readonly string[] }>
+
+const stateReads = new WeakMap<ExpressionWorld, Map<string, readonly StateRead[]>>()
 
 /**
- * 一張表的輸入或一個定義的值會不會跟著 Lifecycle 的狀態變：直接有那份 Lifecycle 的欄、閉包讀那份 Lifecycle 的狀態（`{ state, in }`，D463），或沿決策表的輸出、
+ * 一張表的輸入、一個定義、名詞或輸出的值跟著哪些 Lifecycle 的哪些 member 的狀態變：直接有那份 Lifecycle 的欄、閉包讀那份 Lifecycle 的狀態（`{ state, in }`，D463），或沿決策表的輸出、
  * 由定義算出的名詞（D468）讀到這兩種的上游。每個世界、每個起點算一次。
  */
-function readsLifecycle(world: ExpressionWorld, start: Readonly<{ kind: 'table' | 'definition'; id: string }>, lifecycleId: string): boolean {
-	let cache = lifecycleReads.get(world)
-	if (!cache) lifecycleReads.set(world, cache = new Map())
-	const key = `${start.kind}:${start.id}\u0000${lifecycleId}`
+export function statesReadBy(world: ExpressionWorld, start: Readonly<{ kind: 'table' | 'definition' | 'noun' | 'output'; id: string }>): readonly StateRead[] {
+	let cache = stateReads.get(world)
+	if (!cache) stateReads.set(world, cache = new Map())
+	const key = `${start.kind}:${start.id}`
 	const known = cache.get(key)
 	if (known !== undefined) return known
+	const found = new Map<string, StateRead>()
+	const note = (lifecycleId: string, member: readonly string[] | undefined) => found.set(stateKey(lifecycleId, member), { lifecycleId, ...(member && member.length > 0 ? { member } : {}) })
 	const graph = definitionGraph(world)
 	const outputs = worldOutputs(world)
 	const seen = new Set<string>()
@@ -2859,31 +2876,42 @@ function readsLifecycle(world: ExpressionWorld, start: Readonly<{ kind: 'table' 
 		seen.add(mark)
 		return true
 	}
-	const viaTable = (table: WorldDecisionTable): boolean => once(`table:${table.id}`) && tableInputs(table).some((column) => {
-		const source = column.source
-		if (source.lifecycleId === lifecycleId) return true
-		if (typeof source.output === 'string') return upstream(source.output)
-		if (typeof source.noun === 'string') return viaNoun(source.noun)
-		const definition = typeof source.formula === 'string' ? source.formula : typeof source.predicate === 'string' ? source.predicate : undefined
-		return definition !== undefined && viaDefinition(definition)
-	})
-	const upstream = (output: string) => {
-		const held = outputs.get(output)?.table
-		return held !== undefined && viaTable(held)
+	const viaTable = (table: WorldDecisionTable | undefined): void => {
+		if (!table || !once(`table:${table.id}`)) return
+		for (const { source } of tableInputs(table)) {
+			if (typeof source.lifecycleId === 'string') note(source.lifecycleId, Array.isArray(source.member) ? source.member as string[] : undefined)
+			else if (typeof source.output === 'string') viaTable(outputs.get(source.output)?.table)
+			else if (typeof source.noun === 'string') viaNoun(source.noun)
+			else if (typeof source.formula === 'string') viaDefinition(source.formula)
+			else if (typeof source.predicate === 'string') viaDefinition(source.predicate)
+		}
 	}
-	const viaDefinition = (definition: string): boolean => {
-		if (!once(`definition:${definition}`)) return false
+	const viaDefinition = (definition: string): void => {
+		if (!once(`definition:${definition}`)) return
 		const read = closureReads(world, definition)
-		return read !== undefined && (read.states.some(state => state.lifecycleId === lifecycleId) || read.outputs.some(upstream) || read.nouns.some(viaNoun))
+		if (!read) return
+		for (const state of read.states) note(state.lifecycleId, state.member)
+		for (const output of read.outputs) viaTable(outputs.get(output)?.table)
+		for (const noun of read.nouns) viaNoun(noun)
 	}
-	const viaNoun = (noun: string): boolean => {
+	const viaNoun = (noun: string): void => {
 		const computed = graph.computed(noun)
-		if (!computed || !once(`noun:${noun}`)) return false
-		return computed.kind === 'output' ? upstream(computed.target) : viaDefinition(computed.target)
+		if (!computed || !once(`noun:${noun}`)) return
+		if (computed.kind === 'output') viaTable(outputs.get(computed.target)?.table)
+		else viaDefinition(computed.target)
 	}
-	const result = start.kind === 'table' ? (world.decisionTable(start.id) ? viaTable(world.decisionTable(start.id)!) : false) : viaDefinition(start.id)
+	if (start.kind === 'table') viaTable(world.decisionTable(start.id))
+	else if (start.kind === 'output') viaTable(outputs.get(start.id)?.table)
+	else if (start.kind === 'noun') viaNoun(start.id)
+	else viaDefinition(start.id)
+	const result = [...found.values()]
 	cache.set(key, result)
 	return result
+}
+
+/** 一張表的輸入或一個定義的值會不會跟著這份 Lifecycle 的狀態變（{@link statesReadBy}）。 */
+function readsLifecycle(world: ExpressionWorld, start: Readonly<{ kind: 'table' | 'definition'; id: string }>, lifecycleId: string): boolean {
+	return statesReadBy(world, start).some(state => state.lifecycleId === lifecycleId)
 }
 
 /** 受測的操作的結果觸發事件、`creates` 的 Lifecycle（D493；Impact 和矛盾範圍的 {@link invariantRowScope} 用）。 */
@@ -3058,14 +3086,6 @@ export function returnedColumnsOfOthers(world: ExpressionWorld, table: WorldDeci
 	const looked = returned.size === 0 ? undefined : columnsLookedAt(table.table, world.rule(table.rule)?.data.anchors, operation)
 	if (looked === undefined) return new Set()
 	return new Set(tableInputs(table).map(column => column.id).filter(id => !looked.has(id) && targetNounsRead(world, columnReadStarts(table, new Set([id])), returned).length > 0))
-}
-
-/**
- * 一個定義的值會不會跟著那份 Lifecycle 的狀態變（{@link readsLifecycle}，不限寫法：直接讀狀態、沿決策表的 Lifecycle 欄、輸出或由定義算出的名詞）。
- * 錨在操作上的 condition、permission 不能讀自己觸發的 Lifecycle 的狀態（`index-contributors.ts`，D463 (2)）用這個判斷。
- */
-export function definitionReadsLifecycle(world: ExpressionWorld, definition: string, lifecycleId: string): boolean {
-	return readsLifecycle(world, { kind: 'definition', id: definition }, lifecycleId)
 }
 
 function tableReadsLifecycle(table: WorldDecisionTable, lifecycleId: string, world: ExpressionWorld): boolean {
