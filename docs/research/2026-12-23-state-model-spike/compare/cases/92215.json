@@ -1,0 +1,118 @@
+[
+ {
+  "kind": "noun",
+  "data": {
+   "key": "acc",
+   "type": {
+    "type": "text",
+    "optional": true
+   }
+  }
+ },
+ {
+  "kind": "lifecycle",
+  "data": {
+   "key": "account",
+   "initial": "active",
+   "states": {
+    "active": {
+     "on": {
+      "close": "closed"
+     }
+    },
+    "closed": {
+     "on": {
+      "reopen": "active"
+     }
+    }
+   },
+   "per": {
+    "noun": "acc"
+   }
+  }
+ },
+ {
+  "kind": "noun",
+  "data": {
+   "key": "flag",
+   "type": {
+    "type": "boolean"
+   },
+   "initial": true,
+   "per": "system"
+  }
+ },
+ {
+  "kind": "operation",
+  "data": {
+   "key": "close",
+   "params": [
+    "acc"
+   ],
+   "outcomes": [
+    {
+     "key": "no",
+     "kind": "failure",
+     "changes": []
+    },
+    {
+     "key": "ok",
+     "kind": "success",
+     "changes": [
+      "flag"
+     ],
+     "events": [
+      {
+       "lifecycleId": "account",
+       "event": "close",
+       "whenUnavailable": "no"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "kind": "rule",
+  "data": {
+   "anchors": [
+    {
+     "operationId": "close",
+     "kind": "effect",
+     "outcome": "ok"
+    }
+   ],
+   "expression": {
+    "effects": [
+     {
+      "outcome": "ok",
+      "set": {
+       "flag": {
+        "literal": {
+         "type": "boolean",
+         "value": true
+        }
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "kind": "rule",
+  "data": {
+   "expression": {
+    "predicates": {},
+    "claims": {
+     "c": {
+      "kind": "invariant",
+      "assert": {
+       "noun": "flag"
+      }
+     }
+    }
+   }
+  }
+ }
+]

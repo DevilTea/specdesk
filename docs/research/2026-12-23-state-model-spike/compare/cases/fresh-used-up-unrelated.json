@@ -1,0 +1,197 @@
+[
+ {
+  "kind": "noun",
+  "data": {
+   "key": "acc",
+   "type": {
+    "type": "text"
+   }
+  }
+ },
+ {
+  "kind": "noun",
+  "data": {
+   "key": "code",
+   "type": {
+    "type": "enum",
+    "values": [
+     "X",
+     "Y"
+    ]
+   }
+  }
+ },
+ {
+  "kind": "noun",
+  "data": {
+   "key": "last",
+   "type": {
+    "type": "enum",
+    "values": [
+     "X",
+     "Y"
+    ],
+    "optional": true
+   },
+   "initial": null,
+   "per": {
+    "noun": "acc"
+   }
+  }
+ },
+ {
+  "kind": "noun",
+  "data": {
+   "key": "done",
+   "type": {
+    "type": "boolean"
+   },
+   "initial": false,
+   "per": "system"
+  }
+ },
+ {
+  "kind": "operation",
+  "data": {
+   "key": "take",
+   "params": [
+    "acc"
+   ],
+   "outcomes": [
+    {
+     "key": "ok",
+     "kind": "success",
+     "changes": [
+      "last"
+     ],
+     "choices": [
+      {
+       "noun": "code",
+       "fresh": true
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "kind": "rule",
+  "data": {
+   "anchors": [
+    {
+     "operationId": "take",
+     "kind": "effect",
+     "outcome": "ok"
+    }
+   ],
+   "expression": {
+    "effects": [
+     {
+      "outcome": "ok",
+      "set": {
+       "last": {
+        "noun": "code"
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "kind": "operation",
+  "data": {
+   "key": "finish",
+   "params": [],
+   "outcomes": [
+    {
+     "key": "no",
+     "kind": "failure",
+     "changes": []
+    },
+    {
+     "key": "ok",
+     "kind": "success",
+     "changes": [
+      "done"
+     ],
+     "choices": [
+      {
+       "noun": "code",
+       "fresh": true
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "kind": "rule",
+  "data": {
+   "anchors": [
+    {
+     "operationId": "finish",
+     "kind": "effect",
+     "outcome": "ok"
+    }
+   ],
+   "expression": {
+    "effects": [
+     {
+      "outcome": "ok",
+      "set": {
+       "done": {
+        "literal": {
+         "type": "boolean",
+         "value": true
+        }
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "kind": "rule",
+  "data": {
+   "anchors": [
+    {
+     "operationId": "finish",
+     "kind": "condition",
+     "outcome": "no",
+     "predicate": "p"
+    }
+   ],
+   "expression": {
+    "predicates": {
+     "p": {
+      "predicate": {
+       "op": "not",
+       "args": [
+        {
+         "noun": "done"
+        }
+       ]
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "rule",
+  "data": {
+   "expression": {
+    "claims": {
+     "c": {
+      "kind": "recoverability",
+      "assert": {
+       "noun": "done"
+      }
+     }
+    }
+   }
+  }
+ }
+]

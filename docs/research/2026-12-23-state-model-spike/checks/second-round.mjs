@@ -1,0 +1,35 @@
+// 2026-12-27 第二輪定案的小題目（驗算的人照字面找到的），答案手推。happens 和 eventually 的在 happens-off.mjs。
+import { load, check, relevant } from '../engine/model.mjs'; import { only } from '../compare/only.mjs'; import { truth } from '../oracle/oracle.mjs'
+const n=noun=>({noun}),op=(o,...args)=>({op:o,args}),not=x=>op('not',x),i=v=>({literal:{type:'integer',value:String(v)}}),bo=v=>({literal:{type:'boolean',value:v}}),B={type:'boolean'},T={type:'text'},Nat={type:'integer',min:'0'}
+const N=(key,type,x={})=>({kind:'noun',data:{key,type,...x}}),O=(key,params,...outcomes)=>({kind:'operation',data:{key,params,outcomes}}),ok=(key,changes=[],x={})=>({key,kind:'success',changes,...x}),bad=(key,x={})=>({key,kind:'failure',changes:[],...x}),R=(anchors,expression)=>({kind:'rule',data:{anchors,...(expression?{expression}:{})}}),eff=(o,q,set)=>R([{operationId:o,kind:'effect',outcome:q}],{effects:[{outcome:q,set}]}),cond=(o,q,name,p)=>R([{operationId:o,kind:'condition',outcome:q,predicate:name}],{predicates:{[name]:{predicate:p}}}),L=(key,x={})=>({kind:'lifecycle',data:{key,initial:'s0',states:{s0:{on:{go:'s0'}}},...x}}),claim=c=>({kind:'rule',data:{expression:{claims:{c}}}})
+const x=N('x',B,{initial:false,per:'system'}),reach={kind:'reachability',assert:n('x')},never={kind:'invariant',assert:not(n('x'))},JOBS={type:'list',identity:'id',fields:{id:T}},done={kind:'reachability',assert:op('all',n('x'),n('y'))}
+/** 車永遠建立不了：open 一直是否。 */
+const noCar=[L('car'),N('open',B,{initial:false,per:'system'}),O('addCar',[],bad('closed'),ok('added',[],{creates:'car'})),cond('addCar','closed','isOpen',n('open'))]
+const quota=c=>[L('job'),N('quota',{type:'integer',min:'0',max:'3'},{outside:'fixed',per:{lifecycleId:'job'}}),N('cnt',Nat,{initial:'0',per:{lifecycleId:'job'}}),O('make',[],ok('made',[],{creates:'job'})),O('use',[],bad('full'),ok('used',['cnt'])),cond('use','full','left',op('lt',n('cnt'),n('quota'))),eff('use','used',{cnt:op('add',n('cnt'),i(1))}),claim(c)]
+export const cases=[
+ ['條件只讀到和存著的名詞同名的參數：不算碰到車',[x,...noCar,N('flag',B,{initial:false,per:{lifecycleId:'car'}}),O('mark',[],ok('ok',['flag'])),eff('mark','ok',{flag:bo(true)}),O('go',['flag'],bad('no'),ok('ok',['x'])),cond('go','no','given',n('flag')),eff('go','ok',{x:bo(true)}),claim(reach)],'成立'],
+ ['對照：條件讀到存著的 flag，碰到車，所以做不到',[x,...noCar,N('flag',B,{initial:true,per:{lifecycleId:'car'}}),O('mark',[],ok('ok',['flag'])),eff('mark','ok',{flag:bo(true)}),O('go',[],bad('no'),ok('ok',['x'])),cond('go','no','given',n('flag')),eff('go','ok',{x:bo(true)}),claim(never)],'成立'],
+ ['不是 fresh 的 ref 挑值，清單有一筆：挑得到',[x,N('jobs',JOBS,{initial:[{id:'k'}],per:'system'}),N('target',{type:'ref',list:'jobs'}),O('go',[],ok('ok',['x'],{choices:[{noun:'target'}]})),eff('go','ok',{x:bo(true)}),claim(reach)],'成立'],
+ ['不是 fresh 的 ref 挑值，清單一直是空的：不知道會變成什麼',[x,N('jobs',JOBS,{initial:[],per:'system'}),N('target',{type:'ref',list:'jobs'}),O('go',[],ok('ok',['x'],{choices:[{noun:'target'}]})),eff('go','ok',{x:bo(true)}),claim(reach)],'沒有查完'],
+ ['ref 參數指的清單屬於車：碰到車，所以做不到',[x,...noCar,N('jobs',JOBS,{initial:[{id:'k'}],per:{lifecycleId:'car'}}),N('target',{type:'ref',list:'jobs'}),O('go',['target'],ok('ok',['x'])),eff('go','ok',{x:bo(true)}),claim(never)],'成立'],
+ ['只透過無關的名詞碰到車：車的個數不是限定',[x,L('car'),O('addCar',[],ok('added',[],{creates:'car'})),N('trips',Nat,{initial:'0',per:{lifecycleId:'car'}}),O('go',[],bad('no'),ok('ok',['x','trips'])),cond('go','no','off',not(n('x'))),eff('go','ok',{x:bo(true),trips:op('add',n('trips'),i(1))}),claim({kind:'eventually',when:n('x'),assert:n('x')})],'成立',{free:true}],
+ ['要先有車的次數沒有上限：車只記有沒有，仍然可以一直建立',[N('made',Nat,{initial:'0',per:'system'}),L('car'),O('addCar',[],ok('added',['made'],{creates:'car'})),eff('addCar','added',{made:op('add',n('made'),i(1))}),claim({kind:'invariant',assert:op('lte',n('made'),i(1))})],'不成立'],
+ ['選填的參數指出主體，沒有給值：之後不知道',[x,N('acc',{...T,optional:true}),L('acct',{per:{noun:'acc'}}),O('go',['acc'],ok('ok',['x'],{events:[{lifecycleId:'acct',event:'go'}]})),eff('go','ok',{x:bo(false)}),claim({kind:'invariant',assert:not(n('x'))})],'沒有查完'],
+ ['對照：參數必填',[x,N('acc',T),L('acct',{per:{noun:'acc'}}),O('go',['acc'],ok('ok',['x'],{events:[{lifecycleId:'acct',event:'go'}]})),eff('go','ok',{x:bo(false)}),claim({kind:'invariant',assert:not(n('x'))})],'成立'],
+ ['別條主張的 with 讀到的參數：這一條不算讀到',[x,N('amount',Nat),O('go',['amount'],ok('ok',['x'])),eff('go','ok',{x:bo(false)}),{kind:'rule',data:{expression:{claims:{other:{kind:'reachability',assert:{happens:{operationId:'go',with:{amount:i(500)}}}}}}}},claim(reach)],'不成立'],
+ ['fixed 的上限，主體還沒建立時就是之後的值：assume 擋得住',quota({kind:'invariant',assert:op('lte',n('cnt'),i(1)),assume:op('lte',n('quota'),i(1))}),'成立'],
+ ['同上，走得到 2 次',quota({kind:'reachability',assert:op('eq',n('cnt'),i(2)),assume:op('eq',n('quota'),i(2))}),'成立'],
+ ['同上，沒有 assume 時最多 3 次',quota({kind:'invariant',assert:op('lte',n('cnt'),n('quota'))}),'成立'],
+ ['次數的型別最多 3，加一沒有先檢查：超出之後不知道，不能因為「型別裡的每一個值都不超過 3」就說成立（§1.5）',[N('cnt',{type:'integer',min:'0',max:'3'},{initial:'0',per:'system'}),O('go',[],ok('ok',['cnt'])),eff('go','ok',{cnt:op('add',n('cnt'),i(1))}),claim({kind:'invariant',assert:op('lte',n('cnt'),i(3))})],'沒有查完'],
+]
+/** 哪些算相關（§6 第 6 項）：改識別欄位、列了 changes 沒有 effect 都算移除，指到它的 ref 也要放。 */
+const cur=N('cur',{type:'ref',list:'jobs',optional:true},{initial:null,per:'system'}),J=N('jobs',JOBS,{initial:[],per:'system'}),count={kind:'invariant',assert:op('lte',{op:'count',list:'jobs',as:'j'},i(3))},pick=[O('choose',['target'],ok('ok',['cur'])),N('target',{type:'ref',list:'jobs'}),eff('choose','ok',{cur:n('target')})]
+export const kept=[
+ ['改識別欄位',[J,cur,...pick,N('newId',T),O('rename',['newId'],ok('ok',['jobs'])),eff('rename','ok',{jobs:{edit:{change:{as:'j',where:op('eq',{field:'id',of:'j'},n('newId')),set:{id:n('newId')}}}}}),claim(count)],'cur'],
+ ['列了 changes 沒有 effect',[J,cur,...pick,O('sync',[],ok('ok',['jobs'])),claim(count)],'cur'],
+ ['eventually 的 assert 裡 happens 在非正面的位置：有保證的操作也相關',[x,N('y',B,{initial:false,per:'system'}),O('a',[],ok('ok',['x'])),O('b',[],ok('ok',['y'])),R([{operationId:'b',kind:'mustRun'}]),claim({kind:'eventually',when:n('x'),assert:not({happens:{operationId:'a'}})})],'y'],
+]
+const V={holds:'成立',fails:'不成立',unfinished:'沒有查完',undeclared:'沒有寫屬於誰'};let wrong=0
+if(process.argv[1].endsWith('second-round.mjs')){for(const[t,b,want,z={}]of cases){const r=[];let last;for(const pm of[false,true]){last=await check(load(b),'c',{pm,stages:true});r.push(last.undeclared?'沒有寫屬於誰':last.verdict)}if(z.free&&last.limits.some(l=>l.includes('主體')))r.push('多了限定：'+last.limits);let o;try{o=V[truth(b,'c',{},{size:1,wide:[0,3]}).verdict]}catch(e){o='丟出'}const good=r.every(v=>v===want);if(!good)wrong++;console.log(good?'✔':'✘',t,'→',want,'｜引擎',r.join('、'),good?'':(last.why??'')+' '+last.limits.join('；'),'｜驗算',o)}
+ for(const[t,b,noun]of kept){const D=load(b),c=b.at(-1).data.expression.claims.c,r=[relevant(D,c).need.has(noun)||relevant(D,c).ops.has('b')&&noun==='y',only(b,c).nouns.includes(noun)||only(b,c).operations.includes('b')&&noun==='y'];if(r.includes(false))wrong++;console.log(r.includes(false)?'✘':'✔',t,'→',noun,'要放｜引擎',r[0],'｜only.mjs',r[1])}
+ console.log(wrong?`${wrong} 題不對`:'全部符合')}

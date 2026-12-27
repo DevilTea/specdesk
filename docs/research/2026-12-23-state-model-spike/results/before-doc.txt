@@ -1,0 +1,31 @@
+A1	invariant	沒有查完	用完預算	12628	128349	10335	13	13		只看一份：changeSet、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；設定 approvalsRequired＝1
+A2	invariant	沒有查完	用完預算	13435	136916	10234	13	13		只看一份：changeSet、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；設定 approvalsRequired＝1
+A3	absence	沒有查完	用完預算	16798	187126	10081	13	13		只看一份：changeSet、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；設定 approvalsRequired＝1
+A4	recoverability	沒有查完	用完預算	16390	167652	10314	13	13		只看一份：changeSet、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；設定 approvalsRequired＝1
+A5	reachability	成立		598	4746	331	13	13		只看一份：changeSet、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；設定 approvalsRequired＝1
+A6	eventually	沒有查完	用完預算	15854	161888	10694	13	13		只看一份：changeSet、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；設定 approvalsRequired＝1
+A7	absence	沒有查完	用完預算	19062	195715	10098	13	13		只看一份：changeSet、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；設定 approvalsRequired＝1
+A8	absence	沒有查完	用完預算	20266	223892	10054	13	13		只看一份：changeSet、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；設定 approvalsRequired＝1
+A9	absence	沒有查完	用完預算	17726	197973	10099	13	13		只看一份：changeSet、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；設定 approvalsRequired＝1
+A10	invariant	沒有查完	用完預算	10871	109994	11091	13	13		只看一份：changeSet、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；設定 approvalsRequired＝1
+A11	eventually	不成立		11412	115572	10268	13	13		只看一份：changeSet、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；設定 approvalsRequired＝1
+A12	invariant	沒有查完	用完預算	13704	139910	10133	13	13		只看一份：changeSet、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；設定 approvalsRequired＝1
+B1	absence	成立		64	526	145	8	9		newMax 只試了 1、2、3649、3650；只看一份：token、permissionSelected、ownerHoldsPermission；tokenLifetimeDays 只試了 1、2
+B2	invariant	成立		106	918	135	7	9		newMax 只試了 1、2、364、365、366、3649、3650；只看一份：token、maxLifetimeDays；tokenLifetimeDays 只試了 1、2、364、365、366
+B3	absence	成立		9	61	40	7	9		newMax 只試了 1、2、3649、3650；只看一份：token；tokenLifetimeDays 只試了 1、2
+B4	invariant	成立		8	48	22	7	9		newMax 只試了 1、2、3649、3650；只看一份：token；tokenLifetimeDays 只試了 1、2
+B5	reachability	成立		8	24	15	7	9		newMax 只試了 1、2、3649、3650；只看一份：token；tokenLifetimeDays 只試了 1、2
+B6	invariant	成立		66	502	96	8	9		newMax 只試了 1、2、3649、3650；只看一份：token、permissionSelected、ownerHoldsPermission；tokenLifetimeDays 只試了 1、2
+B7	invariant	成立		68	542	79	8	9		newMax 只試了 1、2、3649、3650；只看一份：token、permissionSelected、ownerHoldsPermission；tokenLifetimeDays 只試了 1、2
+B8	recoverability	成立		8	48	21	7	9		newMax 只試了 1、2、3649、3650；只看一份：token；tokenLifetimeDays 只試了 1、2
+C1	invariant	成立		9	40	28	5	10		只看一份：abandoned；topics 最多 2 筆
+C2	recoverability	成立		50	259	117	5	10		只看一份：abandoned；topics 最多 2 筆
+C3	recoverability	成立		12	44	23	3	10		rules 最多 2 筆
+C4	absence	成立		19	89	38	5	10		只看一份：abandoned；topics 最多 2 筆
+D1	absence	成立		12	42	18	2	3		只看一份：nodeDigest、boundDigest、waived、findingPresent
+D2	absence	成立		14	64	11	3	3		只看一份：nodeDigest、boundDigest、waived、findingPresent
+D3	invariant	成立		4	6	12	1	3		只看一份：waived、findingPresent
+E1	invariant	成立		16	64	14	3	3		只看一份：draftVersion、capturedVersion、packageLoads
+E2	absence	成立		20	88	25	3	3		只看一份：currentVersion、draftVersion、capturedVersion、packageLoads
+E3	eventually	不成立		30	90	26	2	3		只看一份：draftVersion、capturedVersion、packageLoads
+E4	recoverability	成立		12	36	11	2	3		只看一份：draftVersion、capturedVersion、packageLoads
