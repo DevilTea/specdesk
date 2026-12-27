@@ -36,6 +36,12 @@ const vips=(x={})=>[N('acc',T),N('cnt',Nat,{initial:'0',...sys}),N('vip',B,{init
 const shut=type=>[N('acc',type),L('account',{live:{close:'off'},off:{}},acc),N('flag',B,{initial:false,...sys}),O('close',['acc'],bad('no'),ok('ok',['flag'],{events:[{lifecycleId:'account',event:'close',whenUnavailable:'no'}]})),eff('close','ok',{flag:bo(false)}),must('close',{each:['acc']}),ev(n('flag'))]
 /** 要先 open 過才關得了；沒有人 open，誰都關不了，所以停在開頭就是反例。 */
 const shy=[N('acc',T),N('on',B,{initial:false,...acc}),N('flag',B,{initial:false,...sys}),O('open',['acc'],ok('ok',['on'])),eff('open','ok',{on:bo(true)}),O('close',['acc'],bad('no'),ok('ok',['flag'])),cond('close','no','opened',n('on')),eff('close','ok',{flag:bo(true)}),must('close',{each:['acc']}),ev(n('flag'))]
+/** vip 的帳號才關得了；vip 一開始是多少沒有寫。放進來的那個不是 vip，別的不知道是不是。 */
+const vipOnly=type=>[N('acc',type),N('vip',B,{outside:'fixed',...acc}),N('flag',B,{initial:false,...sys}),O('close',['acc'],bad('no'),ok('ok',['flag'])),cond('close','no','isVip',n('vip')),eff('close','ok',{flag:bo(true)}),must('close',{each:['acc']}),ev(n('flag'))]
+/** at 是時間點，一開始沒有值；at 有值才關得了。 */
+const unset=[N('acc',T),N('now',{type:'instant'},{outside:'increasing'}),N('at',{type:'instant',optional:true},{initial:null,...acc}),N('flag',B,{initial:false,...sys}),O('open',['acc','now'],ok('ok',['at'])),eff('open','ok',{at:n('now')}),O('close',['acc'],bad('no'),ok('ok',['flag'])),cond('close','no','opened',op('isPresent',n('at'))),eff('close','ok',{flag:bo(true)}),must('close',{each:['acc']}),ev(n('flag'))]
+/** 每個帳號都保證會敲門，敲了 w 變成是。帳號可以不給，沒給就什麼都不做或記一筆，由 guest 給。 */
+const knock=(guest,assert)=>[N('acc',{...AB,optional:true}),N('w',B,{initial:false,...sys}),N('g',B,{initial:false,...sys}),O('go',['acc'],{key:'guest',kind:'failure',changes:guest?['g']:[]},ok('ok',['w'])),cond('go','guest','given',op('isPresent',n('acc'))),...(guest?[eff('go','guest',{g:bo(true)})]:[]),eff('go','ok',{w:bo(true)}),L('account',{live:{}},acc),must('go',{each:['acc']}),ev(assert)]
 const listed=[{lifecycleId:'job'}],created={problems:['each_created']}
 const Q=[
  // §1.1：由操作建立的主體，名字是識別值；一開始就有的不算；這次呼叫的參數照舊要不同
@@ -96,6 +102,12 @@ const Q=[
  ['一開始：A、B 都關完了，停得下來','§5.3',shut(AB),'不成立'],
  ['一開始：帳號是文字，永遠有沒關過的，不是確定的反例','§5.3',shut(T),'沒有查完'],
  ['一開始：沒放進來的還在初始狀態，做不到','§1.2',shy,'不成立'],
+ ['沒放進來：一開始是多少沒寫，不能說做不到','§5.3',vipOnly(T),'沒有查完'],
+ ['沒放進來：A、B 全部放進來，不受影響','§5.3',vipOnly(AB),'不成立'],
+ ['沒放進來：時間點一開始寫明沒有值，做不到','§5.3',unset,'不成立'],
+ ['沒放進來：不寫系統保證會讓它超出','§5.1',[...shut(T).slice(0,-1),claim({kind:'invariant',assert:not(n('flag'))})],'成立','!系統保證會做的'],
+ ['each：選填的參數，「沒有」也算一件事','§3.1',knock(true,n('g')),'成立'],
+ ['each：選填的參數，給了的也各算一件事','§3.1',knock(false,n('w')),'成立'],
  ['一開始：可以沒有的 A、B，也只有兩個','§1.2',turns({...AB,optional:true},claim(reach(op('gte',n('cnt'),i(3)))),{ask:true}),'不成立'],
  // §1.5：指出主體的參數或挑的值沒有值，真的用到那個主體才不知道
  ['沒給：沒給就拒絕','§1.5',maybe({ask:true,...sets()}),'成立'],
@@ -117,5 +129,5 @@ const Q=[
  ['每一輛車都還派得出去，沒寫 when','§2',[...cars,claim({kind:'recoverability',assert:busy})],'成立'],
  ['每一輛車最後會派出去，run 沒保證','§2',[...cars.filter(x=>!x.data.anchors?.some(a=>a.operationId==='run')),claim({kind:'eventually',when:bo(true),assert:busy})],'不成立'],
 ]
-const word={holds:'成立',fails:'不成立',unfinished:'沒有查完',undeclared:'沒寫屬於誰',invalid:'寫不完整'};let wrong=0,differ=0;for(const[name,where,b,want,also]of Q){const extra=r=>!also||(also.problems?String(r.invalid?.map(p=>p.problem))===String(also.problems):also[0]==='!'?!r.limits.some(l=>l.includes(also.slice(1))):r.limits.some(l=>l.includes(also)));const r=await check(load(b),'c',{stages:true}),q=await check(load(b),'c',{stages:true,pm:false}),o=[[1,1],[2,1],[1,2]].map(([subjects,size])=>{try{const v=truth(b,'c',{},{subjects,size,wide:[0,3]});return word[v.verdict]??v.verdict}catch(e){return'丟出 '+e.message}}),v=o.includes(want)?want:o.join('、');const mine=r.verdict===want&&q.verdict===want&&extra(r)&&extra(q);if(!mine)wrong++;if(v!==want)differ++;console.log(`${mine?'✔':'✘'} ${name} → ${want} ｜引擎 ${r.verdict}、${q.verdict}${mine?'':`（${r.why??''}；${r.limits}）`} ｜驗算 ${v===want?want:'✗ '+v} ｜${where}`)}
+const word={holds:'成立',fails:'不成立',unfinished:'沒有查完',undeclared:'沒寫屬於誰',invalid:'寫不完整'};let wrong=0,differ=0;for(const[name,where,b,want,also]of Q){const extra=r=>!also||(also.problems?String(r.invalid?.map(p=>p.problem))===String(also.problems):also[0]==='!'?!r.limits.some(l=>l.includes(also.slice(1))):r.limits.some(l=>l.includes(also)));const r=await check(load(b),'c',{stages:true}),q=await check(load(b),'c',{stages:true,pm:false}),o=[[1,1],[2,1],[1,2]].map(([subjects,size])=>{try{const v=truth(b,'c',{},{subjects,size,wide:[0,3],...(JSON.stringify(b).includes("\"increasing\"")?{tickSeconds:3600}:{})});return word[v.verdict]??v.verdict}catch(e){return'丟出 '+e.message}}),v=o.includes(want)?want:o.join('、');const mine=r.verdict===want&&q.verdict===want&&extra(r)&&extra(q);if(!mine)wrong++;if(v!==want)differ++;console.log(`${mine?'✔':'✘'} ${name} → ${want} ｜引擎 ${r.verdict}、${q.verdict}${mine?'':`（${r.why??''}；${r.limits}）`} ｜驗算 ${v===want?want:'✗ '+v} ｜${where}`)}
 console.log(`${wrong?wrong+' 題不對':'全部符合'}；驗算 ${differ} 題不同`)
