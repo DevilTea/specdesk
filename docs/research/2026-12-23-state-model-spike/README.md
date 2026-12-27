@@ -1,7 +1,8 @@
 # 2026-12-23 狀態模型的 prototype、獨立驗算和技術驗證
 
-- 狀態：**研究紀錄**。語意 2026-12-27 定案，在 RFC [17 狀態模型](../../rfc/domains/17-state-model.md)（D501–D503、D553–D563）；這裡的程式和它不一致時，是程式要改。已知不一致的只有 D559：各自遞增的整數編號要算限定，prototype 和驗算都還只多寫一句。設計過程在 [docs/rfc/research/state-model.md](../../rfc/research/state-model.md)，下面說的「設計文件」是指它，其中 §1–§6 在 17 章。產品怎麼做、怎麼驗收在 [docs/plan/state-model.md](../../plan/state-model.md)。
+- 狀態：**研究紀錄**。語意 2026-12-27 定案，在 RFC [17 狀態模型](../../rfc/domains/17-state-model.md)（D501–D503、D553–D563）；這裡的程式和它不一致時，是程式要改。已知不一致的有兩處，prototype 和驗算都還沒有照改：各自遞增的整數編號要算限定，現在只多寫一句（D559）；會變的整數和別的值比大小時，也要碰得到門檻才說成立，現在不看（D555 (10)）。第四批的對照是用舊的規則比的。設計過程在 [docs/rfc/research/state-model.md](../../rfc/research/state-model.md)，下面說的「設計文件」是指它，其中 §1–§6 在 17 章。產品怎麼做、怎麼驗收在 [docs/plan/state-model.md](../../plan/state-model.md)。
 - 這裡沒有產品程式，也沒有改產品的行為。產品的部分直接載入 repo 的 `packages/bedrock/src` 和 `src/platform/semantic/`。
+- **prototype 的引擎停在 `5ea171dea`，寫它的人不再改**。寫引擎的人在 2026-12-27 整理計數時，看到了驗算程式開頭大約兩百行；引擎沒有因此改過，第四批的對照在那之前就跑完了。之後的 `bedrock/transitions` 由另一個人寫，照 17 章，不看驗算的程式。
 - 程式寫得很密，是驗證用的，不要直接搬進產品。產品的實作照設計文件重寫，再拿這裡的驗算和固定檢查對照。
 
 ## 怎麼跑
