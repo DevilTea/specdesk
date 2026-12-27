@@ -95,7 +95,8 @@ Camel-case English that says what the value is; no two names for one thing (`fin
 - An `invariant` is something that stays true, not something that becomes true. Nobody checks that the first state satisfies it: ask who makes sure.
 - `anchor.invariant_not_checked` and `operation.change_not_computed` mean that nothing was checked. Such an invariant protects nothing: ask for what is missing. `*_incomplete` means that the check started and did not finish.
 - An `invariant` on a Lifecycle state has rows that reach the state, and an `assume` that says only what the requirement guarantees. Whether an operation makes it true is checked only by rows, with or without `assume`, and `validate_change_set` does not say so (authoring/lifecycles.md, section 3).
-- An event some state does not allow has a `whenUnavailable` that the requirement agrees with.
+- An event some state does not allow has a `whenUnavailable` that the requirement agrees with. A subject that a noun names and that may already exist has a `whenExists`.
+- `initial`, `outside` and `per` say what the requirement says. A noun read back with `initialUnknown` has no first value written: ask for it, and do not read it as "no value".
 
 > "A token creates a token" gives `forbidden`, but no row reaches `created`, so the effect on `tokens` is never checked.
 

@@ -81,7 +81,7 @@
 | [14-ui-spec.md](domains/14-ui-spec.md) | 正式 UI 規格（View、Variant、Flow、渲染證據） |
 | [15-i18n.md](domains/15-i18n.md) | 多語系（選配模組；具名字典，由 ~~Partition 指定~~ 應用選用，D475） |
 | [16-api-contract.md](domains/16-api-contract.md) | API 契約（OpenAPI） |
-| [17-state-model.md](domains/17-state-model.md) | 狀態模型：流程和資料一起檢查的語意、證據和分級（還沒實作；編號重用，和 2026-11-19 拆掉的舊 17 章無關） |
+| [17-state-model.md](domains/17-state-model.md) | 狀態模型：流程和資料一起檢查的語意、證據和分級（格式和寫法檢查做完了，走狀態的檢查還沒實作；編號重用，和 2026-11-19 拆掉的舊 17 章無關） |
 | [18-handoff.md](domains/18-handoff.md) | 實作交接（Implementation Context） |
 | [19-test-cases.md](domains/19-test-cases.md) | 測試案例（選配模組）與範例資料 |
 

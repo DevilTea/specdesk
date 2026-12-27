@@ -91,6 +91,12 @@ export type ContributedResource = Readonly<{
 	 */
 	names?: readonly ContributedName[]
 	/**
+	 * 這個資源的檢查也讀引用它的這些種類的資源（例如名詞寫了 `per` 或 `outside` 時，要看哪些操作會改它，17 §9.2）：只看幾個資源的驗證寫到它時一起讀。和 {@link IndexContributor.checksReferrers} 不同，內容用得到時才讀。
+	 */
+	readReferrers?: readonly string[]
+	/** 只看幾個資源的驗證寫到這個資源時，和 {@link IndexContributor.closureReferrers} 一樣讀這幾種引用方，不論它有哪些關係（Rule 的主張，17 §2）。 */
+	closureReferrers?: readonly string[]
+	/**
 	 * 這個資源裡帶 ID 的內嵌元素（W-03d：Rule 的公式、Predicate 和公式直接寫的 enum 值，名詞的欄位和 enum 值；21 §2〔推得：D110、D323〕）。
 	 * 它們是衍生索引的節點，記下所在的資源：引用它們的一方照一般規則判斷目標不存在（元素不在了）和已刪除（所在的資源實際上已刪除），
 	 * 同一個元素 ID 出現在兩個檔案時 validate 報 error（11 §2〔推得：D57、D321〕）。

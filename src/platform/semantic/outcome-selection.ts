@@ -4,7 +4,7 @@ import type { ExpressionWorld } from './expression-world'
 import { outcomeRepaired } from './operation'
 import { operationCompositionFindings, operationOutcomeSources, type CompositionFinding } from './operation-composition'
 import { checkClaim, inPlace, selectionParts, type ClaimPlace, type PremiseScope, type SelectionParts } from './operation-conclusions'
-import { replacementsFrom } from './operation-lifecycle'
+import { leadsTo } from './operation-lifecycle'
 import { operationAnchoredRules } from './operation-under-test'
 import { anyOf, FALSE, TRUE } from './stored-conditions'
 
@@ -188,7 +188,8 @@ export async function outcomeSelectionFindings(world: ExpressionWorld, operation
 	const reasons = never.filter(item => !reported.has(item.outcome)).map(({ outcome, cause }) => {
 		const { events, kind } = outcomes.find(item => item.id === outcome)!
 		const replacing = outcomes.some(item => (item.events ?? []).some(event => event.whenUnavailable === outcome))
-		const states = cause.routed ? [...(events?.length ? ['its events are available'] : []), ...(replacing ? ['it replaces an outcome whose event is unavailable'] : [])] : []
+		const existing = outcomes.filter(item => item.whenExists === outcome).map(item => item.key)
+		const states = cause.routed ? [...(events?.length ? ['its events are available'] : []), ...(replacing ? ['it replaces an outcome whose event is unavailable'] : []), ...(existing.length > 0 ? [`${existing.join(' or ')}, which it replaces when the subject already exists (whenExists), is selected`] : [])] : []
 		const { conditions, givers, infeasible, alone, routed, replaces } = cause
 		// 只留訊息用得到的差別，說法相同的才會合成一筆。
 		const given = cause.given && (givers.length > 0 || kind === 'failure')
@@ -220,7 +221,7 @@ async function textInTheWay(world: ExpressionWorld, operationId: string, lifecyc
 	if (text.size === 0) return false
 	const blocked = (start: (typeof operation.outcomes)[number]) => operation.outcomes.some((item, at) => text.has(item.id) && (start.kind === 'success' || at < operation.outcomes.indexOf(start)))
 		|| (text.has(start.id) && !sources.some(source => !isText(source) && (source.possible === 'any' || source.possible.has(start.id))))
-	return ids.some(id => operation.outcomes.filter(start => start.source !== 'environment' && (start.id === id || replacementsFrom(operation, [start.id]).has(id))).every(blocked))
+	return ids.some(id => operation.outcomes.filter(start => start.source !== 'environment' && leadsTo(operation, start.id, id)).every(blocked))
 }
 
 /** 原因相同的結果放在一起，照第一個結果的順序。 */

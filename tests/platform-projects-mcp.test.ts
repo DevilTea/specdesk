@@ -793,6 +793,53 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 
 	// P1-13（21 §5、24 §1、D147）：變更集撰寫期間，Agent 透過 MCP、Workbench 透過 HTTP 隨時查語意 diff 和 Impact，是同一份結果；
 	// 所有成員都看得到（D122）。diff 和 Impact 的規則在 impact.test.ts，接線和各種情況在 platform-projects-impact.test.ts。
+	it('tells no first value from one nobody wrote, reads per, outside and whenExists back as they are written, and refuses claims, mustRun and outside: increasing (17 §9.1, §9.4)', async () => {
+		const pm = await member(ready, ['pm'])
+		const client = await connect(ready.slug, (await createToken(ready.slug, pm.headers, { permissions: ['semantic.write'] })).secret)
+		try {
+			const changeSetId = (await tool(client, 'open_change_set', { title: '狀態模型' })).body.changeSet.id as string
+			const noun = (key: string, data: Json) => ({ op: 'create', kind: 'noun', alias: `tmp:${key}`, data: { key, title: key, definition: `${key} 的定義`, type: { type: 'integer', min: '0', optional: true }, ...data } })
+			const written = await tool(client, 'write_semantic_nodes', { changeSetId, operations: [
+				{ op: 'create', kind: 'noun', alias: 'tmp:boxId', data: { key: 'boxId', title: '盒號', definition: '哪一個盒子', type: { type: 'text' } } },
+				{ op: 'create', kind: 'lifecycle', alias: 'tmp:box', data: { subject: { title: '盒子', summary: '開和關' }, per: { nounId: 'boxId' }, root: 'box', machines: { box: { kind: 'fsm', initial: 'shut', states: { shut: { on: { lift: 'open' } }, open: {} }, events: { lift: {} } } } } },
+				noun('noValue', { initial: null, per: { lifecycleId: 'tmp:box' } }), noun('notWritten', {}), noun('three', { initial: '3', per: 'system' }), noun('outsideFree', { outside: 'free' }),
+				{ op: 'create', kind: 'operation', alias: 'tmp:makeBox', data: { key: 'makeBox', title: '做盒子', params: ['boxId'], outcomes: [
+					{ key: 'made', code: 'MADE', title: '做好了', kind: 'success', creates: 'tmp:box', whenExists: 'exists', changes: ['noValue', 'notWritten', 'three'] },
+					{ key: 'exists', code: 'EXISTS', title: '已經有了', kind: 'failure' },
+				] } },
+				{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '盒子', summary: '做盒子' } },
+			] })
+			expect(written, JSON.stringify(written.body)).toMatchObject({ isError: false, body: { written: true } })
+			expect(written.body.validation.filter((item: Json) => item.level === 'error')).toEqual([])
+			const ids = written.body.aliases as Record<string, string>
+			const node = async (key: string) => (await tool(client, 'get_semantic_node', { changeSetId, id: ids[`tmp:${key}`]! })).body
+			const noValue = await node('noValue')
+			expect(noValue.node.data).toMatchObject({ initial: null, per: { lifecycleId: ids['tmp:box'] } })
+			expect(noValue).not.toHaveProperty('initialUnknown')
+			const notWritten = await node('notWritten')
+			expect(notWritten.initialUnknown).toBe(true)
+			expect(notWritten.node.data).not.toHaveProperty('initial')
+			const three = await node('three')
+			expect(three.node.data).toMatchObject({ initial: '3', per: 'system' })
+			expect(three).not.toHaveProperty('initialUnknown')
+			const outside = await node('outsideFree')
+			expect(outside.node.data.outside).toBe('free')
+			expect(outside).not.toHaveProperty('initialUnknown')
+			expect((await node('box')).node.data.per).toEqual({ nounId: { id: ids['tmp:boxId'], key: 'boxId' } })
+			expect((await node('makeBox')).node.data.outcomes[0].whenExists).toBe('exists')
+
+			const refused = async (operation: Json) => {
+				const { isError, body } = await tool(client, 'write_semantic_nodes', { changeSetId, operations: [operation] })
+				return [isError, body.diagnostics.map((item: Json) => item.code)]
+			}
+			const rule = (data: Json) => ({ op: 'create', kind: 'rule', data: { parent: ids['tmp:f'], statement: '不會是負的', ...data } })
+			expect(await refused(rule({ expression: { claims: { a: { kind: 'invariant', assert: { op: 'isPresent', args: [{ noun: 'three' }] } } } } }))).toEqual([true, ['semantic.not_supported_yet']])
+			expect(await refused(rule({ anchors: [{ operationId: 'makeBox', kind: 'mustRun' }] }))).toEqual([true, ['semantic.not_supported_yet']])
+			expect(await refused(noun('counter', { outside: 'increasing' }))).toEqual([true, ['semantic.not_supported_yet']])
+		}
+		finally { await client.close() }
+	}, 60_000)
+
 	it('serves the semantic diff and the impact of a change set through MCP and the same body over HTTP (P1-13)', async () => {
 		const pm = await member(ready, ['pm'])
 		const writer = await createToken(ready.slug, pm.headers, { permissions: ['semantic.write'] })
