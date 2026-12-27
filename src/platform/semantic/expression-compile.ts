@@ -220,6 +220,10 @@ export function closureOf(world: ExpressionWorld, roots: Iterable<string>, extra
 					}
 					break
 				}
+				// 主張的操作和 `for`（17 §2）不是讀到的值，由 `claim-check.ts` 檢查。
+				case 'happens':
+				case 'with':
+				case 'subject': break
 				case 'state': {
 					// Lifecycle 的狀態（D463 (2)）：兩層解析（Lifecycle 和 member、`in` 的狀態在那台 FSM 裡）。
 					const domain = world.stateDomain(reference.target, reference.member)
@@ -351,6 +355,8 @@ function compileContext(closure: Closure, definition: string, hidden: Map<string
 	return {
 		definition,
 		references: [],
+		// 主張的條件（`claim-check.ts`）；寫在別的地方的 `{ happens }` 格式檢查已經拒絕，不會到這裡。
+		happens: true,
 		substitute: (noun, run, inItem) => {
 			const output = computed.nouns.get(noun)
 			if (output !== undefined) return { [computed.outputs.has(output) ? 'formula' : 'noun']: lifecycleCompiledName(output), ...(run === undefined ? {} : { run }) }
@@ -557,7 +563,7 @@ export function localExpressionIssues(id: string, data: JsonObject, limits?: Com
 }
 
 /** validate 的一筆公式和 Predicate 的診斷（等級照 D110、D257）。 */
-export type ExpressionFinding = Diagnostic & Readonly<{ level: 'error' | 'warning' | 'advisory'; kind?: 'checkIncomplete'; target?: string }>
+export type ExpressionFinding = Diagnostic & Readonly<{ level: 'error' | 'warning' | 'advisory'; kind?: 'checkIncomplete' | 'unfinished'; target?: string }>
 
 /**
  * 一條 Rule 的公式和 Predicate 在整個 Workspace 上的檢查（validate；21 §4、D110、D359）：
@@ -719,7 +725,7 @@ export function listSourceText(world: ExpressionWorld, source: StoredListSource)
 }
 
 /** 一個解析不到的引用的診斷（兩層的引用和種類）；一般規則已經報的（名詞、公式、Predicate 不存在或種類不對）是 undefined。 */
-function problemFinding(world: ExpressionWorld, problem: ClosureProblem, level: 'error' | 'warning'): ExpressionFinding | undefined {
+export function problemFinding(world: ExpressionWorld, problem: ClosureProblem, level: 'error' | 'warning'): ExpressionFinding | undefined {
 	const reference = problem.reference
 	if (reference.kind === 'noun' || reference.kind === 'list' || reference.kind === 'typeNoun') {
 		if (problem.reason === 'missing' || problem.reason === 'kind' || problem.reason === 'typeInvalid') return undefined

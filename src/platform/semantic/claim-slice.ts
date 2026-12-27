@@ -93,7 +93,7 @@ function project(resource: WorldResource, scope: Scope, keepAnchors: boolean): P
 	if (resource.kind !== 'feature') {
 		for (const [field, value] of Object.entries(resource.data)) {
 			if (unread.includes(field) || (field === 'anchors' && mode === 'definitions')) continue
-			data[field] = field === 'expression' && mode !== 'all' && isRecord(value) ? Object.fromEntries(Object.entries(value).filter(([name]) => name !== 'effects')) as JsonObject : value
+			data[field] = field === 'expression' && mode !== 'all' && isRecord(value) ? Object.fromEntries(Object.entries(value).filter(([name]) => name !== 'effects' && name !== 'claims')) as JsonObject : value
 		}
 	}
 	const kept: WorldResource = { ...resource, data }

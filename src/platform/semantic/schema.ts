@@ -352,6 +352,11 @@ export type SemanticValidationOptions = Readonly<{
 	 * 先檢查其他欄位時表還不在內容裡，由呼叫端照寫的表告訴這裡；沒給時看內容裡的表。
 	 */
 	decidesOutcome?: boolean
+	/**
+	 * 主張（`expression.claims`）開放了沒有（17 §9.1〔共識：D563〕）：檢查主張的部分做好之前，沒有傳 `true` 時整個 `claims` 是 `semantic.not_supported_yet`。只有測試傳，
+	 * 產品沒有環境變數或設定可以打開。
+	 */
+	claims?: boolean
 }>
 
 /** Rule 自己的欄位（F-01；11 §2「Rule 檔的欄位」〔推得：D321、D324、D336〕）。 */
@@ -376,7 +381,7 @@ function rule(issues: Issues, data: Record<string, unknown>, options: SemanticVa
 	// 公式和 Predicate（W-03d；11 §2〔推得：D250〕）：格式通過之後，閉包都在這條 Rule 裡的定義照樣編譯（`expression-compile.ts`）。型別、幣別、單位、scale
 	// 和循環錯誤不論閉包在哪裡都是 B 級：不擋寫入，validate 報 error（D472）。編譯的工作量用完是檢查沒有完成（D 級），不在這裡（`expression.limit`）。
 	if (Object.hasOwn(data, RULE_EXPRESSION_FIELD)) {
-		const shape = validateRuleExpression(data[RULE_EXPRESSION_FIELD], `/${RULE_EXPRESSION_FIELD}`, options.scope)
+		const shape = validateRuleExpression(data[RULE_EXPRESSION_FIELD], `/${RULE_EXPRESSION_FIELD}`, options.scope, options.claims)
 		issues.list.push(...shape)
 		// 效果（D463、D489 (1)）：每一筆的結果要是這條 Rule 某個 `effect` 錨點的結果（同一個資源裡的欄位組合，A 級，D472）。
 		const effectOutcomes = new Set(Array.isArray(data.anchors) ? data.anchors.filter(anchor => isRecord(anchor) && anchor.kind === 'effect' && Object.hasOwn(anchor, 'operationId') && typeof anchor.outcome === 'string').map(anchor => (anchor as Record<string, unknown>).outcome as string) : [])

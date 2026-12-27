@@ -17,6 +17,7 @@ import { readDerivedScenarios, replayLifecycleEvents, type DerivedScenariosInput
 import { claimGate, type ClaimGate, type OpenClaim } from '../../platform/semantic/claim-plan'
 import { indexGuardAbstraction, indexSemanticSource } from '../../platform/semantic/index-contributors'
 import { evaluateInIndex, listNames, type EvaluationInput, type EvaluationView, type NameKind, type NameListing } from '../../platform/semantic/expression-reads'
+import { ruleClaims } from '../../platform/semantic/claim-format'
 import { ruleDefinitions, ruleProperties } from '../../platform/semantic/expression-format'
 import {
 	completeNodeRead,
@@ -105,12 +106,12 @@ function withKeyViewPaths(read: ReadValidation, validation: readonly ValidationD
 	const result: ValidationDiagnostic[] = []
 	const ruleKeys = new Map<string, ReadonlyMap<string, string>>()
 	for (const item of validation) {
-		// Rule 的公式、Predicate（W-03d）和作者撰寫的性質（W-03g2，D361）：`/expression/<formulas|predicates|properties>/<元素 ID>` 換成 key 檢視的 `key`，和寫入的格式一致。
+		// Rule 的公式、Predicate（W-03d）和作者撰寫的性質（W-03g2，D361）、主張（17 §9.1）：`/expression/<formulas|predicates|properties|claims>/<元素 ID>` 換成 key 檢視的 `key`，和寫入的格式一致。
 		const ruleId = item.file?.startsWith(`${SEMANTIC_DIRECTORIES.rule}/`) && item.path.startsWith('/expression/') ? item.file.slice(SEMANTIC_DIRECTORIES.rule.length + 1, -'.json'.length) : undefined
 		if (ruleId !== undefined) {
 			if (!ruleKeys.has(ruleId)) {
 				const expression = read.resource(item.file!)?.data.expression
-				ruleKeys.set(ruleId, new Map([...ruleDefinitions(expression), ...ruleProperties(expression)].map(element => [element.id, element.key])))
+				ruleKeys.set(ruleId, new Map([...ruleDefinitions(expression), ...ruleProperties(expression), ...ruleClaims(expression)].map(element => [element.id, element.key])))
 			}
 			const segments = item.path.split('/')
 			const key = segments[3] === undefined ? undefined : ruleKeys.get(ruleId)!.get(segments[3])

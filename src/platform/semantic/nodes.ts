@@ -180,8 +180,9 @@ type Prepared = Readonly<{
  */
 /** 工具給的位置：Rule 的 `parent`、`rank`；Feature 的 `chapter`（`null` 是搬到「未分章」）、`rank`（D460）。 */
 /** `exampleNumeric`：例子表的欄是不是數值（{@link normalizeExamples}；批次寫入由名詞查）。 */
+/** `claims`：主張開放了沒有（`schema.ts` 的同名選項，17 §9.1）。 */
 /** `decidesOutcome`：Rule 的決策表（還沒放回內容的）有沒有結果的輸出（`schema.ts` 的同名選項，D489 (1)）。 */
-export type SemanticPrepareOptions = Readonly<{ parent?: string; rank?: string; chapter?: string | null; exampleNumeric?: ExampleNumericLookup; decidesOutcome?: boolean }>
+export type SemanticPrepareOptions = Readonly<{ parent?: string; rank?: string; chapter?: string | null; exampleNumeric?: ExampleNumericLookup; decidesOutcome?: boolean; claims?: boolean }>
 
 /** {@link prepareSemanticData} 的結果：正規化之後要寫的內容，以及把內容裡的位置換回呼叫端寫的位置的函式。 */
 export type PreparedSemanticData = Readonly<{ data: JsonObject; mapPath: (path: string) => string }>
@@ -231,7 +232,7 @@ function prepareWith(kind: SemanticResourceKind, input: unknown, current: Readon
 	// 操作省略的 `params`、`changes` 等於空陣列（11 §2〔共識：D552〕，比照 `given`）。
 	if (kind === 'operation') withDefaultLists(data)
 	// 只拒絕 A 級（無法存放，21 §4「問題的分級」，D472）；B 級照樣寫入，寫入的回應附診斷、validate 報 error。
-	const local = validateSemanticData(kind, data, { ...(current ? { id: current.id } : {}), scope: 'storage', ...(options.decidesOutcome === undefined ? {} : { decidesOutcome: options.decidesOutcome }) })
+	const local = validateSemanticData(kind, data, { ...(current ? { id: current.id } : {}), scope: 'storage', ...(options.decidesOutcome === undefined ? {} : { decidesOutcome: options.decidesOutcome }), ...(options.claims ? { claims: true } : {}) })
 	if (local.length > 0) throw new SemanticValidationError(`The ${kind} is not valid.`, local)
 	// 片段陣列的正規化（21 §2〔推得：D324〕）：檢查過之後才合併，片段的位置不變，診斷的位置照呼叫端寫的。
 	Object.assign(data, mapFragmentSlots(kind, data, value => normalizeFragments(value as readonly Fragment[])))

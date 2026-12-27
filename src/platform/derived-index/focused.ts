@@ -221,6 +221,7 @@ export async function readForValidation(source: WorkspaceSnapshot, config: Works
 			heldTargets.set(holders.kind, known)
 		}
 		for (const reference of found.extracted.references) for (const kind of found.contributor.closureReferrers?.[reference.relation] ?? []) closureReferrers.add(kind)
+		for (const kind of found.extracted.closureReferrers ?? []) closureReferrers.add(kind)
 		for (const name of found.extracted.names ?? []) writtenNames.add(name.match)
 		for (const element of found.extracted.elements ?? []) writtenElements.add(element.id)
 		for (const reference of found.extracted.references) if (reference.element === true) referenced.add(reference.target)

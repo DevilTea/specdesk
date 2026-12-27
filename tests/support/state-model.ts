@@ -1,15 +1,22 @@
+import { join } from 'node:path'
+
 import { expect } from 'vitest'
 
 import type { JsonObject } from '../../src/domain/validation'
 import type { FileNativePersistence } from '../../src/persistence'
 import { clearFocusedCache, validateResources } from '../../src/platform/derived-index/focused'
-import type { ValidationDiagnostic } from '../../src/platform/derived-index/index'
+import { buildDerivedIndex, type ValidationDiagnostic, type WorkspaceIndexConfig } from '../../src/platform/derived-index/index'
 import { engineSnapshot } from '../../src/platform/derived-index/snapshot'
-import type { SemanticOperation } from '../../src/platform/semantic/batch'
+import { validateDerivedIndex } from '../../src/platform/derived-index/validate'
+import { applySemanticBatch, type SemanticOperation } from '../../src/platform/semantic/batch'
+import { SEMANTIC_COLLECTIONS, semanticCollections } from '../../src/platform/semantic/collections'
+import { SEMANTIC_INDEX_CONTRIBUTORS, semanticIndexContributors } from '../../src/platform/semantic/index-contributors'
 import { readSemanticNodeById } from '../../src/platform/semantic/reads'
+import { PRODUCT_RESOURCE_COLLECTIONS } from '../../src/product/workspace-collections'
 import { PRODUCT_WORKSPACE_INDEX } from '../../src/product/workspace-index'
 import { keyViewOf } from './lifecycle-elements'
-import { expressionWorkspace, indexOf, refusalOf, revisionOf, validate, write } from './expressions'
+import { expressionWorkspace, refusalOf, revisionOf, validate, write } from './expressions'
+import { makeStorageProject } from './storage-project'
 
 // 狀態模型（17 章、D553–D563）的測試共用的小工具：短的寫法和一個暫時的 Workspace。
 
@@ -34,7 +41,17 @@ export const cmp = (op: string, left: unknown, right: unknown): Json => ({ op, a
 export const effect = (alias: string, operationId: string, key: string, set: Json, expression: Json = {}): SemanticOperation => rule(alias, { anchors: [{ operationId, kind: 'effect', outcome: key }], expression: { ...expression, effects: [{ outcome: key, set }] } })
 export const predicated = (kind: string, alias: string, operationId: string, key: string, predicate: unknown): SemanticOperation => rule(alias, { anchors: [{ operationId, kind, outcome: key, predicate: alias.slice(4) }], expression: { predicates: { [alias.slice(4)]: { predicate } } } })
 
-export type StateSpace = Readonly<{ engine: FileNativePersistence; root: string; ids: Readonly<Record<string, string>> }>
+export type StateSpace = Readonly<{ engine: FileNativePersistence; root: string; ids: Readonly<Record<string, string>>; claims?: true }>
+
+/** 主張開放之後的索引設定：語意節點的 contributor 換成開放主張的那一份，其他和產品相同（17 §9.1；產品沒有地方打開）。 */
+export const CLAIMS_WORKSPACE_INDEX: WorkspaceIndexConfig = Object.freeze({ ...PRODUCT_WORKSPACE_INDEX, contributors: Object.freeze([...semanticIndexContributors({ claims: true }), ...PRODUCT_WORKSPACE_INDEX.contributors.filter(item => !SEMANTIC_INDEX_CONTRIBUTORS.includes(item))]) })
+
+/** 開放主張的 Workspace：儲存引擎、批次寫入和索引都開（只有測試這樣用）。 */
+export async function claimsWorkspace(cleanup: string[], operations: readonly SemanticOperation[]): Promise<StateSpace> {
+	const project = await makeStorageProject(cleanup)
+	const engine = project.open(project.repo, { collections: [...semanticCollections({ claims: true }), ...PRODUCT_RESOURCE_COLLECTIONS.filter(item => !SEMANTIC_COLLECTIONS.includes(item))] })
+	return { engine, root: join(project.repo, '.specdesk'), ids: (await applySemanticBatch(engine, { operations, expectedRevisions: {} }, { claims: true })).aliases, claims: true }
+}
 
 export async function stateWorkspace(cleanup: string[], operations: readonly SemanticOperation[]): Promise<StateSpace> {
 	const { engine, root } = await expressionWorkspace(cleanup)
@@ -51,12 +68,14 @@ export async function refusedState(cleanup: string[], operations: readonly Seman
  * 整個 Workspace 的診斷，順便確認每個檔案各自驗證（寫入時的回應）的答案一樣。`whole` 不比各自驗證：只有一個操作觸發事件、那個結果又沒有 Rule 給出時，Lifecycle 的
  * `lifecycle.state_unreachable_under_guards` 本來就只有整個驗證時才報（和狀態模型無關，加上這些欄位之前也是）。
  */
-export async function findings({ engine }: StateSpace, options?: Readonly<{ whole: true }>): Promise<readonly ValidationDiagnostic[]> {
-	const full = await validate(engine)
+export async function findings({ engine, claims }: StateSpace, options?: Readonly<{ whole: true }>): Promise<readonly ValidationDiagnostic[]> {
+	const config = claims ? CLAIMS_WORKSPACE_INDEX : PRODUCT_WORKSPACE_INDEX
+	const index = await engine.withReadLock(async () => buildDerivedIndex(engineSnapshot(engine), config))
+	const full = claims ? await validateDerivedIndex(index) : await validate(engine)
 	if (options?.whole) return full
-	for (const file of new Set((await indexOf(engine)).resources.map(item => item.file))) {
+	for (const file of new Set(index.resources.map(item => item.file))) {
 		clearFocusedCache()
-		expect(await engine.withReadLock(() => validateResources(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX, [file])), file).toEqual(full.filter(item => item.file === file))
+		expect(await engine.withReadLock(() => validateResources(engineSnapshot(engine), config, [file])), file).toEqual(full.filter(item => item.file === file))
 	}
 	return full
 }
@@ -70,6 +89,6 @@ export async function read({ engine }: StateSpace, id: string): Promise<JsonObje
 }
 
 /** 改寫一個資源（MCP 的寫法）。 */
-export async function update({ engine }: StateSpace, kind: string, id: string, data: Json): Promise<void> {
-	await write(engine, [{ op: 'update', id, data: data as JsonObject }], { [id]: await revisionOf(engine, kind, id) })
+export async function update({ engine, claims }: StateSpace, kind: string, id: string, data: Json): Promise<void> {
+	await applySemanticBatch(engine, { operations: [{ op: 'update', id, data: data as JsonObject }], expectedRevisions: { [id]: await revisionOf(engine, kind, id) } }, claims ? { claims } : {})
 }
