@@ -231,6 +231,30 @@ describe('per', () => {
 		expect(listed(await findings(at), ...STATE)).toEqual([])
 	})
 
+	// D569：同一個名詞指的主體，最多一份 Lifecycle 直接寫 `per: { nounId }`。
+	it('兩份以上的 Lifecycle 指到同一個名詞，每一份都報 per_duplicate，訊息列出其他的和怎麼改；刪除的不算', async () => {
+		const at = await space(noun('orderId', TEXT), noun('paymentId', TEXT), lamp('order', { per: { nounId: 'orderId' } }), lamp('pay', { per: { lifecycleId: 'tmp:order' } }), lamp('ship', { per: { lifecycleId: 'tmp:order' } }), noun('n', INTEGER, { per: { nounId: 'orderId' } }), noun('m', INTEGER, { per: { nounId: 'orderId' } }), changing('n', 'm'))
+		const { ids } = at
+		// 跟著同一個主體的 Lifecycle、屬於同一個名詞的好幾個名詞都沒有事。
+		expect(listed(await findings(at), ...STATE)).toEqual([])
+		const per = async (key: string, target: string) => update(at, 'lifecycle', ids[`tmp:${key}`]!, { ...await read(at, ids[`tmp:${key}`]!), per: { nounId: ids[`tmp:${target}`] } })
+		const duplicates = async () => (await findings(at)).filter(item => /\.per/u.test(item.code))
+		await per('pay', 'orderId')
+		await per('ship', 'orderId')
+		const three = await duplicates()
+		expect(listed(three, '')).toEqual(Array.from({ length: 3 }, () => ['error', 'lifecycle.per_duplicate', '/per/nounId']))
+		expect(new Set(three.map(item => item.node))).toEqual(new Set([ids['tmp:order'], ids['tmp:pay'], ids['tmp:ship']]))
+		const { message } = three.find(item => item.node === ids['tmp:pay'])!
+		expect(message).toMatch(/per names orderId, .*"order".*"ship".*per: \{ lifecycleId.*paymentId/u)
+		expect(message).toContain(ids['tmp:order'])
+		expect(message).not.toContain('"pay"')
+		await write(at.engine, [{ op: 'delete', id: ids['tmp:ship']! }], { [ids['tmp:ship']!]: await revisionOf(at.engine, 'lifecycle', ids['tmp:ship']!) })
+		expect(new Set((await duplicates()).map(item => item.node))).toEqual(new Set([ids['tmp:order'], ids['tmp:pay']]))
+		// 真的是另一種主體：用自己的編號。
+		await per('pay', 'paymentId')
+		expect(await duplicates()).toEqual([])
+	})
+
 	it('指到自己、繞成圈的，圈裡的每一份都報 per_cycle，訊息寫出整圈；指進圈裡的不報', async () => {
 		const at = await space(lamp('a'), lamp('b', { per: { lifecycleId: 'tmp:a' } }), lamp('c', { per: { lifecycleId: 'tmp:b' } }), lamp('into', { per: { lifecycleId: 'tmp:a' } }), noun('n', INTEGER, { per: { lifecycleId: 'tmp:c' } }), changing('n'))
 		const { ids } = at
