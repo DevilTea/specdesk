@@ -1,5 +1,5 @@
 // 隨機產生規格，只看驗算自己會不會壞：丟例外、反例重放不過、換一個不該有差的設定答案卻不同、時間或記憶體收不住。
-// 用法：node fuzz.mjs [第一個種子] [幾份] [總共幾毫秒]。環境變數 FEATS=1 另外印出每一種寫法出現幾份（feat.mjs）；GEN=gen、hap、ids、nums、comp、text、refs、tried、vals、lims、many、keep、born、twice 只用那一種產生器；PLAIN=1 只和 plain.mjs 比、不換寫法再問，gen、ids 每份快很多
+// 用法：node fuzz.mjs [第一個種子] [幾份] [總共幾毫秒]。環境變數 FEATS=1 另外印出每一種寫法出現幾份（feat.mjs）；GEN=gen、hap、ids、nums、comp、text、refs、tried、vals、lims、many、keep、born、twice、clear 只用那一種產生器；PLAIN=1 只和 plain.mjs 比、不換寫法再問，gen、ids 每份快很多
 import { truth, replay, internals } from './oracle.mjs'
 import { Tally } from './feat.mjs'
 import { plain } from './plain.mjs'
@@ -647,6 +647,9 @@ function genMany(seed) {
       const rs = t.rows.map(r => { for (const k of t.ins) if (r.when[k] !== undefined) { if (e[k] === null) return null; if (e[k] !== r.when[k]) return false } return true }), hit = new Set(t.rows.filter((r, i) => rs[i] === true).map(r => q.outs.indexOf(r.then.result)))
       if (!rs.includes(null) && hit.size === 1) { const [i] = hit; (isF(i) ? bad : told).push(i); continue }
       if (!rs.includes(null) && !hit.size) gap = true
+      // 不知道的補成某些值，一列都對不上：可能落在缺口（D574 (1)）
+      const ways = t.ins.reduce((as, k) => as.flatMap(a => e[k] === null ? [{ ...a, [k]: true }, { ...a, [k]: false }] : [{ ...a, [k]: e[k] }]), [{}])
+      if (ways.some(w => !t.rows.some(r => t.ins.every(k => r.when[k] === undefined || r.when[k] === w[k])))) gap = true
       open.push([...new Set(t.rows.map(r => q.outs.indexOf(r.then.result)))])
     }
     let cs = [{ bad, told }]
@@ -750,7 +753,46 @@ function genTwice(seed) {
   r.b.splice(-1, 0, ...extra)
   return { ...r, lims: () => 0 }
 }
-const GENS = { twice: genTwice, born: genBorn, many: genMany, keep: genKeep, lims: genLims, tried: genTried, vals: genVals, refs: genRefs, text: genText, gen, hap: genHap, ids: genIds, nums: genNums, comp: genComp }
+// 清單列了會改、沒寫 effect，又有 ref 指到它（D573 (1)、D574 (2)）。fills 是把沒寫的那一格換成清單的每一種內容：
+// 作者補哪一種都可能，所以說得確定的結論，每一種補法都要一樣（用 plain.mjs 算，不用驗算的程式）
+function genClear(seed) {
+  s0 = seed * 7919 + 13; for (let i = 0; i < 5; i++) rnd()
+  const b = [], sys = { per: 'system' }, idt = { type: 'enum', values: ['A', 'B'] }, mess = P(0.4), k = !mess && P(0.5), ref = { type: 'ref', list: 'L' }, id = v => lit('enum', v), T = lit('boolean', true)
+  const noun = (key, type, x = {}) => b.push({ kind: 'noun', data: { key, type, ...x } }), rows = ids => ids.map(v => ({ id: v, ...(k ? { k: P(0.5) } : {}) })), some = pick([[], ['A'], ['B'], ['A', 'B']])
+  noun('L', { type: 'list', identity: 'id', fields: { id: idt, ...(k ? { k: { type: 'boolean' } } : {}) } }, { initial: rows(some), ...sys })
+  noun('h', { ...ref, optional: true }, { initial: some.length && P(0.6) ? pick(some) : null, ...sys })
+  for (const v of ['g', 'c']) noun(v, { type: 'boolean' }, { initial: false, ...sys })
+  noun('x', P(0.3) ? { ...ref, optional: true } : ref)
+  const preds = {}, rule = data => b.push({ kind: 'rule', data }), has = v => ({ op: 'exists', list: 'L', as: 'r', ...(v ? { holds: o('eq', F('id'), v) } : {}) })
+  const test = () => { const z = pick([() => N('c'), () => N('c'), () => N('g'), () => has(), () => has(id(pick(['A', 'B']))), () => o('isPresent', N('h')), () => o('eq', N('h'), id(pick(['A', 'B'])))])(); return P(0.3) ? o('not', z) : z }
+  const oper = (key, params, sets, bare = [], guard = null) => {
+    b.push({ kind: 'operation', data: { key, params, outcomes: [{ key: 'ok', kind: 'success', changes: [...Object.keys(sets), ...bare] }, { key: 'no', kind: 'failure', changes: [] }] } })
+    if (guard) { const p = `p${Object.keys(preds).length}`; preds[p] = { predicate: guard }; rule({ anchors: [{ operationId: key, kind: 'condition', outcome: 'no', predicate: p }] }) }
+    const e = { anchors: [{ operationId: key, kind: 'effect', outcome: 'ok' }], expression: { effects: [{ outcome: 'ok', set: sets }] } }
+    if (Object.keys(sets).length || bare.length) rule(e)
+    return e
+  }
+  const clr = oper('clr', [], { c: T, ...(P(0.2) ? { h: { absent: true } } : {}) }, ['L'], P(0.3) ? test() : null)
+  const msh = mess ? oper('msh', [], { [pick(['c', 'g'])]: L(P(0.7)) }, ['h']) : null // h 也不知道是什麼
+  for (let i = 0, n = 1 + ri(2); i < n; i++) {
+    const x = P(0.6), who = x ? N('x') : id(pick(['A', 'B'])), set = {}
+    if (P(0.6)) set.g = L(P(0.8))
+    if (P(0.35)) set.h = x ? N('x') : P(0.5) ? { absent: true } : N('h')
+    if (P(0.35)) set.L = { edit: { remove: { as: 'r', where: o('eq', F('id'), who) } } }
+    if (!Object.keys(set).length) set.g = T
+    oper(`op${i}`, x ? ['x'] : [], set, [], P(0.7) ? test() : null)
+  }
+  const kind = pick(['invariant', 'invariant', 'reachability', 'reachability', 'absence', 'recoverability'])
+  rule({ expression: { predicates: preds } })
+  rule({ expression: { claims: { c: { kind, ...(kind === 'absence' ? { after: test(), never: test() } : { assert: test() }), ...(kind === 'recoverability' ? { when: test() } : {}) } } } })
+  const all = ['A', 'B'].reduce((as, v) => as.flatMap(a => [a, ...(k ? [true, false] : [undefined]).map(z => [...a, { id: v, ...(k ? { k: z } : {}) }])]), [[]])
+  // h 的補法要一定合型別：那一筆還在才指它，不然是空的
+  const into = v => ({ op: 'if', condition: has(id(v)), then: id(v), else: { absent: true } }), hs = msh ? [{ absent: true }, N('h'), into('A'), into('B')] : [null]
+  const fills = all.flatMap(c => hs.map(h => { const set = clr.expression.effects[0].set; return b.map(x => x.data === msh && msh ? { ...x, data: { ...msh, expression: { effects: [{ outcome: 'ok', set: { ...msh.expression.effects[0].set, h } }] } } } : x.data !== clr ? x : { ...x, data: { ...clr, expression: { effects: [{ outcome: 'ok', set: { ...set, L: { edit: { remove: { as: 'r' }, ...(c.length ? { add: c.map(r => ({ record: { id: id(r.id), ...(k ? { k: L(r.k) } : {}) } })) } : {}) } } } }] } } }) }))
+  return { b, timed: false, kind, fills, r: { size: 2, maxStates: 3000 } }
+}
+let filled = 0, unfilled = 0
+const GENS = { clear: genClear, twice: genTwice, born: genBorn, many: genMany, keep: genKeep, lims: genLims, tried: genTried, vals: genVals, refs: genRefs, text: genText, gen, hap: genHap, ids: genIds, nums: genNums, comp: genComp }
 const tally = {}, times = [], feats = process.env.FEATS ? new Tally() : null
 const wants = {}
 let refs = 0, bad = 0, done = 0, boolEqs = 0, swaps = 0, counted = 0, enums = 0
@@ -765,7 +807,7 @@ const idStats = { listed: [0, 0], not: [0, 0] }
 const rep = (seed, msg, x) => { bad++; console.log(`種子 ${seed}：${msg}`, JSON.stringify(x)?.slice(0, 700)) }
 for (let i = 0; i < count && Date.now() - t00 < budgetMs; i++) {
   const seed = S + i
-  const { b, timed, kind, ids, want, split, real, how, broken, two, loose, lims, r: own } = (GENS[process.env.GEN] ?? (seed % 13 === 6 ? genMany : seed % 13 === 9 ? genKeep : seed % 13 === 11 ? genBorn : seed % 13 === 3 ? genTwice : seed % 11 === 6 ? genLims : seed % 3 === 0 ? genHap : seed % 7 === 5 ? genIds : seed % 7 === 1 ? genNums : seed % 7 === 3 ? genComp : seed % 7 === 2 ? genText : seed % 7 === 4 ? genRefs : gen))(seed)
+  const { b, timed, kind, ids, want, split, real, how, broken, two, loose, lims, fills, r: own } = (GENS[process.env.GEN] ?? (seed % 17 === 4 ? genClear : seed % 13 === 6 ? genMany : seed % 13 === 9 ? genKeep : seed % 13 === 11 ? genBorn : seed % 13 === 3 ? genTwice : seed % 11 === 6 ? genLims : seed % 3 === 0 ? genHap : seed % 7 === 5 ? genIds : seed % 7 === 1 ? genNums : seed % 7 === 3 ? genComp : seed % 7 === 2 ? genText : seed % 7 === 4 ? genRefs : gen))(seed)
   const r1 = { only: 'all', subjects: 1 + (seed % 5 === 0 ? 1 : 0), max: { n: 2 }, min: { n: 0 }, size: seed % 4 === 0 ? { items: 1, log: 2 } : 1, wide: [0, 2], maxStates: 500, maxMs: 4000, maxBytes: 3e8, ...(timed && seed % 2 === 0 ? { tickSeconds: 3600 } : {}), ...own } // 沒有給一格多長的，驗算自己決定
   if (want) { const c = new internals.Shape(b).cone(b.at(-1).data.expression.claims.c); r1.only = { operations: [...c.ops], nouns: [...c.nouns] } } // 無關的數超出上限時不能擋住相關的（§6）
   if (process.env.PLAIN && plain(b, { size: 1 }).skip) continue
@@ -782,6 +824,12 @@ for (let i = 0; i < count && Date.now() - t00 < budgetMs; i++) {
   if (kind === 'reachability' ? a.verdictIfGiven === 'holds' : a.verdictIfGiven === 'fails') { const p = replay(b, 'c', {}, a.cex, { tickSeconds: a.cex.tickSeconds ?? r1.tickSeconds, only: r1.only }); if (!p.ok) rep(seed, `反例重放不過（${kind}）：${p.why}`, a.cex) }
   if (real !== undefined) { const k = `${how} ${real ? '有' : '沒有'}反例：${a.verdict}`; vals[k] = (vals[k] ?? 0) + 1; if (real ? a.verdict === 'holds' : a.verdict === 'fails') rep(seed, `實際上${real ? '有' : '沒有'}反例，驗算是 ${a.verdict}（${how}）`, [a.reason, a.cex]); else if (real && a.verdict !== 'fails' && process.env.MISS) console.log(`種子 ${seed}：沒找到（${how}）`, a.reason); continue }
   if (['invalid', 'undeclared'].includes(a.verdict)) continue
+  if (fills) { // 沒寫的 effect 補成清單的每一種內容，說得確定的結論都要一樣
+    const ps = fills.map(z => plain(z, { size: 2 })), sureOne = kind === 'reachability' ? 'holds' : 'fails', bads = ps.some(p => p.skip) ? null : a.verdict === sureOne ? ps.filter(p => !p[sureOne]) : a.verdict === 'unfinished' ? [] : ps.filter(p => p[sureOne])
+    if (bads === null) unfilled++; else filled++
+    if (bads?.length) rep(seed, `沒寫的 effect 補完之後不一樣：驗算是 ${a.verdict}（${kind}），${bads.length} 種補法不是`, [a.reason, a.cex])
+    continue
+  }
   // 小的規格另外一步一步列出來（plain.mjs，不用驗算的程式）
   if ([gen, genHap, genIds, genComp, genBorn].some(g => g === GENS[process.env.GEN]) || (!process.env.GEN && want === undefined)) {
     const p = plain(b, { size: 1 }), mine = p.skip ? '不比' : p.fails ? 'fails' : p.holds ? 'holds' : '說不出來', k = `${mine}:${a.verdict}`
@@ -887,6 +935,7 @@ console.log('N=1 每份 ms（中位／90%／最大）', times[times.length >> 1]
 console.log('eq、neq 比 boolean 換寫法比過', boolEqs, '份')
 console.log('文字換寫法比過', swaps, '次，列出「當成用不完」的', counted, '；列舉換成樣式比過', enums)
 console.log('引用 Predicate 換寫法比過', refs, '次', Object.keys(wants).length ? `；另外算的 ${JSON.stringify(wants)}` : '')
+if (filled + unfilled) console.log('沒寫的 effect 每一種補法都比過', filled, '份，比不了', unfilled)
 if (grown) console.log('照給的筆數沒有反例，多放一筆找到的', grown, '份')
 if (fewText) console.log('文字：對的規格因為只試了幾個值而沒有查完', fewText, '份')
 if (Object.keys(vals).length) console.log('驗算自己決定的值、上限', JSON.stringify(vals))

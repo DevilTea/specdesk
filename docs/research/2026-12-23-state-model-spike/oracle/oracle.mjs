@@ -1918,16 +1918,16 @@ class Model extends Shape {
       out.unk = rows.some(r => { for (const [i, cell] of r.when) { const m = match(cell, real.get(i), d); if (m === false) return false; if (m === UNK) return true } return false })
       for (const c of product(vals.map((v, j) => isUnk(v) ? guesses(inputs[j], d) : [v]))) {
         const at = new Map(inputs.map((i, j) => [i, c[j]]))
-        let sure = false
+        let sure = false, may = false
         const hit = new Set() // 確定對上的列給的結果
         for (const r of rows) {
           let s = true
           for (const [i, cell] of r.when) { const m = match(cell, at.get(i), d); if (m === false) { s = false; break } if (m === UNK) s = UNK }
-          if (s !== false) out.add(r.result)
+          if (s !== false) { out.add(r.result); may = true }
           if (s === true) { sure = true; hit.add(r.result) }
         }
         if (hit.size > 1) out.split = true // 矛盾：對上的列給的不同
-        if (!sure && !out.unk) out.gap = true // 缺口：作者補的那一列可能給別的，不算確定（§1.5）
+        if (!sure && !(out.unk && may)) out.gap = true // 缺口：作者補的那一列可能給別的，不算確定（§1.5）。不知道的輸入補成這組值會落在缺口也算（D574 (1)）
       }
       // 沒有答案（缺口、矛盾、讀到不知道的格子）：這張表的列寫出來的每一個結果都可能，已經對不上的列也算（§1.5，D570 (3)）
       if (out.gap || out.split || out.unk) { for (const k of all) out.add(k); out.open = true }
@@ -2548,6 +2548,7 @@ class Model extends Shape {
   branches(data, m, params, who) {
     const S = this.select(data, m, params, who)
     if (m.seeks && Object.keys(who).some(k => who[k]?.nobody && !m.mades.has(k))) S.unk = true // 這一次沒有給是哪一個，又用參數去找清單：不知道怎麼對應（D572 (2)）
+    if (m.params.some(p => params[p] !== null && this.blindRef(data, p, who))) S.unk = true // 清單可能是空的，沒有東西可以給（D574 (2)）
     const items = S.flatMap(k => this.settle(data, m, k, params, who))
     if (!items.length) return [] // 挑的值指不到這一個主體：不是對它的呼叫
     const w = S.length === 1 && S[0] !== null ? this.named(m, S[0]) : null
@@ -2699,6 +2700,13 @@ class Model extends Shape {
     }
     return false
   }
+  // ref 型別的名詞 n 指的清單，不知道有哪幾筆（§1.5，D574 (2)）
+  blindRef(data, n, who) {
+    const t = this.nounType(n)
+    if (t?.type !== 'ref') return false
+    const rows = this.look(data, who)(t.list)
+    return rows === undefined || isUnk(rows)
+  }
   // 可以挑的值：[{ choices, def }]；none 'yes' = 確定挑不到、'maybe' = 試過的都不行但沒有試完
   // 由挑的值指出來的新主體，挑之前還不知道是哪一個，限制讀到的照新的主體算（§1.2）：who 裡就是新的那一個
   picks(data, m, key, params, who) {
@@ -2730,8 +2738,9 @@ class Model extends Shape {
       if (points.some(c => !same(who[`N:${c.noun}`].id, choices[c.noun]))) { passed.push([choices, points]); continue } // 挑的值指出碰到的是哪一個；挑到「沒有」就是沒有主體
       // 要建立的主體，挑到「沒有」也是沒有主體
       const lack = Object.fromEntries(cs.map(c => `N:${c.noun}`).filter(k => m.mades.has(k) && m.idBy[k]?.param === undefined && choices[k.slice(2)] === null).map(k => [k, this.nobody(k)]))
-      const st = this.testChoices(data, preds, params, choices, { ...who, ...lack })
+      let st = this.testChoices(data, preds, params, choices, { ...who, ...lack })
       if (st === false) continue
+      if (cs.some((c, i) => !c.fresh && combo[i] !== null && this.blindRef(data, c.noun, who))) st = UNK // 清單可能是空的，挑不到（D574 (2)）
       const fresh = cs.map((c, i) => c.fresh && (this.nameN(c.noun) || typeof combo[i] === 'number') ? combo[i] : null).filter(v => v !== null)
       list.push({ choices, sure: st === true, def: st === true && !cs.some(c => bans.get(c.noun)?.unk), fresh })
     }
@@ -2780,36 +2789,43 @@ class Model extends Shape {
   openNew(o, made) {
     return this.kinds.get(made).nouns.filter(n => !(o.changes ?? []).includes(n) && !has(this.nouns.get(n), 'initial') && ['fixed', 'free'].includes(this.nouns.get(n).outside))
   }
-  // 做完之後，指到清單 n 的 ref 會不會指不到、又看不出來（§1.5，D573）。看得出來的（值知道、清單也知道）照合不合型別看，不在這裡。
-  // es：改 n 的 effect，沒有寫是 undefined。vals、insts：做完之後的值
-  maybeDangling(data, n, es, vals, insts) {
+  // h 存的值 w 裡，有沒有指到清單 n、可是看不出還在不在的。now：那份清單現在的樣子。
+  // sure：h 指的就是這一份。這時找不到就是不合型別，照值看（valid），這裡只管看不出來的；不是同一份時，找不到也只是看不出來（D573 (3)）
+  unsureRef(h, w, n, now, sure) {
+    if (w === null || w === undefined) return false // 確定是空的
+    if (isUnk(w)) return true
+    const id = this.nounType(n).identity, lost = v => v != null && (isUnk(v) || !Array.isArray(now) || (!sure && !now.some(r => same(r[id], v))))
+    if (!Array.isArray(w)) return lost(w)
+    return w.some(r => Object.entries(this.nounType(h).fields).some(([f, t]) => this.type(t)?.type === 'ref' && this.type(t).list === n && lost(r[f])))
+  }
+  // 做完之後，指到清單 n 的 ref 會不會指不到、又看不出來（§1.5，D573）。
+  // es：改 n 的 effect，沒有寫是 undefined。vals、insts：做完之後的值；who：做之前碰到的主體
+  maybeDangling(data, n, es, vals, insts, who) {
     this.holders ??= new Map()
     if (!this.holders.has(n)) this.holders.set(n, [...this.storedSet].filter(h => this.refLists(h).includes(n)))
     const hs = this.holders.get(n), id = this.nounType(n).identity, kind = this.nounKind.get(n)
-    if (!hs.length || !this.storedSet.has(n)) return false
-    const was = kind ? data.subs[kind]?.find(i => i && same(i.id, insts[kind]?.id))?.v[n] ?? UNK : data.vals[n], now = kind ? insts[kind]?.v[n] : vals[n]
+    if (!hs.length || !this.storedSet.has(n) || insts[kind]?.isNew) return false // 剛建立的那一個，還沒有人指到它的清單
+    const was = kind ? who[kind]?.v[n] : data.vals[n], now = kind ? insts[kind]?.v[n] : vals[n]
     if (es?.every(e => e.x.edit && !e.x.edit.remove && !has(e.x.edit.change?.set, id))) return false // 只有新增、改別的欄位：不會少
     if (Array.isArray(was) && Array.isArray(now) && was.every(r => !isUnk(r[id]) && now.some(s => same(s[id], r[id])))) return false // 這一次一筆都沒有少
-    const rows = isUnk(now), look = (h, w) => { // 不是確定空的，又看不出指到哪一筆；清單也不知道時，有指到就算
-      if (w === null || w === undefined) return false
-      if (isUnk(w)) return true
-      if (!Array.isArray(w)) return rows
-      return w.some(r => Object.entries(this.nounType(h).fields).some(([f, t]) => this.type(t)?.type === 'ref' && this.type(t).list === n && (isUnk(r[f]) || (rows && r[f] != null))))
-    }
     for (const h of hs) {
       const k = this.nounKind.get(h)
-      if (kind) { if (k === kind && look(h, insts[kind]?.v[h])) return true; continue } // 清單屬於主體：只有同一個主體存的指得到
-      if (!k) { if (look(h, vals[h])) return true; continue }
-      const put = (data.subs[k] ?? []).filter(Boolean), at = i => insts[k] && same(insts[k].id, i.id) ? insts[k] : i
+      if (!k) { if (this.unsureRef(h, vals[h], n, now, !kind)) return true; continue }
+      const at = i => insts[k] && same(insts[k].id, i.id) ? insts[k] : i, put = (data.subs[k] ?? []).filter(Boolean)
       const all = [...put, ...(insts[k] && !put.some(i => same(i.id, insts[k].id)) ? [insts[k]] : [])].map(at)
-      if (all.some(i => look(h, i.v[h]))) return true
+      if (all.some(i => this.unsureRef(h, i.v[h], n, now, !kind || (k === kind && i === insts[k])))) return true
       if (this.kinds.get(k).made) continue // 有操作建立的，只有建立過的才在
       const size = this.kindSize(k)
-      if (size === Infinity || size > this.limit(k)) return true // 沒有全部放進來：別的可能存著它，一律多算一步
+      if (size > this.limit(k)) { (this.notAll ??= new Set()).add(k); return true } // 沒有全部放進來：別的可能存著它，一律多算一步
       // 全部放進來了：還沒碰過的照一開始的值看
-      if (this.idValues(k, data).some(v => !all.some(i => same(i.id, v)) && this.born(k, v, data.dates, data.vals).some(i => look(h, i.v[h])))) return true
+      if (this.idValues(k, data).some(v => !all.some(i => same(i.id, v)) && this.born(k, v, data.dates, data.vals).some(i => this.unsureRef(h, i.v[h], n, now, !kind)))) return true
     }
     return false
+  }
+  // 這一步寫了 h，它存的 ref 指到屬於別種主體的清單（或 h 是整個系統的）：看不出指哪一份，在這次碰到的那一份找不到就不確定（D573 (3)）
+  strayRef(h, vals, insts) {
+    const k = this.nounKind.get(h), w = k ? insts[k]?.v[h] : vals[h]
+    return this.storedSet.has(h) && this.refLists(h).some(n => { const q = this.nounKind.get(n); return q && q !== k && this.unsureRef(h, w, n, insts[q]?.v[n], false) })
   }
   // 做完（§1.4 第 6 點）。要建立的主體已經有了的，到不了這裡（settle）。回傳 [{ to: 資料 | null, def, over, full }]：over = 超出筆數、數字上限或主體個數，to=null
   finish(data, m, key, params, choices, picked, who) {
@@ -2848,7 +2864,8 @@ class Model extends Shape {
       if (t.type === 'list') { if (isUnk(v)) { blur = true; full.push(n) } else if (v !== null) { at[n] = this.normList(v, t); if (v.length > this.sizeOf(n) && !(t.maxItems != null && v.length > Number(t.maxItems))) { big = true; full.push(n) } } } // 超出 maxItems 是不合型別，不是檢查的限定（§5.1）
     }
     // 清單少了一筆，存著的 ref 可能指不到（D573）
-    if (!astray && (o.changes ?? []).some(n => this.nounType(n)?.type === 'list' && this.maybeDangling(data, n, m.effects.get(key).get(n), vals, insts))) astray = true
+    if (!astray && (o.changes ?? []).some(n => this.nounType(n)?.type === 'list' && this.maybeDangling(data, n, m.effects.get(key).get(n), vals, insts, who))) astray = true
+    if (!astray && (o.changes ?? []).some(n => this.strayRef(n, vals, insts))) astray = true
     if (made && insts[made]) {
       const i = insts[made]
       if (made[0] === 'N') {
@@ -4702,7 +4719,8 @@ function decide(batch, claimKey, options, range, shape) {
   }
   let r = bySize({ ...range, subjects: range.subjects ?? 1 })
   if (range.subjects === undefined) for (const n of [2, 3]) {
-    if (!open(r) || !shape.crowdLeft(claim, n - 1).length) break
+    // 存著 ref 的那種主體個數有限又不多（3 個以內）時，也往上加到全部放進來（D573 (2)）
+    if (!open(r) || !(shape.crowdLeft(claim, n - 1).length || r.strays?.some(k => shape.kindSize(k) >= n && shape.kindSize(k) <= 3))) break
     const before = used, a = tryMore(r, () => bySize(quick({ ...range, subjects: n })))
     if (a.verdict !== 'unfinished' || !a.complete) { if (a.verdict === 'unfinished') { used = before; r = a.reason.startsWith(r.reason) ? a : { ...r, complete: false, reason: `${r.reason}；放 ${n} 個時用完預算` }; break } r = a; break }
     r = a
@@ -4758,6 +4776,7 @@ function truthIn(batch, claimKey, options, range, shape) {
   const counts = Object.fromEntries([...m0.kinds.values()].filter(q => !q.made).map(q => [q.id, range.subjects ?? 1]))
   const thr = new Map() // 門檻：每一組 for 各自看，有一個時刻碰到就算
   const tried = claim.kind === 'reachability' ? null : new Tried(m0, claim) // §5.1、D566
+  const strays = new Set() // 存著 ref、沒有全部放進來的主體
   const spans = new Map() // 操作條件裡比的清單、整數走到過多少
   const tight = new Set(), grow = new Map() // 給得太小的上限；操作條件要的筆數放不下的清單 → 這次放幾筆
   const did = new Set(), held = new Map(), nameOf = b => b.operation ?? `${b.lifecycle} ${b.event}` // 做成過的操作（和發生過的環境事件）；被擋下來過的操作 → 擋下它的
@@ -4786,6 +4805,7 @@ function truthIn(batch, claimKey, options, range, shape) {
       for (const n of g.nodes) m.must.forEach((u, i) => { if (m.rel.ops.has(u.op) && (n.cut || (n.edges && m.things(n.data)[i].beyond))) for (const x of m.things(n.data)[i].past) { if (!unseen.has(u.op)) unseen.set(u.op, new Set()); unseen.get(u.op).add(x) } })
       if ([...overLists].some(x => m.nounType(x)?.type === 'list')) limits.add('size')
       if ([...overLists].some(x => m.nounType(x)?.type === 'integer')) limits.add('max')
+      for (const k of m.notAll ?? []) strays.add(k)
       if (m.stepLimited || m.startLimited) limits.add('numbers/start')
       if (m.guessed) limits.add('guessed')
       if (claim.kind !== 'reachability') for (const x of m.tight()) tight.add(x)
@@ -4836,6 +4856,11 @@ function truthIn(batch, claimKey, options, range, shape) {
   if (range.whole && claim.kind !== 'reachability') { const near = shape.cone(claim).nouns, far = [...overLists].filter(x => m0.nounType(x) && !near.has(x)); if (!unfinished && far.length) unfinished = { reason: `和主張無關的 ${far.join('、')} 放不下，擋住了別的操作；不要整份都放（17 章 §6）`, f: {} } }
   if (tried && !unfinished && judged.size) { const why = tried.gap(); if (why) unfinished = { reason: `碰不到門檻：${why}`, f: {} } }
   own.more = uniq([...[...thr.values()].filter(t => t.stopped && !t.met).flatMap(t => t.rows ?? []), ...[...unseen.values()].flatMap(s => [...s])]).filter(k => m0.nounType(k)?.type === 'list')
+  // 存著 ref 的主體沒有全部放進來，移除一筆之後看不出別的指不指得到（D573 (2)）：不由這一層改結論，只寫出來
+  if (strays.size) {
+    own.strays = [...strays]
+    if (unfinished || claim.kind === 'reachability' && !witness) { limits.add('subjects'); if (unfinished) unfinished = { ...unfinished, reason: `${unfinished.reason}；${[...strays].join('、')} 沒有全部放進來，清單少一筆時看不出別的主體存的 ref 還在不在` } }
+  }
   // 有步驟被限定擋下來過，或別的主體有關係而只放了幾個：從來沒做成的操作，和它的條件碰不到的門檻，一個門檻一項。不改結論
   const missed = new Map(), few = overLists.size > 0 || limits.has('subjects')
   const never = few ? [...m0.opm.keys()].filter(k => m0.rel.ops.has(k) && !did.has(k)) : []

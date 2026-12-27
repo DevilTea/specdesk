@@ -4137,6 +4137,46 @@ const If = (condition, then, other) => ({ op: 'if', condition, then, else: other
   tn('D570 無關的名詞兩個 effect 不同，可能不合型別', two(noun('z', { type: 'integer', min: '0', max: '5' }, { initial: 0, ...sys }), o('add', N('z'), L(1)), L(0)), 'unfinished', { only: undefined })
 }
 
+// ═══ D574：可能落在缺口的表、不知道有哪幾筆的清單；D573 (3) 清單也屬於主體（17 章 §1.5）═══
+{
+  const sys = { per: 'system' }, lit = (type, value) => ({ literal: { type, value } }), inv = assert => claim({ kind: 'invariant', assert }), reach = assert => claim({ kind: 'reachability', assert }), bool = (k, v = false) => noun(k, B, { initial: v, ...sys })
+  // (1) mess 之後 m 不知道、d 是 true：late 的條件確定不通過。表補成某些值會落在缺口時，作者可能補更前面的 early
+  const late = claim({ kind: 'absence', after: L(true), never: hap('go', 'late') }), fail = k => ({ key: k, kind: 'failure', changes: [] })
+  const tab = (m, rules) => [m, bool('d'), op('mess', [], ok(['m', 'd'])), eff('mess', { d: L(true) }), op('go', [], fail('early'), fail('late'), fail('deny'), ok()), cond('go', not(N('d')), 'late'), rule({ anchors: [{ operationId: 'go', kind: 'condition' }], decisionTable: { key: 't', inputs: ['m'], rules: rules.map(([m, result]) => ({ when: { m }, then: { result } })) } }), late]
+  const mb = bool('m', true), mi = noun('m', int(0, 5), { initial: 1, ...sys }), me = noun('m', E('x', 'y', 'z'), { initial: 'x', ...sys })
+  tn('D574 表 少一列', tab(mb, [[true, 'ok']]), 'unfinished'); tn('D574 表 寫滿', tab(mb, [[true, 'ok'], [false, 'deny']]), { v: 'fails', len: 2 }); tn('D574 表 寫滿，有更前面的', tab(mb, [[true, 'ok'], [false, 'early']]), 'unfinished')
+  tn('D574 表 整數有一段沒寫', tab(mi, [[{ gte: '1' }, 'ok']]), 'unfinished'); tn('D574 表 整數寫滿', tab(mi, [[{ gte: '1' }, 'ok'], ['0', 'deny']]), { v: 'fails', len: 2 })
+  tn('D574 表 enum 少一個', tab(me, [[['x', 'y'], 'ok']]), 'unfinished'); tn('D574 表 enum 寫滿', tab(me, [[['x', 'y'], 'ok'], ['z', 'deny']]), { v: 'fails', len: 2 })
+  // 另一張表寫滿、這一張少一列：一樣
+  tn('D574 表 兩張，一張少一列', [...tab(mb, [[true, 'ok']]).slice(0, -1), bool('q'), rule({ anchors: [{ operationId: 'go', kind: 'condition' }], decisionTable: { key: 't2', inputs: ['q'], rules: [{ when: { q: true }, then: { result: 'deny' } }, { when: { q: false }, then: { result: 'ok' } }] } }), late], 'unfinished')
+
+  // (2) clear 沒寫 effect，之後 ls 可能是空的：go 沒有東西可以給
+  const Id = E('A', 'B', 'C'), ls = noun('ls', list('id', { id: Id }), { initial: [{ id: 'A' }], ...sys }), xs = { x: noun('x', { type: 'ref', list: 'ls' }), o: noun('x', opt({ type: 'ref', list: 'ls' })) }
+  const no3 = { size: 3 }, give = (x, clr, how) => [ls, x, bool('g'), bool('c'), op('clear', [], ok(['ls', 'c'])), eff('clear', { c: L(true), ...clr }), how === 'choice' ? op('go', [], ok(['g'], { choices: [{ noun: 'x' }] }), no()) : op('go', ['x'], ok(['g']), no()), cond('go', N('c')), eff('go', { g: L(true) }), inv(not(N('g')))]
+  tn('D574 ref 參數，清單不知道', give(xs.x, {}), 'unfinished', no3); tn('D574 ref 參數，清單看得出來', give(xs.x, { ls: add({ id: lit('enum', 'B') }) }), { v: 'fails', len: 2 }, no3); tn('D574 ref 參數，可以不給', give(xs.o, {}), { v: 'fails', len: 2 }, no3)
+  tn('D574 挑的 ref，清單不知道', give(xs.x, {}, 'choice'), 'unfinished', no3); tn('D574 挑的 ref，清單看得出來', give(xs.x, { ls: add({ id: lit('enum', 'B') }) }, 'choice'), { v: 'fails', len: 2 }, no3); tn('D574 挑的 ref，可以沒有', give(xs.o, {}, 'choice'), { v: 'fails', len: 2 }, no3)
+  // 有保證也不能靠它：最後一定會 g，只在 go 一直做得到時才成立
+  tn('D574 ref 參數，保證做不到', [...give(xs.x, {}).slice(0, -1), must('go'), claim({ kind: 'eventually', when: N('c'), assert: N('g') })], 'unfinished', no3)
+  tn('D574 ref 參數，可以不給，保證做得到', [...give(xs.o, {}).slice(0, -1), must('go'), claim({ kind: 'eventually', when: N('c'), assert: N('g') })], 'holds', no3)
+
+  // D573 (3)：每個帳號各有一份 seats，整個系統存著 pick。pick 是 A，這次碰到的那一份還有 A 才確定
+  const acc = noun('acc', E('X', 'Y')), own = { per: { noun: 'acc' } }, R = opt({ type: 'ref', list: 'seats' }), seats = noun('seats', list('id', { id: Id }), { initial: [{ id: 'A' }, { id: 'B' }], ...own }), pick = noun('pick', R, { initial: 'A', ...sys }), isA = eq(F('id'), lit('enum', 'A'))
+  const drop = (set, ...x) => [acc, seats, ...x, bool('done'), op('go', ['acc'], ok(['seats', 'done'])), eff('go', { ...(set ? { seats: set } : {}), done: L(true) }), reach(N('done'))], two = { size: 3, subjects: 2 }
+  tn('D573 清單屬於主體，整個系統存的還在', drop(remove(not(isA)), pick), { v: 'holds', len: 1 }, two); tn('D573 清單屬於主體，整個系統存的不在這一份', drop(remove(isA), pick), 'unfinished', two); tn('D573 清單屬於主體，沒寫 effect', drop(null, pick), 'unfinished', two); tn('D573 清單屬於主體，只有新增', drop(add({ id: lit('enum', 'C') }), pick), { v: 'holds', len: 1 }, two)
+  tn('D573 清單屬於主體，整個系統存的是空的', drop(remove(isA), { ...pick, data: { ...pick.data, initial: null } }), { v: 'holds', len: 1 }, two)
+  // 同一個帳號存的：指自己那一份，移除別的不影響；別的帳號存著 A，看不出來
+  const mine = v => noun('mine', R, { initial: v, ...own })
+  tn('D573 清單屬於主體，同一種存的，都是空的', drop(remove(isA), mine(null)), { v: 'holds', len: 1 }, two); tn('D573 清單屬於主體，同一種存的，移除別的', drop(remove(not(isA)), mine('A')), { v: 'holds', len: 1 }, two); tn('D573 清單屬於主體，同一種存的，移除那一筆', drop(remove(isA), mine('A')), 'unfinished', two)
+  // 這一步才存進去的，不是這次碰到的那一份有的
+  const put = v => [acc, seats, { ...pick, data: { ...pick.data, initial: null } }, bool('done'), op('go', ['acc'], ok(['pick', 'done', 'seats'])), eff('go', { pick: lit('enum', v), done: L(true), seats: change({ id: F('id') }) }), reach(N('done'))]
+  tn('D573 清單屬於主體，存進去的在這一份', put('A'), { v: 'holds', len: 1 }, two); tn('D573 清單屬於主體，存進去的不在這一份', put('C'), 'unfinished', two)
+
+  // 存著 ref 的主體有限又不多：沒有給個數時自己全部放進來；做不到就寫出來
+  const people = noun('people', list('id', { id: Id }), { initial: [{ id: 'A' }, { id: 'B' }], ...sys }), lead = t => [noun('acc', t), noun('lead', opt({ type: 'ref', list: 'people' }), { initial: null, ...own }), people, bool('done'), op('go', [], ok(['people', 'done'])), eff('go', { people: remove(isA), done: L(true) }), reach(N('done'))], free = { subjects: undefined, size: 3, only: undefined }
+  tn('D573 自己放全部的主體，3 個', lead(E('X', 'Y', 'Z')), { v: 'holds', len: 1 }, free)
+  for (const [n, t] of [['5 個', E('V', 'W', 'X', 'Y', 'Z')], ['無限個', { type: 'text' }]]) { const a = tn(`D573 自己放全部的主體，${n}`, lead(t), 'unfinished', free); if (a) check(`D573 自己放全部的主體，${n}：寫出原因`, /沒有全部放進來/.test(a.reason) && a.limits.includes('subjects'), a) }
+}
+
 // ═══ 名字多準備 2 個有沒有差（和多準備 0、1 個比）═══
 if (!only) {
   let diff = 0
