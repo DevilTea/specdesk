@@ -152,6 +152,7 @@ const revokeLeavesNoAccess = {
 - `{ kind: 'never', predicate }`：這個 Predicate 一定是 false。
 - `{ kind: 'range', formula }`：這個公式的運算式算出來的值一定在公式宣告的 `min`、`max` 裡。沒有宣告範圍的公式一定成立。
 - `{ kind: 'defined', formula }` 或 `{ kind: 'defined', predicate }`：求值不會因為除以零、讀到沒有的值或超出宣告的範圍而失敗，引用到的公式也一樣。反例是哪一種失敗，用 `evaluateExpression` 算那組輸入，看結果的 diagnostic。
+- `{ kind: 'defined', property }`：前提成立、第二組輸入合法時，`followUp` 的每個運算式和 `holds` 都求得出值。`property` 證明的是「求得出時成立」：公式宣告的範圍可以直接用，所以每一組都除以零時照樣是 `proved`，要知道是不是每一組都求得出就另外問這個。前提求不出值的輸入不算（和 `given`、`settled` 不同）。反例的 `diagnostic` 寫出哪裡求不出、為什麼。
 - `{ kind: 'given', formula }`、`{ kind: 'given', predicate }` 或 `{ kind: 'given', property }`：求值不會讀到沒有的值（D498 (1)）；性質包括前提、`followUp` 和 `holds`。反例是讀得到的一組輸入，例如沒有填到期日的折價券。`isPresent` 問過、`coalesce` 給了預設值、`where` 篩過的證得出來。證明證的是「求值不會失敗」，比主張強：因為別的原因（例如除以零）會失敗時證不出來，由抽樣找。
   加上 `own: true` 只問它自己直接讀到的：它引用的（遞移地）公式和 Predicate 讀到沒有的值時當成有任意的值，其餘照原本的求值（包括它們問的 `isPresent`）；前提不變。不寫時求值停在先遇到的那一個，引用的 Predicate 自己就會讀到沒有的值時，後面還讀了什麼要看寫的順序才看得到。反例的 `inputs` 只列作者寫的名詞，在那裡照原本的定義求值也是 `VALUE_ABSENT`，但可能停在引用的那一個；自己讀到的位置看反例的 `diagnostic`。
 - `{ kind: 'settled', formula }`、`{ kind: 'settled', predicate }` 或 `{ kind: 'settled', property }`：求值不會因為 `collect` 並列第一的幾筆結果不同（`ORDER_TIED`）而失敗。反例是會並列的一組輸入，例如兩位主持人優先度相同、都沒被預約過。證明的做法和 `given` 相同，證的也是「求值不會失敗」：另外會讀到沒有的值時證不出來，由抽樣找。
@@ -269,7 +270,7 @@ const revokeLeavesNoAccess = {
 結果（`ExpressionSampleResult`）：
 
 - `{ status: 'passed', counts, distinct?, exhausted? }`：檢查到的樣本都沒有反例。前提擋掉一部分樣本、檢查到的又有重複時，`distinct` 是有幾種不同的輸入。
-- `{ status: 'counterexample', inputs, followUp?, diagnostic?, minimal, counts }`：`inputs` 是縮小之後的反例，寫法和 `proveExpression` 的反例相同；主張是性質時 `followUp` 是它的第二組輸入；主張是 `given`、`settled` 時 `diagnostic` 是在那裡讀到沒有的值、並列的診斷，`fits`、`linked` 時是不合法的地方。`minimal` 是 true 時反例是局部最小：拿掉 list 的任何一筆、任何一個數值往 0 走一格（範圍不含 0 時往最靠近 0 的一端）、enum 換成排在前面的值、boolean 從 true 換成 false，都不再是反例。縮小最多試 `shrinkSteps` 個候選，先用完時 `minimal` 是 false。
+- `{ status: 'counterexample', inputs, followUp?, diagnostic?, minimal, counts }`：`inputs` 是縮小之後的反例，寫法和 `proveExpression` 的反例相同；主張是性質時 `followUp` 是它的第二組輸入；主張是 `given`、`settled` 時 `diagnostic` 是在那裡讀到沒有的值、並列的診斷，問性質的 `defined` 時是求不出值的診斷，`fits`、`linked` 時是不合法的地方。`minimal` 是 true 時反例是局部最小：拿掉 list 的任何一筆、任何一個數值往 0 走一格（範圍不含 0 時往最靠近 0 的一端）、enum 換成排在前面的值、boolean 從 true 換成 false，都不再是反例。縮小最多試 `shrinkSteps` 個候選，先用完時 `minimal` 是 false。
 - `{ status: 'incomplete', reason, counts?, distinct?, diagnostics }`：沒有完成。`few-samples` 一定有 `distinct`。
 
 `counts` 是樣本的去向：`samples` 是總數，`checked` 是檢查到主張的，`unmet` 是前提不成立的，`discarded` 是性質的第二組輸入超出範圍的（D361），`failed` 是求值失敗而主張不把它當反例的，`limited` 是超過求值上限的。
@@ -277,7 +278,7 @@ const revokeLeavesNoAccess = {
 | `reason` | diagnostic code | 意思 |
 |---|---|---|
 | `invalid` | `DEFINITION_NOT_VALIDATED`、`QUERY_INVALID` | handle 不是 `defineExpression` 回傳的，或主張指到不存在的名稱 |
-| `no-samples` | `SAMPLE_LIMIT` | 沒有任何樣本檢查到主張：全部是前提不成立、被捨棄或求值失敗（D361） |
+| `no-samples` | `SAMPLE_LIMIT` | 沒有任何樣本檢查到主張：全部是前提不成立、被捨棄或求值失敗（D361）。合法的輸入不多（最多樣本數的 10 倍，沒有 list）而且每一種都看過、前提都不成立時，另外有 `exhausted: true`：沒有任何輸入符合前提 |
 | `few-samples` | `SAMPLE_LIMIT` | 檢查到主張的樣本太少（`MIN_CHECKED_SAMPLES`），沒有反例，也不知道還有沒有別種（D526） |
 | `limit` | `EVALUATION_LIMIT` | 主張是 `defined`，而且有樣本超過求值的上限。上限不在主張的範圍裡，所以這個樣本沒有檢查到，不能算通過（D395） |
 | `budget` | `SAMPLE_LIMIT` | 比對樣式的步數用完（見下面「上限」），沒有檢查完全部的樣本，檢查過的也沒有反例。`counts.samples` 是檢查了幾個（D497） |

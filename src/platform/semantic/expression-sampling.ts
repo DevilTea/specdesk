@@ -30,6 +30,7 @@ import { FALSE } from './stored-conditions'
  *   的（bedrock 主張的 `own`），所以寫的順序不影響報不報。訊息和 `missing` 寫出沒有給的是哪個名詞或欄位。
  * - **並列**（D498 (2)；設計 §3.2）：取第一筆時並列、結果又不同，是求不出值，也是未完成（`formula.order_tied`、`property.order_tied`、`anchor.order_tied`、`effect.order_tied`）。問法和沒給的值相同
  *   （bedrock 的主張 `settled`），閉包沒有取第一筆時不問。兩種會互相擋住（並列的輸入上看不出後面會不會讀到沒有的值），所以已經報了其中一種時，另一種問不出來不再列：修好之後會重問。
+ * - **求不出值的性質**（D539）：性質的證明只說「求得出值時成立」，所以沒有反例時另外問每一組符合 `assume` 的輸入是不是都求得出（{@link whereDefined}）；有求不出的是檢查沒有完成，不說證明了。
  * - **決定性**（D328、D337）：每個定義各自編譯自己的閉包，種子由 bedrock 用編譯後的定義算；編譯用 ID 衍生的名稱，所以改 `key` 不改變結果，
  *   結果也只看閉包，不看 Workspace 裡不相干的定義。
  * - **上限**：每個主張的證明和樣本有自己的上限；一份內容檢查幾個主張由 `claim-plan.ts` 限（D499），validate、覆蓋、交接和讀取都用它，所以 validate 檢查過的，其他地方不會說
@@ -56,12 +57,18 @@ export type ClaimVerdict =
 	/** `bounded`：每份 list 最多幾筆的輸入全部查過了（限定大小，D496 (2)）；`unreached` 時那個大小碰不到要緊的地方，不算查到。`distinct`、`exhausted` 見 {@link sampledOn}。 */
 	| Readonly<{ status: 'sampled'; proof: ExpressionProofIncompleteReason; counts: ExpressionSampleCounts; distinct?: number; exhausted?: true; bounded?: ExpressionBounded }>
 	| Readonly<{ status: 'counterexample'; found: 'proof' | 'sample'; inputs: SampledInputs; followUp?: SampledInputs; minimal: boolean; cause?: Readonly<{ code: string; definition?: string }> }>
-	| Readonly<{ status: 'vacuous'; method: ExpressionProofMethod }>
+	/** 沒有 `method` 時不是證明層證的，是每一種合法的輸入都看過（輸入不多時）。 */
+	| Readonly<{ status: 'vacuous'; method?: ExpressionProofMethod }>
 	| Readonly<{ status: 'incomplete'; reason: UnfinishedReason; proof?: ExpressionProofIncompleteReason; counts?: ExpressionSampleCounts; distinct?: number; bounded?: ExpressionBounded }>
 	// 性質才有：證明了沒有合法輸入走得到 `holds`，而且原因不是 `assume` 永遠不成立（那是 `vacuous`）。
 	| Readonly<{ status: 'incomplete'; reason: 'unreachable'; method: ExpressionProofMethod; proof?: undefined; counts?: undefined }>
 	// 性質才有：證得出沒有反例，但找不到走得到 `holds` 的輸入（{@link reachesHolds}），不能說證明了。
 	| Readonly<{ status: 'incomplete'; reason: 'unreached'; proof?: undefined; counts?: undefined }>
+	// 性質才有（D539）：求得出值的輸入沒有反例，但有一組求不出值（有 `inputs`），或不知道有沒有（沒有 `inputs`）。`why` 是哪裡、為什麼。
+	| (Readonly<{ status: 'incomplete'; reason: 'undefined'; why: string; proof?: undefined; counts?: undefined }> & Partial<UndefinedAt>)
+
+/** 性質求不出值的一組輸入：`code` 是 bedrock 的診斷碼，`definition` 是求不出值的公式或 Predicate（性質自己寫的運算沒有）。 */
+type UndefinedAt = Readonly<{ inputs: SampledInputs; followUp: SampledInputs | undefined; minimal: boolean; found: 'proof' | 'sample'; code: string; definition: string | undefined }>
 
 /** 一個 `if` 分支的結果（位置是存放格式裡的 JSON pointer）。 */
 export type BranchVerdict = Readonly<{ path: string; branch: 'then' | 'else'; status: 'reached' | 'unreachable' | 'unknown'; reason?: string }>
@@ -167,16 +174,19 @@ function compute(world: ExpressionWorld, id: string): DefinitionSampling | undef
 			cost += reach.cost
 			return reach.found
 		}
-		const verdict: ClaimVerdict = never?.method !== undefined
+		const held: ClaimVerdict = never?.method !== undefined
 			? { status: 'vacuous', method: never.method }
-			: checked.status === 'vacuous' ? { status: 'incomplete', reason: 'unreachable', method: checked.method } : checked.status === 'proved' && !confirmed() ? { status: 'incomplete', reason: 'unreached' } : checked
-		const finding = propertyFinding(world, subject, verdict)
-		if (finding) findings.push(finding)
-		// 性質的「成立」不看求不出值的輸入，所以讀到沒有的值另外問（D498 (1)）。
+			: result.status === 'incomplete' && result.reason === 'vacuous' ? { status: 'incomplete', reason: 'unreachable', method: result.method } : checked.status === 'proved' && !confirmed() ? { status: 'incomplete', reason: 'unreached' } : checked
+		// 性質的「成立」不看求不出值的輸入，所以另外問每一組是不是都求得出（D539），讀到沒有的值和並列也另外問（D498 (1)、(2)）。
+		const verdict = held.status === 'proved' || held.status === 'sampled' ? whereDefined(world, held, check({ kind: 'defined', property: name })) : held
 		const [{ read, unsettled }, tied] = settledTogether(
 			optional ? absentRead(world, undefined, readsOptional(world, { property: subject.element.property }), own => check({ kind: 'given', property: name, own })) : NOTHING_READ,
 			ties ? failedRead(world, 'tied', undefined, mayTie(subject.element.property), own => check({ kind: 'settled', property: name, own })) : NOTHING_READ,
 		)
+		// 求不出的原因是讀到沒有的值、並列，而且下面會報時不重複報。
+		const told = verdict.status === 'incomplete' && verdict.reason === 'undefined' && ((verdict.code === QUESTIONS.absent.code && read !== undefined) || (verdict.code === QUESTIONS.tied.code && tied.read !== undefined))
+		const finding = told ? undefined : propertyFinding(world, subject, verdict)
+		if (finding) findings.push(finding)
 		if (read) {
 			findings.push({
 				level: 'advisory',
@@ -375,6 +385,60 @@ export function ownSampling(world: ExpressionWorld, id: string): DefinitionSampl
 	return results.get(id)
 }
 
+/**
+ * 沒有反例的性質（證明或抽樣通過）再看每一組輸入是不是都求得出值（D539）。`asked` 是主張 `{ kind: 'defined', property }` 的結果，前提相同；前提求不出值的輸入不算。
+ * - 有一組求不出：檢查沒有完成。求得出的部分沒有反例，那一組沒有答案。
+ * - 證不出、抽樣也沒有找到：證明降成抽樣通過（D360）；原本就是抽樣通過的，限定大小的說法拿掉，除非這一項也查到那個大小。
+ * - 沒有查完：原本是證明時不能再說證明了；原本是抽樣通過的，檢查到的樣本都求得出值，照舊。
+ */
+function whereDefined(world: ExpressionWorld, held: Extract<ClaimVerdict, { status: 'proved' | 'sampled' }>, asked: ExpressionCheckResult | ProofFailure): ClaimVerdict {
+	if (asked.status === 'counterexample') {
+		const { inputs, followUp, ...more } = verdictOf(world, asked) as Extract<ClaimVerdict, { status: 'counterexample' }>
+		return { status: 'incomplete', reason: 'undefined', why: undefinedText(world, asked.diagnostic, PROPERTY_PARTS), inputs, followUp, minimal: more.minimal, found: more.found, code: asked.diagnostic?.code ?? '', definition: asked.diagnostic && ownerOf(asked.diagnostic.path) }
+	}
+	if (asked.status === 'proved') return held
+	if (neverReached(asked)) return { status: 'vacuous' }
+	const valued = verdictOf(world, asked)
+	if (held.status === 'sampled') {
+		const { bounded, ...sampled } = held
+		const size = valued.status === 'sampled' && valued.bounded && !valued.bounded.unreached ? valued.bounded.size : 0
+		return bounded === undefined || size >= bounded.size ? held : { ...sampled, ...(size > 0 ? { bounded: { ...bounded, size } } : {}) }
+	}
+	return valued.status === 'incomplete' && !('method' in valued) ? { status: 'incomplete', reason: 'undefined', why: 'internal' in asked ? `the check failed with an internal error (${asked.internal})` : unfinishedText(valued as Unfinished) } : valued
+}
+
+/** 證不出前提永遠不成立，但合法的輸入不多、每一種都看過，沒有一種符合。 */
+export const neverReached = (result: ExpressionCheckResult | ProofFailure): boolean => result.status === 'incomplete' && 'exhausted' in result && result.exhausted === true
+
+/** 求不出值的地方在訊息裡叫什麼：`self` 是 `holds` 自己寫的運算，`change` 是 `followUp` 給一個名詞的運算式。 */
+export type UndefinedParts = Readonly<{ self: string; change: (noun: string) => string }>
+const PROPERTY_PARTS: UndefinedParts = { self: 'its holds', change: noun => `the followUp of ${noun}` }
+
+/** 性質為什麼求不出值：在哪個公式、Predicate 或性質自己的哪一部分，和是哪一種。 */
+export function undefinedText(world: ExpressionWorld, diagnostic: ExpressionDiagnostic | undefined, { self, change }: UndefinedParts): string {
+	if (!diagnostic) return 'evaluation fails there'
+	const keyOf = (item: unknown) => {
+		const id = typeof item === 'string' ? lifecycleElementIdOfName(item) : undefined
+		return id === undefined ? undefined : world.keyOf(id) ?? id
+	}
+	const [section, name, part, noun] = diagnostic.path
+	const definition = section === 'formulas' || section === 'predicates' ? keyOf(name) : undefined
+	const what = definition !== undefined ? `the ${section === 'formulas' ? 'formula' : 'Predicate'} ${definition}` : part === 'followUp' && keyOf(noun) !== undefined ? change(keyOf(noun)!) : self
+	switch (diagnostic.code) {
+		case 'DIVISION_BY_ZERO': return `${what} divides by zero`
+		case 'RESULT_OUT_OF_RANGE': return `${what} is outside its declared range`
+		case 'ORDER_TIED': return `${what} ${TIED_READ}`
+		case 'VALUE_ABSENT': return `${what} ${absentText(absentAt(world, diagnostic))}`
+		// 沿只屬於這一次呼叫的參數的 ref 讀（D518 (3)）；別的 ref 指不到時那組輸入不算數。
+		case 'INPUT_INVALID': return `${what} reads an item that the outcome removes, through a ref of a param`
+		default: return `evaluating ${what} fails`
+	}
+}
+
+/** 這個公式或 Predicate 自己也報了求不出值（除以 0、超出範圍、沒有的值、並列）。 */
+const UNDEFINED_CODES: readonly string[] = ['formula.evaluation_failure', 'formula.result_out_of_range', 'formula.value_absent', 'formula.order_tied']
+const reportsUndefined = (world: ExpressionWorld, id: string): boolean => ownSampling(world, id)?.findings.some(finding => UNDEFINED_CODES.includes(finding.code)) ?? false
+
 function propertyFinding(world: ExpressionWorld, property: WorldProperty, verdict: ClaimVerdict): SamplingFinding | undefined {
 	const at = property.element.path
 	if (verdict.status === 'counterexample') {
@@ -388,11 +452,26 @@ function propertyFinding(world: ExpressionWorld, property: WorldProperty, verdic
 		}
 	}
 	if (verdict.status === 'vacuous')
-		return { level: 'advisory', kind: 'unfinished', code: 'property.vacuous', path: at, message: `The assume of this property never holds for a legal input, so the property checks nothing (proved by ${PROOF_METHOD[verdict.method]}; 11 §6, D360).`, sampling: { claim: 'property', property: property.id } }
+		return { level: 'advisory', kind: 'unfinished', code: 'property.vacuous', path: at, message: `The assume of this property never holds for a legal input, so the property checks nothing (${neverBy(verdict.method)}; 11 §6, D360).`, sampling: { claim: 'property', property: property.id } }
 	if (verdict.status === 'incomplete' && verdict.reason === 'unreachable')
 		return { level: 'advisory', kind: 'checkIncomplete', code: 'property.sampling_incomplete', path: at, message: `No legal input reaches the holds of this property: its follow-up inputs are always out of range, or evaluation always fails (proved by ${PROOF_METHOD[verdict.method]}), so every sample would be discarded and the check did not finish (11 §6, D361).`, sampling: { claim: 'property', property: property.id } }
 	if (verdict.status === 'incomplete' && verdict.reason === 'unreached')
 		return { level: 'advisory', kind: 'checkIncomplete', code: 'property.sampling_incomplete', path: at, message: `No counterexample of this property exists, but ${NOT_REACHED}; so the check did not finish (11 §6, D361).`, sampling: { claim: 'property', property: property.id } }
+	if (verdict.status === 'incomplete' && verdict.reason === 'undefined') {
+		const { inputs, followUp, minimal, found } = verdict
+		const where = inputs === undefined ? '' : ` for ${show(world, inputs)}${followUp ? ` with the follow-up inputs ${show(world, followUp)}` : ''}`
+		return {
+			level: 'advisory',
+			kind: 'checkIncomplete',
+			code: 'property.sampling_incomplete',
+			path: at,
+			message: inputs === undefined
+				? `No counterexample of this property was found where it has a value, but whether it has one for every legal input was not settled: ${verdict.why} (11 §6, D539).`
+				: `No counterexample of this property was found where it has a value, but it has none${where}: ${verdict.why}${verdict.definition !== undefined && reportsUndefined(world, verdict.definition) ? ', which is reported on its own. So the check did not finish' : '. So the check did not finish. Leave such inputs out with assume when the property is not about them, or give the calculation a value there'} (11 §6, D539).`,
+			// 求得出的部分查完了、沒有反例：比 merge 新造成的矛盾時算查完了，和以前標成證明、抽樣通過時相同（D529、D539）。
+			sampling: { claim: 'property', property: property.id, ...(inputs === undefined ? {} : { inputs, ...(followUp ? { followUp } : {}), minimal, found }), settled: true },
+		}
+	}
 	if (verdict.status === 'incomplete')
 		return { level: 'advisory', kind: 'checkIncomplete', code: 'property.sampling_incomplete', path: at, message: `Checking this property did not finish: ${unfinishedText(verdict)} (11 §6, D361).`, sampling: { claim: 'property', property: property.id, ...(verdict.counts ? { counts: verdict.counts } : {}), ...settledIf(tooFew(verdict)) } }
 	return undefined
@@ -793,6 +872,8 @@ export type ClaimCheck = Readonly<{
 }>
 
 const PROOF_METHOD: Readonly<Record<ExpressionProofMethod, string>> = { interval: 'interval analysis', linear: 'linear integer arithmetic' }
+/** 前提永遠不成立是怎麼知道的。 */
+const neverBy = (method: ExpressionProofMethod | undefined): string => method === undefined ? 'every legal input was checked' : `proved by ${PROOF_METHOD[method]}`
 const NOT_PROVED: Readonly<Record<ExpressionProofIncompleteReason, string>> = {
 	'invalid': 'the claim cannot be stated for the proof',
 	'nonlinear': 'the definition is nonlinear',
@@ -832,10 +913,11 @@ function claimCheck(claim: ClaimCheck['claim'], verdict: ClaimVerdict, readsList
 			return { claim, status: 'sampled', level: 'sampled', ...(bounded ? { size: bounded.size, unreached: bounded.unreached } : {}), text: `Sampled, not proved (${why}): ${sampled}${bounded ? ` ${boundedText(bounded, CLAIM_TEXT[claim].proved)}` : ''}` }
 		}
 		case 'counterexample': return { claim, status: 'counterexample', text: `Not passed: ${verdict.found === 'proof' ? 'the proof' : 'sampling'} found a valid input that is a counterexample; validate reports it.` }
-		case 'vacuous': return { claim, status: 'vacuous', text: `Not finished: the assume can never hold (proved by ${PROOF_METHOD[verdict.method]}), so nothing was checked; validate reports it.` }
+		case 'vacuous': return { claim, status: 'vacuous', text: `Not finished: the assume can never hold (${neverBy(verdict.method)}), so nothing was checked; validate reports it.` }
 		case 'incomplete':
 			if (verdict.reason === 'unreachable') return { claim, status: 'incomplete', text: `Not finished: no valid input reaches the holds (its follow-up inputs are always out of range, or evaluation always fails; proved by ${PROOF_METHOD[verdict.method]}); validate reports it.` }
 			if (verdict.reason === 'unreached') return { claim, status: 'incomplete', text: `Not finished: ${NOT_REACHED}; validate reports it.` }
+			if (verdict.reason === 'undefined') return { claim, status: 'incomplete', text: `Not finished: no counterexample was found where the property has a value, but ${verdict.inputs === undefined ? 'whether it has one for every valid input was not settled' : 'for some valid inputs it has none'} (${verdict.why}); validate reports it.` }
 			return { claim, status: 'incomplete', text: `Not finished: ${unfinishedText(verdict)}; validate reports it.` }
 	}
 }
