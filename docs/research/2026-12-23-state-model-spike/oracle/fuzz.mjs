@@ -1,6 +1,7 @@
 // 隨機產生規格，只看驗算自己會不會壞：丟例外、反例重放不過、換一個不該有差的設定答案卻不同、時間或記憶體收不住。
-// 用法：node fuzz.mjs [第一個種子] [幾份] [總共幾毫秒]
+// 用法：node fuzz.mjs [第一個種子] [幾份] [總共幾毫秒]；環境變數 FEATS=1 另外印出每一種寫法出現幾份（feat.mjs）
 import { truth, replay, internals } from './oracle.mjs'
+import { Tally } from './feat.mjs'
 let S = Number(process.argv[2] ?? 1)
 const count = Number(process.argv[3] ?? 300), t00 = Date.now(), budgetMs = Number(process.argv[4] ?? 240000)
 let s0 = 0
@@ -145,7 +146,7 @@ function genHap(seed) {
   b.push({ kind: 'rule', data: { expression: { claims: { c } } } })
   return { b, timed, kind }
 }
-const tally = {}, times = []
+const tally = {}, times = [], feats = process.env.FEATS ? new Tally() : null
 let bad = 0, done = 0
 const rep = (seed, msg, x) => { bad++; console.log(`種子 ${seed}：${msg}`, JSON.stringify(x)?.slice(0, 700)) }
 for (let i = 0; i < count && Date.now() - t00 < budgetMs; i++) {
@@ -159,6 +160,7 @@ for (let i = 0; i < count && Date.now() - t00 < budgetMs; i++) {
   times.push([performance.now() - t, a.states, seed]); done++
   if (performance.now() - t > 6000) rep(seed, `時間收不住：${Math.round(performance.now() - t)}ms`)
   if (a.complete === false && !['unfinished', 'fails'].includes(a.verdict) && !(kind === 'reachability' && a.verdict === 'holds')) rep(seed, `沒有走完卻說 ${a.verdict}`)
+  feats?.add(b, 'c', a.verdict)
   tally[`${kind}:${a.verdict}`] = (tally[`${kind}:${a.verdict}`] ?? 0) + 1
   const sure = x => kind === 'reachability' ? x.verdictIfGiven === 'holds' : x.verdictIfGiven === 'fails'
   if (kind === 'reachability' ? a.verdictIfGiven === 'holds' : a.verdictIfGiven === 'fails') { const p = replay(b, 'c', {}, a.cex, { tickSeconds: r1.tickSeconds }); if (!p.ok) rep(seed, `反例重放不過（${kind}）：${p.why}`, a.cex) }
@@ -202,3 +204,4 @@ times.sort((a, b) => a[0] - b[0])
 console.log(`跑了 ${done} 份，問題 ${bad}`, JSON.stringify(tally))
 console.log('記憶體最高 MB', Math.round(process.resourceUsage().maxRSS / 1024))
 console.log('N=1 每份 ms（中位／90%／最大）', times[times.length >> 1]?.[0].toFixed(0), times[Math.floor(times.length * 0.9)]?.[0].toFixed(0), times.at(-1)?.map(x => Math.round(x)))
+feats?.print()
