@@ -129,6 +129,8 @@ RFC 17 章的決策表的一列（照 `inputs` 的順序看格子，§1.5）還�
 
 `describeExpressionPattern(pattern, { maxLength? })` 給人看的說明：`{ valid: true, part, matching, failing }`。`part` 是樣式的結構（`ExpressionPatternPart`：固定的文字、幾種字元之一、重複、依序、選擇、命名的一段），呼叫端用自己的語言寫成句子；`matching`、`failing` 是工具產生的符合和不符合的例子，由短到長，各最多三個，`failing` 和符合的只差一個字或一次重複。不收的樣式是 `{ valid: false, message }`。同一個樣式每次的結果相同。產生文字有固定的步數上限（見下面「上限」），樣式很大時例子可能比較少，但符合的至少一個。
 
+`countExpressionPatternTexts(pattern, { maxLength?, atMost })` 數有幾段文字符合樣式、而且不超過 `maxLength` 個字元：數得出來時是 `bigint`；超過 `atMost` 時不往下數，回 `'more'`；可以一直加長、又沒有 `maxLength` 時是 `'infinite'`；樣式不收，或超過固定的步數（1,000,000）時是 `undefined`。空的文字也算一段，同一段文字有好幾種比對法時只算一次，代理對和換行字元不算。
+
 `EXPRESSION_UNICODE_VERSION` 是 `foldCase` 的 `unicode` 用的 case folding 資料的 Unicode 版本（D500）。資料是 `packages/scripts/generate-case-folding.mjs` 從 Unicode 的 `CaseFolding.txt` 產生的 `case-folding-data.ts`，不用執行環境的 ICU，所以同一份定義在不同版本的 Node 上結果相同；升級時重跑腳本。
 
 ## 數值的正規形式

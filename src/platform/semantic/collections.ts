@@ -32,12 +32,12 @@ export const SEMANTIC_DIRECTORIES: Readonly<Record<SemanticResourceKind, string>
 	operation: 'semantic/operations',
 })
 
-function validatorFor(kind: SemanticResourceKind): ResourceValidator {
+function validatorFor(kind: SemanticResourceKind, claims: boolean): ResourceValidator {
 	return async ({ id, data, previous, workspace }) => {
 		const resource = { kind, id }
 		// 只拒絕 A 級（無法存放，21 §4「問題的分級」，D472）：B 級的資料不一致（型別、`constrains` 指向自己或自己的 Feature、例子列缺值等）照樣寫入，
 		// 寫入的回應和 validate 報 error。
-		const local = validateSemanticData(kind, data, { id, scope: 'storage' })
+		const local = validateSemanticData(kind, data, { id, scope: 'storage', claims })
 		if (local.length > 0) throw new SemanticValidationError(`The ${kind} is not valid: ${summary(local)}.`, local, resource)
 		// 名稱空間（D324、D341）：這次新加的名稱和另一個沒有刪除的定義同名時拒絕（會讓名稱解析不唯一，A 級，D472）。
 		const names = await newNameCollisions(workspace, { kind, id, data, previous })
@@ -68,12 +68,18 @@ function summary(diagnostics: readonly Readonly<{ code: string; path: string }>[
 	return diagnostics.slice(0, 3).map(item => `${item.code} at ${item.path || '/'}`).join('; ') + (diagnostics.length > 3 ? `; and ${diagnostics.length - 3} more` : '')
 }
 
-export const SEMANTIC_COLLECTIONS: readonly ResourceCollectionDefinition[] = Object.freeze(
-	(Object.keys(SEMANTIC_DIRECTORIES) as SemanticResourceKind[]).map((kind) => {
+/**
+ * 語意節點的集合。`claims` 是主張（`expression.claims`）開放了沒有：檢查主張的部分做好之前，產品一律不開（{@link SEMANTIC_COLLECTIONS}），只有測試傳 `true`
+ * （17 §9.1〔共識：D563〕）。
+ */
+export function semanticCollections({ claims = false }: Readonly<{ claims?: boolean }> = {}): readonly ResourceCollectionDefinition[] {
+	return Object.freeze((Object.keys(SEMANTIC_DIRECTORIES) as SemanticResourceKind[]).map((kind) => {
 		const validateRestore = restoreValidatorFor(kind)
-		return Object.freeze({ kind, directory: SEMANTIC_DIRECTORIES[kind], validate: validatorFor(kind), ...(validateRestore ? { validateRestore } : {}) })
-	}),
-)
+		return Object.freeze({ kind, directory: SEMANTIC_DIRECTORIES[kind], validate: validatorFor(kind, claims), ...(validateRestore ? { validateRestore } : {}) })
+	}))
+}
+
+export const SEMANTIC_COLLECTIONS: readonly ResourceCollectionDefinition[] = semanticCollections()
 
 /** Lifecycle 的集合（P1-17，20 §2：`semantic/lifecycles/<id>.json`），分類也是 `semantic`（D243）。 */
 export const LIFECYCLE_DIRECTORY = 'semantic/lifecycles'

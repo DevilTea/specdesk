@@ -30,7 +30,7 @@ import { columnReferences, outputsRead } from './output-reads'
 import { dataVersionsOf, type DataVersions } from './text-patterns'
 import { conditionDefined } from './definedness'
 import { TRUE } from './stored-conditions'
-import { answersAllow, candidateRows, derivedKeys, derivedGuards, fireEvents, lifecycleReach, lifecycleTriggers, replacementsFrom, resolveFromCandidates, stateAt, type BeforeCandidates, type GivenState, type LifecycleReach } from './operation-lifecycle'
+import { answersAllow, candidateRows, derivedKeys, derivedGuards, fireEvents, lifecycleReach, leadsTo, lifecycleTriggers, replacementsFrom, resolveFromCandidates, stateAt, type BeforeCandidates, type GivenState, type LifecycleReach } from './operation-lifecycle'
 import { nounsInCondition, sourceAtState } from './state-values'
 
 /**
@@ -68,7 +68,7 @@ import { nounsInCondition, sourceAtState } from './state-values'
  * | `example.not_evaluable` | 未完成 | 預期求不出值：缺輸入（閉包裡的名詞不是這個表的輸入欄）、除以 0、用到沒給的值（D498 (1)）、決策表的 Lifecycle 欄沒有狀態、這一列落在決策表的矛盾裡；路徑上的 guard 缺輸入時每個 guard 事件合併成一筆（D381） |
  * | `example.decision_gap` | 未完成 | 這一列的條件組合沒有規則處理 |
  * | `example.evaluation_incomplete` | 檢查沒有完成 | 求值或決策表的檢查用完預算，或超過編譯、求值的上限（例如 list 的項目數超過 `maxListItems`） |
- * | `example.model_unverifiable` | 未完成 | 結果欄、after 欄「已表達、模型不可驗」（D455 (3)、D464 (1)）：預期的結果由外部系統決定（`source: "environment"`），after 的名詞列在結果的 `changes` 或 `returns`、卻沒有 `effect` 算它，或擋住結果的只有文字的錨點（D489 (1)） |
+ * | `example.model_unverifiable` | 未完成 | 結果欄、after 欄「已表達、模型不可驗」（D455 (3)、D464 (1)）：預期的結果由外部系統決定（`source: "environment"`）、或是算出的結果的 `whenExists`（17 §8.5），after 的名詞列在結果的 `changes` 或 `returns`、卻沒有 `effect` 算它，或擋住結果的只有文字的錨點（D489 (1)） |
  * | `example.effect_out_of_range` | 已知矛盾 | 操作前的值都在範圍內，`effect` 算出的操作後的值超出名詞的範圍或不符合參照完整性（D314 比照公式） |
  * | `example.list_order` | 資訊 | 預期和算出的值相同，只有沒宣告 `ordered` 的清單順序不同（11 §2「順序和相同」）：算一致，提醒可能漏了宣告 |
  * | `example.effect_conflict` | 已知矛盾 | 同一個結果的兩筆 `effect` 對同一個名詞算出不同的值（D464 (2)）；list 名詞只比兩筆都改的欄位（D495 (2)），一筆移除、另一筆改同一個項目也是（設計 docs/rfc/research/logic-extension.md §4.2）。模型上的比對在 `operation-conclusions.ts`（`effect.conflict`），兩邊都報 |
@@ -838,6 +838,15 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 	const pickMissing = new Map<string, Set<string>>()
 	/** 由外部系統給出的結果（`source: "environment"`）：模型算不出它們（D489 (3)）。`whenUnavailable` 引用的結果照事件可不可用換（D493 (2)）。 */
 	const givenElsewhere = new Set(outcomes.filter(outcome => outcome.source === 'environment').map(outcome => outcome.id))
+	/**
+	 * 預期的結果模型算不出來的原因（「已表達、模型不可驗」）：由外部系統決定，或是算出的結果的 `whenExists`（看不出要建立的主體是不是已經有了，模型照還沒有算，17 §8.5）。`computed` 是算出的結果。
+	 */
+	const undecidable = (expected: unknown, computed: string | undefined): string | undefined => {
+		if (typeof expected !== 'string' || expected === computed) return undefined
+		if (givenElsewhere.has(expected)) return 'which an outside system decides (source: "environment")'
+		const creator = outcomes.find(item => item.id === computed)
+		return creator?.whenExists === expected ? `which ${creator.key} becomes when the subject it creates already exists (whenExists), and a row does not say whether it does` : undefined
+	}
 	/** 受測的操作的某個結果觸發事件或 `creates` 的 Lifecycle：操作後讀它們的狀態要先求出結果（D493 (1)(3)）。 */
 	/** 受測的操作觸發的 Lifecycle 不一定是欄或 `eventPath` 的（讀取時只先讀那些），沒有時從世界讀。 */
 	const lifecycleOf = (id: string) => context.lifecycles(id) ?? world.lifecycle(id)
@@ -1679,8 +1688,9 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		/** after 的值看是哪個結果：求不出是哪個結果的原因，求得出時沒有。 */
 		const outcomeUnknown = (outcome: OutcomeResult, shown: string): Extract<InputValue, { failed: string }> | undefined => {
 			// 預期的結果由外部系統決定、模型算的卻是別的：模型不知道會是哪一個，after 跟著不可驗（D455 (3)）。
-			if (typeof expectedOutcome === 'string' && givenElsewhere.has(expectedOutcome) && expectedOutcome !== outcome.id)
-				return { failed: `the row expects the outcome ${outcomeKey(expectedOutcome)}, which an outside system decides, so the model cannot compute the value of ${shown} after it`, unverifiable: true }
+			// 要建立的主體已經有了的那一列也一樣（17 §8.5）。
+			const elsewhere = undecidable(expectedOutcome, outcome.id)
+			if (elsewhere) return { failed: `the row expects the outcome ${outcomeKey(expectedOutcome)}, ${elsewhere}, so the model cannot compute the value of ${shown} after it`, unverifiable: true }
 			if (outcome.id === undefined) return { failed: `the outcome of ${opKey} cannot be computed (${outcome.reason}), so the value of ${shown} after it is unknown`, ...(outcome.incomplete ? { incomplete: true as const } : {}), ...(outcome.unverifiable ? { unverifiable: true as const } : {}) }
 			return undefined
 		}
@@ -1996,7 +2006,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				if ('reason' in before || before.rows.length === 0) return false
 			}
 			// 主張讀到的來源：給 `id`、給換成它的結果，或給排在它們前面的失敗。讀到的每張表，宣告的組合都不會發生。
-			const starts = outcomes.filter(start => start.source !== 'environment' && replacementsFrom(tested!, [start.id]).has(id))
+			const starts = outcomes.filter(start => start.source !== 'environment' && leadsTo(tested!, start.id, id))
 			const asked = (given: string) => {
 				const outcome = outcomes.find(item => item.id === given)
 				return !outcome || starts.some(start => start.kind === 'success' || (outcome.kind === 'failure' && outcomeOrder.get(given)! <= outcomeOrder.get(start.id)!))
@@ -2047,8 +2057,9 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				}
 				pendingChecks.push({ shown, direct, upstream, attempted })
 			}
-			if (typeof expected === 'string' && givenElsewhere.has(expected) && expected !== result.id) {
-				report('unfinished', 'example.model_unverifiable', at, `outcome: the row expects ${outcomeKey(expected)}, which an outside system decides (source: "environment"), so the model cannot compute it: the expected outcome is expressed, not verified by the model (D455, D464, D489).`, { ...extra, outcome: expected })
+			const elsewhere = undecidable(expected, result.id)
+			if (elsewhere) {
+				report('unfinished', 'example.model_unverifiable', at, `outcome: the row expects ${outcomeKey(expected)}, ${elsewhere}, so the model cannot compute it: the expected outcome is expressed, not verified by the model (D455, D464, D489, D557).`, { ...extra, outcome: expected as string })
 				return
 			}
 			if (result.id === undefined) {
@@ -2272,7 +2283,10 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		}
 		if (picked.size > 0 && operation !== undefined) {
 			// 預期由外部系統決定的結果時照列寫的那個（D489 (3)）。
-			const id = typeof expectedOutcome === 'string' && givenElsewhere.has(expectedOutcome) ? expectedOutcome : (await actualOutcome()).id
+			const computed = typeof expectedOutcome === 'string' && givenElsewhere.has(expectedOutcome) ? undefined : (await actualOutcome()).id
+			const id = undecidable(expectedOutcome, computed) ? expectedOutcome as string : computed
+			/** 先挑、再看挑到的那一個有沒有（17 §1.4 第 3 點），換掉之後挑的值不留下：這一列寫挑到的值或 `null` 都可以。 */
+			const discarded = new Set(id === undefined || id === computed || givenElsewhere.has(id) ? [] : chosenNouns(outcomes.find(item => item.id === computed)))
 			const outcome = outcomes.find(item => item.id === id)
 			if (outcome && !outcomes.some(outcomeRepaired)) {
 				const own = new Set(chosenNouns(outcome))
@@ -2286,7 +2300,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 					const given = inputs.get(noun)
 					const at = `${rowAt}/values/${jsonPointer('', column).slice(1)}`
 					const extra: Partial<ExampleFindingDetail> = { layer: 'operation', operation, outcome: outcome.id }
-					if (!own.has(noun) && given !== null) report('knownContradiction', 'example.mismatch', at, `${name}: the row gives ${shownValue(given)}, but this row gives ${outcome.key}, which does not pick ${name}; write null (D524).`, extra)
+					if (!own.has(noun) && given !== null && !discarded.has(noun)) report('knownContradiction', 'example.mismatch', at, `${name}: the row gives ${shownValue(given)}, but this row gives ${outcome.key}, which does not pick ${name}; write null (D524).`, extra)
 					else if (own.has(noun) && given === null && !mayLack(world.noun(noun)?.type)) report('knownContradiction', 'example.mismatch', at, `${name}: the row gives null, but this row gives ${outcome.key}, which picks ${name}; write the value it picks (D524).`, extra)
 				}
 				for (const { rule, predicate } of choiceRules(world, operation, outcome.id)) await checkChoiceRule(rule, predicate, outcome)
@@ -2522,7 +2536,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			targetsOnly = false
 			const target = (id: string) => exampleTargetKey.operationOutcome(operation, id)
 			const expected = typeof expectedOutcome === 'string' && outcomes.some(item => item.id === expectedOutcome) ? expectedOutcome : undefined
-			if (expected !== undefined && givenElsewhere.has(expected) && expected !== computed.id) {
+			if (expected !== undefined && undecidable(expected, computed.id)) {
 				hits.add(target(expected))
 				checks.push({ result: 'not_evaluable', direct: [target(expected)], upstream: [], attempted: [] })
 			}

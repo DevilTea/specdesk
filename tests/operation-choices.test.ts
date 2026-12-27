@@ -449,7 +449,7 @@ describe('fresh (2)', () => {
 		expect(await found(await workspace([VERSIONS(), NUMBER(), FEATURE, save({ fresh: true }), passed, room]))).toEqual([])
 	})
 
-	it.each([['optional', { type: 'integer', min: '1', optional: true }], ['an enum', { type: 'enum', values: ['A', 'B'] }], ['a decimal', { type: 'decimal', scale: 1 }]])('takes only a text or integer that always has a value: %s', async (_, type) => {
+	it.each([['optional', { type: 'integer', min: '1', optional: true }], ['an optional enum', { type: 'enum', values: ['A', 'B'], optional: true }], ['a decimal', { type: 'decimal', scale: 1 }]])('takes only a text, integer, enum or boolean that always has a value: %s', async (_, type) => {
 		expect(await found(await workspace([noun('newNumber', type), VERSIONS(), FEATURE, operation('go', [outcome('done', { choices: [{ noun: 'newNumber', fresh: true }] })])]), /^operation\.fresh_type/u)).toEqual(['error operation.fresh_type /outcomes/0/choices/0/fresh'])
 	})
 })

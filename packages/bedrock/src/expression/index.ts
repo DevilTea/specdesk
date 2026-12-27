@@ -13,7 +13,7 @@ export type { ExpressionMonotonicity, ExpressionMonotonicityResult } from './mon
 export type { ExpressionExpectedRecord, ExpressionExpectedValue, ExpressionMutant, ExpressionMutantAssessment, ExpressionMutantChange, ExpressionMutantOptions, ExpressionMutants, ExpressionMutantVector, ExpressionMutantVerdict, ExpressionMutantWitness, ExpressionValueRelation } from './mutants'
 export { assessExpressionMutants, compareExpressionValue, DEFAULT_EXPRESSION_MUTANT_LIMIT, generateExpressionMutants } from './mutants'
 export type { ExpressionPatternDescription } from './pattern'
-export { describeExpressionPattern } from './pattern'
+export { countExpressionPatternTexts, describeExpressionPattern } from './pattern'
 export type { ExpressionClaim, ExpressionProofIncompleteReason, ExpressionProofLimits, ExpressionProofMethod, ExpressionProofResult, ExpressionRangesResult, ExpressionValueRange } from './proof'
 export { DEFAULT_EXPRESSION_PROOF_LIMITS } from './proof'
 export type { ExpressionCompiledRequest, ExpressionCompileOptions } from './recorded'

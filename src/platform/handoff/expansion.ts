@@ -4,7 +4,7 @@ import { decisionTableReferences } from '../semantic/decision-table'
 import { worldOutputs } from '../semantic/examples-columns'
 import { valueDependencies } from '../semantic/expression-impact'
 import { DEFINITION_REF_RELATION, STEP_REF_RELATION } from '../semantic/fragments'
-import { DECISION_TABLE_REF_RELATIONS, EXAMPLES_OPERATION_RELATION, EXAMPLES_REF_RELATIONS, EXPRESSION_REF_RELATIONS, indexWorld } from '../semantic/index-contributors'
+import { DECISION_TABLE_REF_RELATIONS, EXAMPLES_OPERATION_RELATION, EXAMPLES_REF_RELATIONS, EXPRESSION_REF_RELATIONS, indexWorld, LIFECYCLE_PER_RELATION, NOUN_PER_RELATION } from '../semantic/index-contributors'
 import { OPERATION_CREATES_RELATION, OPERATION_EVENTS_RELATION, OPERATION_NOUN_RELATIONS, operationReferences } from '../semantic/operation'
 import { lifecycleTriggers, operationConditionRules } from '../semantic/operation-lifecycle'
 import { compareRules } from '../semantic/rule-rank'
@@ -47,6 +47,7 @@ import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD, SCENARIO_FIXTURES_FIELD } f
  *   各自在 `pinned.resources` 有一筆。
  * - 展開的名詞不再列參照。展開的公式、Predicate、決策表所在的 Rule 不在範圍內時，那條 Rule 列參照（它的其他內容用 `uri` 讀）；只在依賴鏈上
  *   走到的，relation 是 {@link DEFINITION_DEPENDENCY_RELATION}。這樣走到的範圍外決策表引用的 Lifecycle 只列參照（Lifecycle 不遞迴）。
+ * - 名詞和 Lifecycle 的 `per` 指到的主體（17 §9.4）只列參照。
  * - 名詞 `definition` 文字的引用、statement 的引用只列參照，不沿它們展開〔推得：D330、D362〕；展開的名詞的 `definition` 引用到的目標列參照，
  *   `from` 是那個名詞。例子列的檢查另外讀到、但 Scenario 沒有引用的
  *   決策表（`eventPath` 上的 guard、輸入給齊的表，21 §5）不是引用，不展開。
@@ -413,7 +414,15 @@ class Expansion {
 		for (const [id, entry] of definitions) {
 			if (entry.kind !== 'noun') continue
 			for (const reference of this.#index.referencesFrom(id)) {
-				if (reference.container || reference.relation !== DEFINITION_REF_RELATION || this.has(reference.target)) continue
+				if (reference.container || (reference.relation !== DEFINITION_REF_RELATION && reference.relation !== NOUN_PER_RELATION) || this.has(reference.target)) continue
+				const target = this.#index.resolveTarget(reference.target).find(item => !item.deleted)
+				if (target) refer(reference.target, target.kind, reference.relation, id)
+			}
+		}
+		// 帶進來的 Lifecycle 的 `per`（17 §1.1）指到的主體：和名詞的 `per` 一樣只列參照。
+		for (const id of lifecycles.keys()) {
+			for (const reference of this.#index.referencesFrom(id)) {
+				if (reference.relation !== LIFECYCLE_PER_RELATION || this.has(reference.target)) continue
 				const target = this.#index.resolveTarget(reference.target).find(item => !item.deleted)
 				if (target) refer(reference.target, target.kind, reference.relation, id)
 			}
