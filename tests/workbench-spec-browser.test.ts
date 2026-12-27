@@ -1,6 +1,8 @@
-import { rm } from 'node:fs/promises'
+import { readFile, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { chromium, type Browser, type BrowserContext, type Locator, type Page } from 'playwright'
+import { generateUuidV7 } from '../src/domain/uuid-v7'
 import type { JsonObject } from '../src/domain/validation'
 import { FileNativePersistence } from '../src/persistence'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
@@ -151,6 +153,18 @@ const effects = (feature: string): readonly SemanticOperation[] => [
 			],
 		},
 	}),
+	// 狀態模型的欄位（17 §9.4）：一個操作改四個名詞，一開始分別是沒有值、有值、沒有寫，和建立主體的時候才寫；天氣由外面決定。
+	{ op: 'create', kind: 'noun', alias: 'tmp:lockerId', data: { key: 'lockerId', title: '櫃號', definition: '哪一個置物櫃。', type: { type: 'text' } } },
+	{ op: 'create', kind: 'lifecycle', alias: 'tmp:locker', data: { ...keyViewOf({ ...DOOR, subject: { title: '置物櫃', summary: '開和關' } } as never), per: { nounId: 'lockerId' } } as never },
+	{ op: 'create', kind: 'noun', alias: 'tmp:holder', data: { key: 'holder', title: '借用人', definition: '現在借用的人。', type: { type: 'text', optional: true }, initial: null, per: { lifecycleId: 'tmp:locker' } } },
+	{ op: 'create', kind: 'noun', alias: 'tmp:lent', data: { key: 'lent', title: '借出次數', definition: '總共借過幾次。', type: { type: 'integer', min: '0' }, initial: '0', per: 'system' } },
+	{ op: 'create', kind: 'noun', alias: 'tmp:floor', data: { key: 'floor', title: '樓層', definition: '最後借出的樓層。', type: { type: 'integer', min: '0' } } },
+	{ op: 'create', kind: 'noun', alias: 'tmp:weather', data: { key: 'weather', title: '天氣', definition: '外面有沒有下雨。', type: { type: 'boolean' }, outside: 'free' } },
+	{ op: 'create', kind: 'operation', alias: 'tmp:openLocker', data: { key: 'openLocker', title: '開一個置物櫃', params: ['lockerId'], outcomes: [
+		{ key: 'lentOut', code: 'LENT', title: '借出了', kind: 'success', creates: 'tmp:locker', whenExists: 'inUse', changes: ['holder', 'lent', 'floor'] },
+		{ key: 'inUse', code: 'IN_USE', title: '有人在用', kind: 'failure' },
+	] } },
+	rule('tmp:stated', feature, '借出次數不會變成負的。'),
 ]
 
 let server: WorkbenchServer
@@ -190,6 +204,9 @@ beforeAll(async () => {
 	git(remote.workTree, 'checkout', '-q', '-b', 'effects')
 	const changing = await write(engine, effects(ids.x!))
 	ids = { ...ids, ...Object.fromEntries(Object.entries(changing.aliases).map(([alias, id]) => [alias.slice(4), id])) }
+	// 主張還不能用工具寫（17 §9.1），直接改檔案：畫面照樣要看得懂。
+	const stated = join(remote.workTree, '.specdesk', 'semantic', 'rules', `${ids.stated}.json`)
+	await writeFile(stated, `${JSON.stringify({ ...JSON.parse(await readFile(stated, 'utf8')) as JsonObject, expression: { claims: { [generateUuidV7()]: { key: 'neverTwice', title: '同一個櫃子不會借兩次', kind: 'absence', for: [ids.lockerId], after: { happens: { operationId: ids.openLocker, with: { [ids.lockerId!]: { noun: ids.lockerId } } } }, never: { op: 'lt', args: [{ noun: ids.lent }, { literal: { type: 'integer', value: '0' } }] } } } } }, null, '\t')}\n`)
 	git(remote.workTree, 'add', '-A')
 	git(remote.workTree, 'commit', '-q', '-m', 'effects')
 	git(remote.workTree, 'push', '-q', 'origin', 'effects')
@@ -1002,6 +1019,53 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 		}
 		finally { await close(context, page) }
 	}, 90_000)
+
+	it('tells no first value from one nobody wrote, says whose data it is and what decides it, and what an outcome gives when the subject exists already, in both languages (17 §9.4)', async () => {
+		const { context, page } = await signedIn()
+		try {
+			const copy = {
+				'en-US': { none: 'No value', unknown: 'Not written (unknown)', system: 'One for the whole system', each: (name: string) => `One for each ${name}`, free: 'Decided outside; can change at any time', exists: 'returns “inUse” when it already exists' },
+				'zh-TW': { none: '沒有值', unknown: '沒有寫（不知道）', system: '整個系統一份', each: (name: string) => `每一個${name}各有一份`, free: '由外面決定，隨時可能變', exists: '已經有了時回「inUse」' },
+			}
+			for (const locale of ['en-US', 'zh-TW'] as const) {
+				const labels = copy[locale]
+				await context.addInitScript(value => localStorage.setItem('specdesk.workbench.locale', value), locale)
+				const shown = async (id: string) => {
+					const state = (await openNode(page, id, 'effects')).locator('[data-spec-state]')
+					await state.waitFor({ timeout: 15_000 })
+					return (await state.locator('dd').allInnerTexts()).map(text => text.trim())
+				}
+				expect(await shown(ids.holder!)).toEqual([labels.each('置物櫃'), labels.none])
+				expect(await attributes(page, '[data-spec-state-per] a', 'data-spec-node-link')).toEqual([ids.locker])
+				expect(await shown(ids.lent!)).toEqual([labels.system, '0'])
+				expect(await shown(ids.floor!)).toEqual([labels.unknown])
+				expect(await shown(ids.weather!)).toEqual([labels.free])
+				expect(await shown(ids.locker!)).toEqual([labels.each('櫃號')])
+				// 只當參數的名詞沒有「一開始」，不顯示這一塊。
+				expect(await (await openNode(page, ids.lockerId!, 'effects')).locator('[data-spec-state]').count()).toBe(0)
+				const operation = await openNode(page, ids.openLocker!, 'effects')
+				await operation.locator('[data-spec-outcome-when-exists]').waitFor({ timeout: 15_000 })
+				expect(await texts(page, '[data-spec-outcome-when-exists]')).toEqual([labels.exists])
+			}
+		}
+		finally { await close(context, page) }
+	}, 120_000)
+
+	it('shows a claim as a sentence with its conditions beside the Rule (17 §9.4)', async () => {
+		const { context, page } = await signedIn()
+		try {
+			const node = await openNode(page, ids.stated!, 'effects')
+			const claim = node.locator('[data-spec-claim]')
+			await claim.waitFor({ timeout: 15_000 })
+			expect(await claim.getAttribute('data-spec-claim-kind')).toBe('absence')
+			expect(await claim.innerText()).toContain('同一個櫃子不會借兩次')
+			expect(await attributes(page, '[data-spec-claim-for] a', 'data-spec-node-link')).toEqual([ids.lockerId])
+			expect(await attributes(page, '[data-spec-claim-condition]', 'data-spec-claim-condition')).toEqual(['after', 'never'])
+			expect(await texts(page, '[data-spec-claim-condition="after"]')).toEqual(['開一個置物櫃 has just happened (櫃號 = 櫃號)'])
+			expect(await texts(page, '[data-spec-claim-condition="never"]')).toEqual(['借出次數 < 0'])
+		}
+		finally { await close(context, page) }
+	}, 60_000)
 
 	it('says no value where a value may be left out: the noun, its fields, a decision table cell, an example row and the filled step (D498 (1))', async () => {
 		const { context, page } = await signedIn()
