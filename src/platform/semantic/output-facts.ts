@@ -114,9 +114,12 @@ function tableCheck(world: ExpressionWorld, table: WorldDecisionTable, lifecycle
  * - `free`：分析超過預算、但知道表沒有缺口也沒有矛盾：每個輸入都有值，只是寫不出是哪個，輸出當成自由的值（證明成立照樣成立，反例可能不是真的）。
  * - `expression`：同一件事寫成由表的輸入算出的式子（{@link decidedValue}），性質用（D542）：`undecided` 的輸入也算得出一個值，用的一方要另外排除。寫不出來時沒有。
  * - `possible`：輸入在表決定得出值的區域或 `undecided` 裡；不成立的是宣告成 `infeasible` 的組合和走不到的狀態，不會發生。沒有寫的是每一組都可能。
+ * - `options`：寫成 `expression` 的每個值和它的區域；式子太大時，拿來算一組輸入的答案（`table-outputs.ts`）。
  * - `values`：表決定得出的每一個值（編譯後的寫法），重放時逐一試（{@link replayOnce}）；寫不出來時沒有。
  */
-export type OutputFacts = Readonly<{ constraint?: unknown; undecided?: unknown; why?: string; free?: string; expression?: unknown; possible?: unknown; values?: readonly (string | boolean)[] }>
+export type OutputFacts = Readonly<{ constraint?: unknown; undecided?: unknown; why?: string; free?: string; expression?: unknown; possible?: unknown; options?: readonly DecidedRegion[]; values?: readonly (string | boolean)[] }>
+/** 表決定的一個值（輸入的寫法，enum 是編譯後的名稱）和決定它的輸入。 */
+export type DecidedRegion = Readonly<{ value: string | boolean; region: unknown }>
 
 export async function outputFacts(world: ExpressionWorld, outputId: string, lifecycles: LifecycleDomainResolver): Promise<OutputFacts> {
 	const output = worldOutputs(world).get(outputId)
@@ -146,13 +149,15 @@ export async function outputFacts(world: ExpressionWorld, outputId: string, life
 	const undecided = unanswered?.predicate
 	const decided = groups.filter(group => group.values.length === 1).map(group => ({ value: group.values[0]!, region: region(group.region) }))
 	const either = (parts: readonly unknown[]) => anyOf([...(defined === TRUE ? [] : [notOf(defined)]), ...parts, ...(undecided === undefined ? [] : [undecided])])
-	const values = [...new Set(decided.map(({ value }) => type.type === 'enum' && typeof value === 'string' ? lifecycleCompiledName(value) : value as string | boolean))]
+	const given = (value: string | boolean) => type.type === 'enum' && typeof value === 'string' ? lifecycleCompiledName(value) : value
+	const options = decided.map(item => ({ value: given(item.value as string | boolean), region: item.region }))
+	const values = [...new Set(options.map(item => item.value))]
 	// 缺口只算走得到的狀態，所以有 Lifecycle 欄時也可能有哪裡都不在的輸入。
 	const total = (check.compiled.table.infeasible ?? []).length === 0 && !check.compiled.columns.some(column => column.kind === 'lifecycle')
 	return {
 		constraint: either(decided.map(({ value, region: inside }) => allOf([conditionPredicate({ output: outputId }, type, value), inside]))),
 		values,
-		...(decided.length === 0 ? {} : { expression: decidedValue(defined, decided.map(item => ({ value: valueLiteral(type, item.value), region: item.region }))) }),
+		...(decided.length === 0 ? {} : { expression: decidedValue(defined, decided.map(item => ({ value: valueLiteral(type, item.value), region: item.region }))), options }),
 		...(total ? {} : { possible: either(decided.map(item => item.region)) }),
 		...(unanswered === undefined ? {} : { undecided, why: unanswered.why }),
 	}
@@ -220,6 +225,39 @@ export function reachableRestrictions(world: ExpressionWorld, closure: Closure):
 	return found
 }
 
+/**
+ * 讀到同一份 Lifecycle 好幾個 member 的狀態時，限制在可達快照的組合（D355）：{@link reachableRestrictions} 逐個 member 限制，會留下單獨走得到、一起走不到的組合。每一種組合都走得到、列不出來或太多時不限制，
+ * 找到的反例再用 {@link unreachableStates} 看。
+ */
+export function jointRestrictions(world: ExpressionWorld, closure: Closure): readonly unknown[] {
+	return [...statesByLifecycle(closure)].flatMap(([lifecycleId, variables]) => {
+		const model = world.lifecycle(lifecycleId)?.model
+		const reach: LifecycleReach | undefined = variables.length > 1 && model ? lifecycleReach(model) : undefined
+		if (reach?.status !== 'complete') return []
+		const options = combinationsOf(lifecycleId, variables, reach)
+		const every = variables.map(variable => new Set(reach.rows.map(row => stateIn(row.states, variable))).size).reduce((left, right) => left * right)
+		return options.length > MAX_SNAPSHOT_COMBINATIONS || options.length === every ? [] : [anyOf(options)]
+	})
+}
+
+const statesByLifecycle = (closure: Closure): readonly (readonly [string, readonly StateVariable[]])[] => {
+	const found = new Map<string, StateVariable[]>()
+	for (const variable of [...closure.states.values()].sort((a, b) => a.input < b.input ? -1 : a.input > b.input ? 1 : 0)) found.set(variable.lifecycleId, [...found.get(variable.lifecycleId) ?? [], variable])
+	return [...found].sort(([a], [b]) => a < b ? -1 : 1)
+}
+
+const stateIn = (states: CompleteReach['rows'][number]['states'], variable: StateVariable): string | undefined => states.find(item => sameMember(item.member, variable.member))?.state
+
+/** 這些狀態變數在可達的快照裡的每一種組合，各寫成一個條件；在那個快照沒有狀態的不限制。 */
+function combinationsOf(lifecycleId: string, variables: readonly StateVariable[], reach: CompleteReach): readonly unknown[] {
+	const tuples = new Map<string, unknown>()
+	for (const row of reach.rows) {
+		const states = variables.map(variable => stateIn(row.states, variable))
+		tuples.set(JSON.stringify(states), allOf(variables.flatMap((variable, at) => states[at] === undefined ? [] : [{ state: { lifecycleId, ...(variable.member ? { member: variable.member } : {}) }, in: [states[at]] }])))
+	}
+	return [...tuples.values()]
+}
+
 export const sameMember = (left: readonly string[] | undefined, right: readonly string[] | undefined) => (left ?? []).length === (right ?? []).length && (left ?? []).every((item, at) => item === right![at])
 
 /**
@@ -228,23 +266,15 @@ export const sameMember = (left: readonly string[] | undefined, right: readonly 
  * 不知道是不是真的（`unlisted`），也沒有 `joint`。
  */
 export function unreachableStates(world: ExpressionWorld, closure: Closure, inputs: Readonly<Record<string, unknown>>): Readonly<{ reason: string; joint?: unknown; unlisted?: true }> | undefined {
-	const byLifecycle = new Map<string, StateVariable[]>()
-	for (const variable of closure.states.values()) byLifecycle.set(variable.lifecycleId, [...byLifecycle.get(variable.lifecycleId) ?? [], variable])
-	for (const [lifecycleId, variables] of [...byLifecycle].sort(([a], [b]) => a < b ? -1 : 1)) {
+	for (const [lifecycleId, variables] of statesByLifecycle(closure)) {
 		const model = world.lifecycle(lifecycleId)?.model
 		const reach: LifecycleReach = model ? lifecycleReach(model) : { status: 'invalid' }
 		const shown = world.keyOf(lifecycleId) ?? lifecycleId
 		if (reach.status !== 'complete') return { unlisted: true, reason: `the reachable states of the Lifecycle ${shown} ${reach.status === 'incomplete' ? 'go over the check budget' : 'cannot be listed (the model does not compile)'}, so the counterexample found may be in a state the Lifecycle never reaches (D355)` }
-		const stateIn = (states: CompleteReach['rows'][number]['states'], variable: StateVariable) => states.find(item => sameMember(item.member, variable.member))?.state
 		if (reach.rows.some(row => variables.every(variable => stateIn(row.states, variable) !== undefined && lifecycleCompiledName(stateIn(row.states, variable)!) === inputs[variable.name]))) continue
-		const tuples = new Map<string, unknown>()
-		for (const row of reach.rows) {
-			const states = variables.map(variable => stateIn(row.states, variable))
-			tuples.set(JSON.stringify(states), allOf(variables.flatMap((variable, at) => states[at] === undefined ? [] : [{ state: { lifecycleId, ...(variable.member ? { member: variable.member } : {}) }, in: [states[at]] }])))
-		}
-		const options = [...tuples.values()]
-		const reason = `the counterexample found is in a combination of states the Lifecycle ${shown} never reaches, and it has more than ${MAX_SNAPSHOT_COMBINATIONS} reachable combinations (D355)`
-		return options.length > MAX_SNAPSHOT_COMBINATIONS ? { reason } : { reason, joint: options.length === 1 ? options[0] : { op: 'any', args: options } }
+		const options = combinationsOf(lifecycleId, variables, reach)
+		const reason = `the counterexample found is in a combination of states the Lifecycle ${shown} never reaches`
+		return options.length > MAX_SNAPSHOT_COMBINATIONS ? { reason: `${reason}, and it has more than ${MAX_SNAPSHOT_COMBINATIONS} reachable combinations (D355)` } : { reason: `${reason} (D355)`, joint: options.length === 1 ? options[0] : { op: 'any', args: options } }
 	}
 	return undefined
 }

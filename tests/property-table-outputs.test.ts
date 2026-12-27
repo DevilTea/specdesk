@@ -110,6 +110,13 @@ describe('inputs for which the table has no single answer (D495 (1))', () => {
 		expect(await checked({ holds: how('auto') }, [pick(GAP)])).toMatchObject({ status: 'counterexample', inputs: { thing: '5' } })
 	})
 
+	it('is not settled when the other inputs were not checked either', async () => {
+		// 第二組輸入一定超出範圍，沒有一組輸入檢查到。
+		const { status, message, settled } = await checked({ followUp: { thing: op('add', THING, int(20)) }, holds: by('name') }, [pick(GAP)])
+		expect({ status, settled }).toEqual({ status: 'incomplete', settled: undefined })
+		expect(message).toContain('and for the other inputs,')
+	})
+
 	it('is proved when the assume leaves them out without reading the output', async () => {
 		expect(await checked({ assume: op('neq', THING, int(4)), holds: NEVER_BOTH }, [pick(GAP)])).toMatchObject({ status: 'proved', codes: [] })
 		expect(await checked({ assume: { predicate: 'answered' }, holds: NEVER_BOTH }, [pick(GAP), rule('defs', { expression: { predicates: { answered: { predicate: op('all', op('neq', THING, int(4)), by('name')) } } } })])).toMatchObject({ status: 'proved' })
@@ -156,6 +163,14 @@ describe('inputs that never happen', () => {
 		expect(await checked({ holds: op('all', op('eq', { output: 'next.step' }, int(1)), op('neq', THING, int(4))) }, [table, any])).toMatchObject({ status: 'proved' })
 	})
 
+	it.each([['name', 'plain'], ['plain', 'name']])('does not take that from a table that has no answer there: %s never happens', async (never, given) => {
+		// 4 在上游沒有答案，不管下游把上游的哪一個值宣告成不會發生，都不能說 4 不會發生。
+		const next = rule('next', { decisionTable: { key: 'next', inputs: ['pick.by'], outputs: [{ key: 'step', type: range(0, 9) }], hitPolicy: 'unique', rules: [{ key: 'given', when: { 'pick.by': given }, then: { step: '1' } }], infeasible: [{ when: { 'pick.by': never }, why: '不會發生。' }] } })
+		const step = op('eq', { output: 'next.step' }, int(1))
+		expect(await checked({ holds: step }, [pick(GAP), next])).toMatchObject({ status: 'incomplete', settled: true })
+		expect((await checked({ holds: step }, [pick(), next])).status).toBe('proved')
+	})
+
 	it('leaves out states the Lifecycle never reaches (D355)', async () => {
 		const table = rule('light', { decisionTable: { key: 'light', inputs: [{ lifecycleId: 'tmp:lamp' }], outputs: [{ key: 'level', type: range(0, 9) }], hitPolicy: 'unique', rules: [{ key: 'on', when: { lamp: 'on' }, then: { level: '9' } }, { key: 'off', when: { lamp: 'off' }, then: { level: '0' } }, { key: 'dead', when: { lamp: 'dead' }, then: { level: '5' } }] } })
 		expect(await checked({ holds: op('neq', { output: 'light.level' }, int(5)) }, [LAMP, table])).toMatchObject({ status: 'proved', codes: [] })
@@ -164,15 +179,26 @@ describe('inputs that never happen', () => {
 })
 
 describe('states that are each reached, but never together (D355)', () => {
-	it('does not count a counterexample there', async () => {
-		// 兩個開關只能一起切換；兩張表各讀一個。
-		const pair = { op: 'create', kind: 'lifecycle', alias: 'tmp:pair', data: keyViewOf({ subject: { title: '一對開關', summary: '一起切換。' }, model: { kind: 'composition', id: 'pair', defs: { toggle: { kind: 'fsm', id: 'toggle', initial: 'off', states: { off: { on: { flip: 'on' } }, on: { on: { flip: 'off' } } } } }, members: { left: 'toggle', right: 'toggle' }, events: { flipBoth: [{ member: 'left', event: 'flip' }, { member: 'right', event: 'flip' }] } } } as never) } as unknown as SemanticOperation
-		const side = (member: string) => rule(member, { decisionTable: { key: `${member}Table`, inputs: [{ lifecycleId: 'tmp:pair', member: [member] }], outputs: [{ key: 'lit', type: { type: 'boolean' } }], hitPolicy: 'unique', rules: ['on', 'off'].map(state => ({ key: state, when: { [member]: state }, then: { lit: state === 'on' } })) } })
+	// 兩個開關只能一起切換。
+	const pair = { op: 'create', kind: 'lifecycle', alias: 'tmp:pair', data: keyViewOf({ subject: { title: '一對開關', summary: '一起切換。' }, model: { kind: 'composition', id: 'pair', defs: { toggle: { kind: 'fsm', id: 'toggle', initial: 'off', states: { off: { on: { flip: 'on' } }, on: { on: { flip: 'off' } } } } }, members: { left: 'toggle', right: 'toggle' }, events: { flipBoth: [{ member: 'left', event: 'flip' }, { member: 'right', event: 'flip' }] } } } as never) } as unknown as SemanticOperation
+	const side = (member: string) => ({ lifecycleId: 'tmp:pair', member: [member] })
+
+	it('does not look at them', async () => {
+		const table = (member: string) => rule(member, { decisionTable: { key: `${member}Table`, inputs: [side(member)], outputs: [{ key: 'lit', type: { type: 'boolean' } }], hitPolicy: 'unique', rules: ['on', 'off'].map(state => ({ key: state, when: { [member]: state }, then: { lit: state === 'on' } })) } })
 		const lit = (member: string, value: boolean) => op('eq', { output: `${member}Table.lit` }, { literal: { type: 'boolean', value } })
-		const { status, message, settled } = await checked({ holds: op('any', lit('left', false), lit('right', true)) }, [pair, side('left'), side('right')])
-		expect({ status, settled }).toEqual({ status: 'incomplete', settled: undefined })
-		expect(message).toContain('never reaches')
-		expect((await checked({ holds: lit('left', false) }, [pair, side('left'), side('right')])).status).toBe('counterexample')
+		expect(await checked({ holds: op('any', lit('left', false), lit('right', true)) }, [pair, table('left'), table('right')])).toMatchObject({ status: 'proved', codes: [] })
+		expect((await checked({ holds: lit('left', false) }, [pair, table('left'), table('right')])).status).toBe('counterexample')
+	})
+
+	it('still finds the real counterexample, and does not count a gap there', async () => {
+		const level = (rules: readonly unknown[]) => rule('both', { decisionTable: { key: 'both', inputs: [side('left'), side('right')], outputs: [{ key: 'n', type: range(0, 9) }], hitPolicy: 'first', rules } })
+		const n = { output: 'both.n' }
+		const all = [{ key: 'odd', when: { left: 'on', right: 'off' }, then: { n: '5' } }, { key: 'on', when: { left: 'on' }, then: { n: '2' } }, { key: 'rest', when: {}, then: { n: '0' } }]
+		// 5 走不到；一起開的時候是 2。
+		expect((await checked({ holds: op('lt', n, int(2)) }, [pair, level(all)])).status).toBe('counterexample')
+		expect((await checked({ holds: op('neq', n, int(5)) }, [pair, level(all)])).status).toBe('proved')
+		const gap = [{ key: 'on', when: { left: 'on', right: 'on' }, then: { n: '2' } }, { key: 'off', when: { left: 'off', right: 'off' }, then: { n: '0' } }]
+		expect((await checked({ holds: op('neq', n, int(5)) }, [pair, level(gap)])).status).toBe('proved')
 	})
 })
 
@@ -222,6 +248,16 @@ describe('an anchor with an assume', () => {
 		expect(finding).toMatchObject({ code: 'anchor.sampling_incomplete', settled: true })
 		expect(finding!.message).toContain('has no single answer for some inputs (no rule answers them), for example')
 		expect(await anchored(op('neq', THING, int(4)), NEVER_BOTH, [pick(GAP)])).toEqual([])
+	})
+
+	it('is not settled when the other inputs were not checked either', async () => {
+		// 每一組輸入都超過求值的上限。
+		let power: unknown = { noun: 'huge' }
+		for (let at = 0; at < 10; at++) power = op('mul', power, power)
+		const huge = noun('huge', { type: 'integer', min: '10' })
+		const [finding] = await anchored(op('gte', power, int(0)), NEVER_BOTH, [pick(GAP), huge])
+		expect(finding).toMatchObject({ code: 'anchor.sampling_incomplete', settled: undefined })
+		expect(finding!.message).toContain('and for the other inputs,')
 	})
 })
 
