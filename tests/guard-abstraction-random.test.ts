@@ -35,8 +35,8 @@ type Value = boolean | number | typeof NONE | typeof OPEN
 /** 一條路徑上固定的名詞值、這一刻的狀態，和這次呼叫的參數（蓋過名詞）。 */
 type Moment = Readonly<{ nouns: ReadonlyMap<string, Value>; states: ReadonlyMap<string, string> }>
 type Table = Readonly<{ inputs: readonly Node[]; rules: readonly Readonly<{ when: readonly (Value | string | undefined)[]; then: readonly boolean[] }>[] }>
-/** 觸發事件的操作：條件都成立，或決定結果的表（`table`）選到觸發它的結果（第一個輸出是 true）。 */
-type Trigger = Readonly<{ params: readonly string[]; conditions: readonly Node[]; table?: Table }>
+/** 觸發事件的操作：條件都成立，決定結果的表（`table` 和 `more`）也都選到觸發它的結果（第一個輸出是 true）。 */
+type Trigger = Readonly<{ params: readonly string[]; conditions: readonly Node[]; table?: Table; more?: Table }>
 type Machine = Readonly<{ id: string; member: string; initial: string; states: readonly string[]; moves: ReadonlyMap<string, ReadonlyMap<string, string>> }>
 type Spec = Readonly<{
 	resources: readonly Readonly<{ kind: string; id: string; data: Record<string, unknown> }>[]
@@ -234,7 +234,18 @@ function generate(r: Rng): Spec {
 			const simple = r.chance(.5)
 			const columns = mirror?.table?.inputs ?? (simple ? [{ predicate: r.chance(.7) ? sealIn : noted }] : [r.pick<Node>([stateColumn, ...predicates.map(item => ({ predicate: item })), ...booleans]), ...(r.chance(.4) ? [r.pick<Node>(booleans)] : [])].filter((item, at, list) => list.findIndex(other => JSON.stringify(other) === JSON.stringify(item)) === at))
 			const rules = mirror?.table?.rules.map(item => ({ ...item, then: item.then.map(value => !value) })) ?? (simple ? [{ when: [r.chance(.5)], then: [true] }, { when: [undefined], then: [false] }] : undefined)
-			return made({ params, conditions: [], table: table(columns, 1, () => ({ rule: { anchors: [{ operationId: id, kind: 'condition' }] } }), false, [refused, done], rules).table })
+			const deciding = (on: readonly Node[], given?: Table['rules']) => table(on, 1, () => ({ rule: { anchors: [{ operationId: id, kind: 'condition' }] } }), false, [refused, done], given).table
+			const main = deciding(columns, rules)
+			// 常有另一條 Rule 讀同一欄：另一張表，或直接是那一欄的 Predicate 的條件。一條沒有答案時，不能拿它的欄說兩條衝突（D565 (2)）。
+			const shared = r.pick(columns)
+			if (r.chance(.3)) return made({ params, conditions: [], table: main, more: deciding([shared, r.pick<Node>([{ noun: flag }, { predicate: noted }, { predicate: enough }])].filter((item, at, all) => all.findIndex(other => JSON.stringify(other) === JSON.stringify(item)) === at)) })
+			if (typeof shared.predicate === 'string' && r.chance(.4)) {
+				const node = r.chance(.5) ? shared : { op: 'not', args: [shared] }
+				const predicateId = uid()
+				rule({ anchors: [{ operationId: id, kind: 'condition', outcome: refused, predicate: predicateId }], expression: { predicates: { [predicateId]: { key: `c${count}`, predicate: node } } } })
+				return made({ params, conditions: [node], table: main })
+			}
+			return made({ params, conditions: [], table: main })
 		}
 		// 狀態和別的值一起決定的條件要常出現：狀態代進去之後剩下那個值；參數每次呼叫各自取值。
 		// 沒有參數時換成好幾個地方共用的 Predicate（決策表的 guard 也有它的欄，見 `guard`）。
@@ -286,8 +297,8 @@ const combinations = (names: readonly string[], values: ReadonlyMap<string, read
 
 /** 觸發事件的一個操作在這一刻會不會觸發它；`moment` 已經帶了參數。有一條條件不成立就不會，別的求不求得出都一樣。決定結果的表沒有答案時不知道（表的缺口另外報，推出的 guard 當成都可能）；怎麼填都選不到的表就是不會。 */
 const triggered = (spec: Spec, trigger: Trigger, moment: Moment): Value | undefined => {
-	if (trigger.table) return decide(spec, trigger.table, moment)?.[0] ?? (canSelect(spec, trigger.table) ? OPEN : false)
-	const values = trigger.conditions.map(condition => whole(spec, condition, moment))
+	const tables = [trigger.table, trigger.more].flatMap(table => table ? [decide(spec, table, moment)?.[0] ?? (canSelect(spec, table) ? OPEN : false)] : [])
+	const values = [...tables, ...trigger.conditions.map(condition => whole(spec, condition, moment))]
 	return values.includes(false) ? false : values.includes(undefined) ? undefined : values.includes(OPEN) ? OPEN : true
 }
 
@@ -473,7 +484,7 @@ function generateUncertain(r: Rng): Uncertain {
 		rule({ decisionTable: { id: uid(), key: `t${count}`, inputs, outputs: [{ id: output, key: 'o', type: outputType }], hitPolicy: 'first', rules: rules.map((item, at) => ({ id: uid(), key: `r${at}`, when: Object.fromEntries(item.when.flatMap((value, column) => value === undefined ? [] : [[inputs[column]!.id, value]])), then: { [output]: cell(item.hit) } })), ...extra(output).table }, ...extra(output).rule })
 		const answer = (row: readonly Truth[]) => rules.find(item => item.when.every((value, column) => value === undefined || value === row[column]))?.hit
 		const all = read.reduce<readonly (readonly boolean[])[]>((rows) => rows.flatMap(row => [[...row, true], [...row, false]]), [[]])
-		return { gives: all.some(row => answer(row) === true), possible: all.some(row => answer(row) !== false), at: (values: readonly Truth[], state: string) => {
+		return { gives: all.some(row => answer(row) === true), possible: all.some(row => answer(row) !== false), sure: all.every(row => answer(row) === true), always: all.every(row => answer(row) !== false), at: (values: readonly Truth[], state: string) => {
 			const row = read.map(source => source.at(values, state))
 			return row.includes(undefined) ? 'unanswered' as const : answer(row)
 		} }
@@ -506,11 +517,16 @@ function generateUncertain(r: Rng): Uncertain {
 				// 成功的結果：缺口照舊當成會觸發。失敗的結果：表給得出它時才由表決定，缺口不知道是不是它。
 				const failing = kind === 2
 				const { id, done, other } = operation(event, failing)
-				const { at, possible, gives } = table(read, { outcome: true }, hit => hit ? done : other, () => ({ rule: { anchors: [{ operationId: id, kind: 'condition' }] } }))
+				// 常有另一條條件讀同一個來源（D565 (2)）。沒有答案時不管是哪一個結果都一樣的表，有沒有答案都一樣。
+				const also = !failing && r.chance(.4) ? r.pick(read) : undefined
+				if (also) rule({ anchors: [{ operationId: id, kind: 'condition', outcome: other, predicate: also.id }] })
+				const { at, possible, gives, sure, always } = table(read, { outcome: true }, hit => hit ? done : other, () => ({ rule: { anchors: [{ operationId: id, kind: 'condition' }] } }))
 				made.push((values, state) => {
 					const found = at(values, state)
 					if (failing && !gives) return 'absent'
-					return found === 'unanswered' ? possible ? 'unknown' : 'absent' : found === undefined ? failing ? 'unknown' : 'present' : found ? 'present' : 'absent'
+					const own: Edge = found === 'unanswered' ? !possible ? 'absent' : (failing ? sure : always) ? 'present' : 'unknown' : found === undefined ? failing ? 'unknown' : 'present' : found ? 'present' : 'absent'
+					const met = also ? also.at(values, state) : true
+					return own === 'absent' || met === false ? 'absent' : own === 'unknown' || met === undefined ? 'unknown' : 'present'
 				})
 			}
 			else if (made.length === 0) {

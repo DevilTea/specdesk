@@ -1703,6 +1703,9 @@ export function compileWithRecords(definition: ExpressionDefinition, limits: Rea
 	if (edited) {
 		lowered = { ...lowered, origins: new Map([...lowered.origins].map(([node, { path, exact }]) => [node, edited.locate(path, exact)])) }
 	}
+	// 診斷和比較的位置直接用這一份，呼叫端改了就會影響之後每一次的結果。
+	for (const { path } of lowered.origins.values())
+		Object.freeze(path)
 	const result = compileExpression(lowered.definition, limits, true)
 	// 作者寫的通過了型別檢查，展開之後一定也通過；不通過是 lowering.ts 的錯。
 	if (!('order' in result))

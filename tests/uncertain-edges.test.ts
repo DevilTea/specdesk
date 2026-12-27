@@ -92,7 +92,7 @@ describe('conclusions that rest on an edge whose condition cannot be worked out 
 		for (const message of unsettled.messages) {
 			expect(message).toMatch(why)
 			expect(message).toContain('witness events [send, inspect]')
-			expect(message).toContain('ready = cannot be worked out')
+			expect(message).toContain('ready = no value (not proved to always have one)')
 			expect(message).toContain('D568')
 		}
 		// 先問過有沒有給的一定求得出：照舊是證明走不到。
@@ -119,20 +119,32 @@ describe('conclusions that rest on an edge whose condition cannot be worked out 
 		// 除以 0 怎麼給值都求不出：寄出只有「不知道」一種。
 		const zero = await analyze([predicate('ready', never), SEND, tables[0]!], machine(LINE, about('sent')))
 		expect(zero.concluded).toEqual({ never: 'incomplete', can: 'incomplete' })
-		expect(zero.messages[0]).toContain('the conditions of the operations that trigger send = cannot be worked out')
+		expect(zero.messages[0]).toContain('the conditions of the operations that trigger send = not settled')
 		expect(zero.messages[0]).toContain('send (the operation sendParcel: ready may have no value)')
 		expect(zero.result.statistics?.combinations).toBe(1)
-		// 沒有規則看的欄求不出值，整張表也沒有答案。
-		const unread = await analyze([predicate('ready', never), SEND, decide('send', 'sendParcel', ['ready'], [[{}, 'sent']])], machine(LINE, about('sent')))
-		expect(unread.concluded).toEqual({ never: 'incomplete', can: 'incomplete' })
+		// 沒有規則看的欄求不出值，整張表也沒有答案。每一列都給同一個結果時，有沒有答案都一樣（D565）：事件不受限，沒有 guard 要套用。
+		const unread = async (rules: Parameters<typeof decide>[3]) => (await analyze([APPROVALS, predicate('ready', never), SEND, decide('send', 'sendParcel', ['ready', 'approvals'], rules)], machine(LINE, about('sent')))).concluded
+		expect(await unread([[{ approvals: { gte: '5' } }, 'sent'], [{}, 'refused']])).toEqual({ never: 'incomplete', can: 'incomplete' })
+		expect(await unread([[{}, 'sent']])).toEqual({})
 	}, 60_000)
 
 	it('still checks the rest when a column no rule looks at has no answer in some state', async () => {
 		// `grade` 只有寄出之後有答案。兩張表都有這一欄，但是沒有規則看它：只影響表有沒有答案。
 		const grade = rule('grade', { decisionTable: { key: 'gradeTable', inputs: [{ lifecycleId: 'tmp:trip' }], outputs: [{ key: 'points', type: { type: 'integer', min: '0', max: '9' } }], hitPolicy: 'first', rules: [{ key: 'r', when: { trip: 'sent' }, then: { points: '5' } }] } })
-		const run = async (sent: string, target: string) => (await analyze([SEND, INSPECT, grade, decide('send', 'sendParcel', [{ output: 'gradeTable.points' }], [[{}, sent]]), decide('inspect', 'inspectParcel', [{ output: 'gradeTable.points' }], [[{}, 'inspected']])], machine(LINE, about(target)))).concluded
+		const run = async (sent: string, target: string) => (await analyze([APPROVALS, SEND, INSPECT, grade, decide('send', 'sendParcel', [{ output: 'gradeTable.points' }, 'approvals'], [[{ approvals: { gte: '5' } }, sent], [{}, 'refused']]), decide('inspect', 'inspectParcel', [{ output: 'gradeTable.points' }], [[{}, 'inspected']])], machine(LINE, about(target)))).concluded
 		expect(await run('refused', 'sent')).toEqual({ never: 'pass', can: 'fail' })
 		expect(await run('sent', 'sent')).toEqual({ never: 'incomplete', can: 'incomplete' })
+	}, 60_000)
+
+	it('says that the Rules may have no value when only the params of the operation make the event uncertain', async () => {
+		// 核准數至少 5 才寄；備註是參數，沒有給時整張表沒有答案。事件不是不受限，假設要寫出「或那些 Rule 可能求不出值」。
+		const send = operation('sendParcel', [outcome('sent', 'success', [['send', 'refused']]), outcome('refused', 'failure')], { params: ['note'] })
+		const run = async (value: unknown) => analyze([NOTE, APPROVALS, predicate('ready', value), send, decide('send', 'sendParcel', ['ready', 'approvals'], [[{ approvals: { gte: '5' } }, 'sent'], [{}, 'refused']])], machine({ waiting: { send: 'sent' }, sent: { back: 'waiting' } }, { stay: { kind: 'invariant', assert: { kind: 'not', of: is('sent') } } }))
+		for (const value of [noted, asked]) {
+			const { concluded, messages } = await run(value)
+			expect(concluded).toEqual({ stay: 'fail' })
+			expect(messages[0]).toContain('or may have no value')
+		}
 	}, 60_000)
 
 	it('looks at every way for the obligations about what follows', async () => {
