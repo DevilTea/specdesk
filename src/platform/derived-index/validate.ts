@@ -140,7 +140,7 @@ async function checkContent(index: DerivedIndex): Promise<readonly ValidationDia
 		if (files.size < 2 && nodes.length === 0) continue
 		for (const element of elements) {
 			const others = [...elements.filter(other => other.file !== element.file).map(other => `the ${other.kind} in ${other.file}`), ...nodes.map(describe)]
-			found.push({ level: 'error', code: 'semantic.element_id_duplicate', path: element.path, file: element.file, node: id, message: `${id} is also the ID of ${[...new Set(others)].join(', ')}; an element ID belongs to one element (11 §2, 20 §7). Give one of them a new ID (leave its id out when writing).` })
+			found.push({ level: 'error', code: 'semantic.element_id_duplicate', path: element.path, file: element.file, node: id, message: `${id} is also the ID of ${[...new Set(others)].join(', ')}; an element ID belongs to one element (11 §2, 20 §7). Give one of them a new ID (${element.kind === 'outcome' ? 'write a new UUIDv7 as its id: without an id, an outcome keeps the one it has under the same key' : 'leave its id out when writing'}).` })
 		}
 	}
 

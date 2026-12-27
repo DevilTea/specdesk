@@ -57,7 +57,7 @@
       - **enum 值的集合**〔共識：D466〕：加 `set`（`of` 指向 enum 名詞），list 的欄位也可以是 `set`。運算：`contains`、`union`、`intersect`、`difference`、`subset`、`isEmpty`、`count`，對 list 聚合的 `unionOver`、`intersectOver`。編譯成每個 enum 值一個 0/1 的值；逐值的組合可以證明，`count` 和聚合依規模，超過證明上限照實回報。決策表的輸入欄照舊是純量（[research/modeling-extension](../research/modeling-extension.md) §3）。
         - **兩邊的值要有交集**〔推得：D375、D466〕：enum 值的集合，`union`、`intersect`、`difference`、`subset` 的兩邊沒有任何共同的值是型別錯誤（`TYPE_MISMATCH`），空的字面值除外。
         - **兩個字面值的聯集例外**〔共識：D537〕：`union` 的兩邊都直接寫成字面值時不用有交集，結果的型別包含兩邊的值。兩邊仍然要是同一種元素：文字和整數、不同 enum 名詞的值照舊是型別錯誤。一邊是 `if` 或另一個運算時照舊，訊息會說怎麼改寫。
-        - **不能一起算的集合**〔共識：D551〕：不同列舉的兩個集合、指到不同清單的兩個識別值集合，不能一起算聯集、包含這類運算，是型別錯誤（B 級）；拿一個識別值去問另一份清單的集合有沒有它，也一樣。例子：技能的集合和專案的集合混在一起會擋 merge；真的要比時，改用一般文字的集合。
+        - **不能一起算的集合**〔共識：D551〕：不同列舉的兩個集合、指到不同清單的兩個識別值集合，不能一起算聯集、包含這類運算，是型別錯誤（B 級）；拿一個識別值去問另一份清單的集合有沒有它，也一樣。例子：技能的集合和專案的集合混在一起會擋 merge；真的要比時，改用一般文字的集合。由 `loosen` 放寬而來的清單名詞，識別值和最原本的那個清單名詞算同一份，所以可以寫「送來的每一筆技能都在已經有的技能裡」；代價是分不出這兩份，混用時不會報。
       - **文字、整數、識別值的集合**〔共識：D514〕〔推得：D466、D467、D472、D497 (1)〕（補格式組 2d）：`set.of` 也可以直接寫每一個值的型別：`{ type: "text", maxLength?, pattern? }`、`{ type: "integer", min?, max?, unit? }` 或 `{ type: "ref", list: <list 名詞> }`（那份清單的識別值），這時可以有 `maxItems`。名詞、欄位、公式的型別都可以用。例：「這個人會的技能」是 `{ type: "set", of: { type: "ref", list: "skills" } }`，「會的技能涵蓋需要的技能」寫成 `subset`。
         - 寫法：`optional`、`onlyIf` 寫在集合上，不寫在 `of` 裡；enum 名詞的集合不寫 `maxItems`（個數本來就不會超過 enum 的值）。元素不收其他型別。寫法不對是 A 級（寫入拒絕）；`list` 指錯、清單沒有識別欄位、沒有值放得進範圍是 B 級，和 ref 欄位、純量相同。
         - 字面值寫出元素的型別：`{ literal: { type: "set", of: "text" | "integer", values: ["urgent"] } }`；整數的值是沒有小數的字串，不寫單位，所以有單位的整數集合不能和它一起算（空的除外）。沒有 `of` 的照舊是 enum 值的集合。識別值的集合用識別欄位的型別的字面值。
@@ -243,7 +243,7 @@
   - 結果是元素 `{ id, key, code, title, kind, source?, changes, events?, creates? }`：`code` 是對外的代碼（任意不空的一行字串，比照 enum 的 `value`）；`kind` 是 `success` 或 `failure`；只有失敗的結果可以寫 `source: "environment"`（由外部系統決定）；`changes` 是這個結果會改的名詞，沒列的維持原值；`events` 是觸發的 Lifecycle 事件 `[{ lifecycleId, event, whenUnavailable? }]`，成功和失敗的結果都可以觸發，也可以同時觸發好幾份 Lifecycle；`creates` 建立一個新的主體〔共識：D463〕。
     - 失敗的結果也可以有 `creates`，例如失敗後開工單〔共識：D552〕。
     - `params`、`changes` 沒有內容時可以省略，等於空的，讀回來是空的清單〔共識：D552〕。
-    - `params` 不能列有 `definedBy` 的名詞，是 B 級：參數只能是呼叫的人給的值〔共識：D552〕。
+    - `params` 不能列有 `definedBy` 的名詞，是 B 級（`operation.param_computed`；別的操作也回傳它時只報 `operation.param_computed_returned_noun`）：參數只能是呼叫的人給的值〔共識：D552〕。
     - `changes` 可以列有 `definedBy` 的名詞，表示它會跟著變，不用另外寫怎麼算〔共識：D552〕。例子：改了「已用」，「剩餘額度」也列進來，讀的人直接看得到。
     - `events` 只能列公開事件；寫 Lifecycle 內部的事件當成指錯事件，可以先存下來，擋 merge（B 級）〔共識：D552〕。
   - digest 比照名詞（D340），只排除 `notes`、`derivedFrom`〔共識：D463〕。交接把操作當成定義，照 D362 遞移展開〔推得：D362、D463〕。
@@ -308,7 +308,7 @@
       - 其他帶 ID 的內嵌元素同樣適用 D352、D356 的規則〔推得：D57、D352、D356〕：MCP 寫入時元素帶的 `id` 在持有它的地方找不到，只要是格式正確的小寫 UUIDv7、在這個元素的唯一範圍裡沒有別的元素使用，就當成這個元素的 ID；格式不對、同一次寫入重複明寫、別的元素正在使用照舊拒絕。理由和 D352、D356 相同：衝突時把自己的版本寫回、或刪掉之後帶原本的 ID 加回，引用不會斷。唯一範圍跟著元素的引用方式：
         - 只用自己的 ID、從別的資源引用的元素（公式、Predicate、決策表和它的輸出，`{ formula }`、`{ predicate }`、例子表的 `{ output }`），範圍是整個 Workspace，和例子列相同（20 §7）。
           - 這些元素和例子列的 ID 在整個 Workspace 裡唯一，也不能借用名詞的欄位、enum 值這類持有者範圍元素的 ID：寫入時帶的 `id` 是某個名詞的欄位或 enum 值的 ID 時，寫入拒絕（D57、D352、D356）〔共識：D453〕。
-          - 操作的結果也是〔共識：D552〕：結果的 ID 在整個 Workspace 不能重複，複製時沒有換 ID，寫入時拒絕；每個 ID 都只指到一個結果。
+          - 操作的結果也是〔共識：D552〕：結果的 ID 在整個 Workspace 不能重複，複製時沒有換 ID，寫入時拒絕（`semantic.element_id_duplicate`）；每個 ID 都只指到一個結果。
         - 只和持有它的元素一起引用、或只在持有它的元素裡引用的元素（名詞的欄位和 enum 值，引用時先由欄的來源或 `sum` 的 list 決定名詞；決策表的輸入欄、規則、不可能的組合；例子表的欄；作者撰寫的性質），範圍是持有它的名詞、決策表、Scenario 或 Rule，和 Lifecycle 的元素相同（D352）；跨檔案的重複照樣由 validate 報出（20 §7）。
   - 格式的版本：bedrock 的格式各有版本號；Workspace 只存 `schemaVersion`，對應寫在 schema 政策；物件本身不帶版本〔共識：D332〕。
     - 2026-12-09 由 D366 修訂：`schemaVersion` 對應的是 SpecDesk 的結構化內文格式（決策表、公式、Predicate、例子表、Lifecycle 元素）；`bedrock/expression`、`bedrock/decision` 的格式各自匯出版本號，是編譯器的目標，bedrock 的格式改了只改編譯器〔共識：D366〕。

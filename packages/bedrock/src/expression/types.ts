@@ -189,6 +189,8 @@ export type ExpressionValueType
 
 export interface ExpressionNoun {
 	type: ExpressionValueType
+	/** 有 `identity` 的 list 名詞才有：它的識別值算這個名稱的 list 名詞的，兩份可以一起算（D551 (12)）；例如還沒檢查過的同一種資料。那個名詞不必在定義裡。 */
+	identitiesOf?: string
 	description?: string
 }
 

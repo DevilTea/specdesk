@@ -182,6 +182,24 @@ export function nounUses(world: ExpressionWorld): NounUses {
 }
 
 /**
+ * 有 `definedBy` 的名詞列在 `params`（`operation.param_computed`，D552 (8)；B 級，擋 merge）：參數只能是呼叫的人給的值。別的操作也回傳它時由 {@link returnedElsewhereFindings} 報
+ * （兩個操作各一筆），這裡不重複；名詞已軟刪除時只有「引用已刪除」那一筆。呼叫端先確認過這個操作的內容合法、沒有刪除。
+ */
+export function computedParamFindings(world: ExpressionWorld, operationId: string): readonly ReturnedElsewhereFinding[] {
+	const operation = world.operation(operationId)
+	if (!operation || operation.deleted) return []
+	const returned = nounUses(world).returns
+	return paramsOf(operation.data).flatMap((id, at) => {
+		const noun = world.noun(id)
+		if (!noun || noun.deleted || definedByOf(noun.data) === undefined || (returned.get(id) ?? []).some(other => other !== operationId)) return []
+		return [{ level: 'error' as const, code: 'operation.param_computed', path: `/params/${at}`, target: id, message: `The param ${world.keyOf(id) ?? id} is computed by its definedBy: ${GIVEN} (11 §2, D552).` }]
+	})
+}
+
+/** 有 `definedBy` 的名詞不能當參數的理由和改法。 */
+const GIVEN = 'the definition decides its value, not the caller. Leave it out of the params, and list what its definition reads that the caller gives'
+
+/**
  * 一個操作回傳的名詞，別的操作不能存它、有 `definedBy` 的也不能當參數（D515；B 級，擋 merge）：
  * - `operation.changes_returned_noun`：別的操作把它列在 `changes`。回傳的值不存下來，要存就用另一個名詞。
  * - `operation.param_computed_returned_noun`：它有 `definedBy`，別的操作把它列在 `params`。它的值由定義決定，不是呼叫端給的。沒有 `definedBy` 的可以。
@@ -196,7 +214,6 @@ export function returnedElsewhereFindings(world: ExpressionWorld, operationId: s
 	const list = (ids: readonly string[]) => `the operation${ids.length === 1 ? '' : 's'} ${ids.map(id => operationName(world, id)).join(', ')}`
 	const computed = (noun: string) => definedByOf(world.noun(noun)?.data) !== undefined
 	const CHANGED = 'a returned value belongs to that one call and is not stored, so no other operation changes it. Store it in another noun'
-	const GIVEN = 'the definition decides its value, not the caller. Leave it out of the params, and list what its definition reads that the caller gives'
 	const found: ReturnedElsewhereFinding[] = []
 	const add = (finding: Readonly<{ code: string; path: string; target: string; message: string }>) => found.push({ ...finding, level: 'error', message: `${finding.message} (11 §2, D515).` })
 	const uses = nounUses(world)

@@ -147,8 +147,9 @@ describe('type rules of open sets', () => {
 			expect(issues(formula(setOf(USER), expression), { ...nounsFor(expression), users: USERS }))
 				.toEqual([`TYPE_MISMATCH formulas.f ${wrong}`])
 		}
-		// 對方識別欄位的型別的集合收得下。
-		build(formula(setOf(TEXT), op('union', noun('team'), noun('others'))))
+		// 對方識別欄位的型別的集合收得下；指到不同清單的要先有一邊換成一般的值（D551 (12)）。
+		build(formula(setOf(TEXT), noun('others')))
+		build({ formulas: { plain: { type: setOf(TEXT), expression: noun('others') }, f: { type: setOf(TEXT), expression: op('union', noun('team'), { formula: 'plain' }) } } })
 	})
 
 	it('does not collect whole sets yet', () => {
