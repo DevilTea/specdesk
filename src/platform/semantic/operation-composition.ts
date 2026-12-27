@@ -245,7 +245,7 @@ export const isStatefulKind = (kind: string) => kind !== 'text' && kind !== 'lif
 
 /** 可能沒有答案的表合成時多的一欄（D565）：`0` 是有答案，照它的列；其他的值是沒有答案時操作可能的結果，一個值一個。`others` 是那些值。 */
 type AnswerColumn = Readonly<{ name: string; others: readonly string[] }>
-/** `unansweredBy`：第幾條 Rule 的表沒有單一答案的輸入（缺口和矛盾），以合成後的欄寫；讀到的欄合成時沒有用到的話，呼叫時才加進 `columns`。 */
+/** `unansweredBy`：第幾條 Rule 的表沒有規則處理的輸入（缺口），以合成後的欄寫；讀到的欄合成時沒有用到的話，呼叫時才加進 `columns`。 */
 type ComposedPieces = Readonly<{ columns: ReadonlyMap<string, ComposedColumn>; pieces: readonly Piece[]; infeasible: readonly StoredWhen[]; unchecked: boolean; incomplete?: string; answers: ReadonlyMap<number, AnswerColumn>; unansweredBy: (index: number) => readonly StoredWhen[] }>
 
 /**
@@ -323,7 +323,7 @@ function composedPieces(world: ExpressionWorld, operationId: string, contributor
 				pieces.push({ rule: contributor.rule, outcome: id, boxes: [{ [name]: String(at + 1) }] })
 			}
 		}
-		unanswered.set(index, () => [...view.gaps ?? [], ...(view.contradictions ?? []).flatMap(group => group.region)].map(mapBox).filter((box): box is StoredWhen => box !== undefined).map(box => ({ ...box, ...answered })))
+		unanswered.set(index, () => [...view.gaps ?? []].map(mapBox).filter((box): box is StoredWhen => box !== undefined).map(box => ({ ...box, ...answered })))
 		for (const group of view.outputs?.[output] ?? []) {
 			const boxes = group.region.map(mapBox).filter((box): box is StoredWhen => box !== undefined).map(box => ({ ...box, ...answered }))
 			if (boxes.length === 0) continue
@@ -424,8 +424,8 @@ type OutcomeColumn = Readonly<{ display: string; source: ComposedSource; type: V
  * 合成後選到一個結果的區域（推出的 guard 用，D463 (4)）：欄的名稱 → 它讀什麼；區域以欄的名稱寫。
  * `tables` 是決定結果的表裡，有一欄可能求不出值的（D565）：`columns` 是可能求不出的欄（沒有規則看的也算），求不出時整張表沒有答案。區域裡名稱是 `answer` 的欄說那張表有沒有答案：`0` 是有，
  * `others` 的每一個值是沒有答案時的一種可能；區域裡沒有這一欄時，那張表有沒有答案都一樣。
- * `possible` 是觸發事件的失敗結果在表沒有單一答案（缺口、矛盾）時的區域：那張表給得出這個結果，前面又沒有別的失敗結果時，操作的結果可能是它，也可能不是（D568）。
- * 成功的結果沒有：缺口本來就在它的區域裡。
+ * `possible` 是觸發事件的失敗結果在表有缺口時的區域：那張表給得出這個結果，前面又沒有別的失敗結果時，操作的結果可能是它，也可能不是（D568）。
+ * 成功的結果沒有：缺口本來就在它的區域裡。矛盾的輸入也沒有：互相矛盾的每一列都算給出它的結果，照原本的規則由排在前面的失敗決定。
  */
 export type OutcomeRegions = Readonly<{ status: 'complete'; columns: ReadonlyMap<string, OutcomeColumn>; regions: ReadonlyMap<string, StoredRegion>; possible: ReadonlyMap<string, readonly Readonly<{ table: string; region: StoredRegion }>[]>; tables: readonly Readonly<{ table: string; answer: string; others: readonly string[]; columns: readonly OutcomeColumn[] }>[] }> | Readonly<{ status: 'incomplete'; reason: string }>
 

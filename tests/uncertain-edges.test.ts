@@ -33,7 +33,7 @@ const rule = (alias: string, data: Readonly<Record<string, unknown>>): SemanticO
 const predicate = (key: string, value: unknown) => rule(`${key}Rule`, { expression: { predicates: { [key]: { predicate: value } } } })
 const condition = (alias: string, on: string, target: string, value: unknown) => rule(alias, { anchors: [{ operationId: on, kind: 'condition', outcome: target, predicate: alias }], expression: { predicates: { [alias]: { predicate: value } } } })
 /** 決定一個操作的結果的表。 */
-const decide = (alias: string, on: string, inputs: readonly unknown[], rules: readonly (readonly [Readonly<Record<string, unknown>>, string])[]) => rule(alias, { anchors: [{ operationId: on, kind: 'condition' }], decisionTable: { key: `${alias}Table`, inputs, outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy: 'first', rules: rules.map(([when, result], at) => ({ key: `r${at}`, ...(Object.keys(when).length > 0 ? { when } : {}), then: { result } })) } })
+const decide = (alias: string, on: string, inputs: readonly unknown[], rules: readonly (readonly [Readonly<Record<string, unknown>>, string])[], hitPolicy = 'first') => rule(alias, { anchors: [{ operationId: on, kind: 'condition' }], decisionTable: { key: `${alias}Table`, inputs, outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy, rules: rules.map(([when, result], at) => ({ key: `r${at}`, ...(Object.keys(when).length > 0 ? { when } : {}), then: { result } })) } })
 /** 環境事件的 guard 表：`yes` 時會發生，`no` 時不會。 */
 const guard = (name: string, column: string, yes: unknown, no: unknown) => rule(`${name}Guard`, { anchors: [{ lifecycleId: 'tmp:trip', event: name, kind: 'condition' }], decisionTable: { key: `${name}Guard`, inputs: [column], outputs: [{ key: 'ok', type: { type: 'boolean' } }], hitPolicy: 'unique', rules: [{ key: 'y', when: { [column]: yes }, then: { ok: true } }, { key: 'n', when: { [column]: no }, then: { ok: false } }], guards: [{ event: name, output: 'ok', values: [true] }] } })
 const int = (value: string) => ({ literal: { type: 'integer', value } })
@@ -185,6 +185,9 @@ describe('conclusions that rest on an edge whose condition cannot be worked out 
 		expect(await run(noted, [tables[0]!])).toEqual(unrestricted)
 		const zero = all(never, noted)
 		expect(await run(zero, [tables[0]!])).toEqual({ never: 'incomplete', can: 'incomplete' })
+		// 每次呼叫都沒有答案，和有的呼叫沒有答案，原因的說法不同。
+		const { messages } = await analyze([NOTE, APPROVALS, predicate('ready', zero), withNote, tables[0]!], machine(LINE, about('sent')))
+		expect(messages[0]).toContain('the decision table sendTable never has an answer')
 		expect(await run(zero, [condition('ok', 'sendParcel', 'refused', { predicate: 'ready' })])).toEqual({ never: 'incomplete', can: 'incomplete' })
 		expect(await run(noted, [condition('ok', 'sendParcel', 'refused', { predicate: 'ready' })])).toEqual(unrestricted)
 	}, 60_000)
@@ -220,10 +223,19 @@ describe('a failure outcome of a table without an answer (D568)', () => {
 		const gap = await run([decide('look', 'inspectParcel', ['approvals'], [[many, 'inspected'], [some, 'ok']])])
 		expect(gap.concluded).toEqual({ never: 'incomplete', can: 'incomplete' })
 		expect(gap.found.sort()).toEqual([UNSETTLED('can'), UNSETTLED('never')])
-		expect(gap.messages[0]).toContain('inspect (the operation inspectParcel: the decision table lookTable has no single answer for some values)')
+		expect(gap.messages[0]).toContain('inspect (the operation inspectParcel: the decision table lookTable has no rule for some values)')
 		const full = await run([decide('look', 'inspectParcel', ['approvals'], [[many, 'inspected'], [{}, 'ok']])])
 		expect(full.concluded).toEqual({ never: 'pass', can: 'fail' })
 		expect(full.found).toContainEqual([undefined, 'state_unreachable_under_guards', 'unfinished'])
+	}, 60_000)
+
+	it('keeps what it said where the rows of the table contradict each other', async () => {
+		// 核准不到 3 時兩列都符合：表自己有診斷，邊照舊算確定（docs/plan/strictness.md）。
+		const rows = (low: string): Parameters<typeof decide>[3] => [[many, 'inspected'], [some, 'ok'], [{ approvals: { lt: '3' } }, 'ok'], [{ approvals: { lt: '3' } }, low]]
+		const clash = await run([decide('look', 'inspectParcel', ['approvals'], rows('inspected'), 'unique')])
+		expect(clash.concluded).toEqual({ never: 'fail', can: 'pass' })
+		const agreed = await run([decide('look', 'inspectParcel', ['approvals'], rows('ok'), 'unique')])
+		expect(agreed.concluded).toEqual({ never: 'pass', can: 'fail' })
 	}, 60_000)
 
 	it('removes it where the outcome is decided without the table', async () => {
@@ -242,7 +254,7 @@ describe('a failure outcome of a table without an answer (D568)', () => {
 		const scenario = (approvals: string): SemanticOperation => ({ op: 'create', kind: 'scenario', alias: `tmp:s${approvals}`, data: { title: approvals, given: ['開始'], when: ['看看'], then: ['結束'], demonstrates: ['tmp:look'], eventPath: { lifecycleId: 'tmp:trip', events: ['inspect'] }, examples: { inputs: ['approvals'], expects: [], rows: [{ title: 'r', source: 'requirement', values: { approvals }, expect: {} }] } } } as SemanticOperation)
 		const { engine, aliases } = await analyze([APPROVALS, failing, decide('look', 'inspectParcel', ['approvals'], [[many, 'inspected'], [some, 'ok']]), scenario('1'), scenario('5'), scenario('8')], machine({ waiting: { inspect: 'inspected' }, inspected: {} }, about('inspected')))
 		const list = await validate(engine)
-		const codes = (alias: string) => list.filter(item => item.file === `semantic/scenarios/${aliases[alias]}.json` && item.code.startsWith('example.')).map(item => [item.code, item.message.includes('the decision table lookTable has no single answer for some values')])
+		const codes = (alias: string) => list.filter(item => item.file === `semantic/scenarios/${aliases[alias]}.json` && item.code.startsWith('example.')).map(item => [item.code, item.message.includes('the decision table lookTable has no rule for some values')])
 		expect(codes('tmp:s1')).toEqual([['example.not_evaluable', true]])
 		expect(codes('tmp:s5')).toEqual([['example.mismatch', false]])
 		expect(codes('tmp:s8')).toEqual([])

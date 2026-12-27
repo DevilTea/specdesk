@@ -518,7 +518,7 @@ async function computeDerivedGuards(world: ExpressionWorld, lifecycleId: string,
 			const found: Omit<DerivedPart, 'tables'>[] = []
 			for (const outcome of selected) {
 				const boxes: StoredBox[] = []
-				const doubtful: { why: string; boxes: StoredBox[] }[] = (composed.possible.get(outcome) ?? []).map(({ table, region }) => ({ why: `the decision table ${table} has no single answer for some values`, boxes: region.map(project) }))
+				const doubtful: { why: string; boxes: StoredBox[] }[] = (composed.possible.get(outcome) ?? []).map(({ table, region }) => ({ why: `the decision table ${table} has no rule for some values`, boxes: region.map(project) }))
 				for (const box of composed.regions.get(outcome) ?? []) {
 					const silent = Object.keys(box).find(name => neverAnswered.has(name))
 					if (silent === undefined) boxes.push(project(box))
