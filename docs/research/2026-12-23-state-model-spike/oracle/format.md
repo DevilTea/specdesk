@@ -77,9 +77,9 @@
 ## 主體（第三版新增）
 - 名詞和 `lifecycle` 的 `data` 多一個可省略的 `per`：`{ lifecycleId: "<Lifecycle 的 key>" }`、`{ noun: "<名詞的 key>" }` 或 `"system"`。意思見 semantics.md §1.1。Lifecycle 的 `per` 可以指到另一份 Lifecycle，最多一層（指到的那一份自己沒有寫 `per`，或寫 `{ noun }`）。
 - `mustRun` 的 `each` 除了參數，還可以有 `{ lifecycleId: "<Lifecycle 的 key>" }`。
-- 指出主體的名詞可以是選填的。「沒有」不是一個主體：不當成主張說的那一個去問，`for` 列了它也一樣；操作這次沒有給值時照 §1.5。
+- 指出主體的名詞可以是選填的。「沒有」不是一個主體：不當成主張說的那一個去問，`for` 列了它也一樣；操作這次沒有給值、或挑到「沒有」時照 §1.5，步驟的參數或挑的值寫 `null`，不寫 `who`。
 - `truth(batch, claimKey, options, range)` 的 `range` 多兩個可省略的欄位：
-  - `subjects`：每一種主體最多幾個，預設 1。沒有 `creates` 的主體，一開始有幾個都是真的可能，所以要試 1 個到 `subjects` 個，全部成立才成立，任何一種有確定的反例就不成立；有 `creates` 的最多建立到 `subjects` 個；別的主體有關係、個數又不夠時（一開始就有任意多個，或擋下了建立的操作），`subjects` 是 1 時 `reachability` 以外的主張不會回 `holds`，2 以上要碰得到門檻（semantics.md §5.1「要放幾個主體」）。指出主體的名詞只有有限個值、`subjects` 又放得下每一個值時，這兩條都不適用，`limits` 也不列 `subjects`。
+  - `subjects`：每一種主體最多幾個，預設 1。沒有 `creates` 的主體一開始就全部都在（semantics.md §1.2），圖裡只放 `subjects` 個，沒放進來的那些，有保證的事照樣算可能做得到，所以圈裡沒有做它們就不是確定的反例，也不能當成不會再有別的主體；有 `creates` 的最多建立到 `subjects` 個；別的主體有關係、個數又不夠時（一開始就全部都在，或擋下了建立的操作），`subjects` 是 1 時 `reachability` 以外的主張不會回 `holds`，2 以上要碰得到門檻（semantics.md §5.1「要放幾個主體」）。指出主體的名詞只有有限個值、`subjects` 又放得下每一個值時，這兩條都不適用，`limits` 也不列 `subjects`。
   - `max`：`{ "<整數名詞>": 最大值 }`、`min`：同樣的寫法。超出的走法照 §5.1 的規則處理。
 - 該寫 `per` 而沒寫時（semantics.md §1.1，牽連到的定義在 §6），`truth` 回 `{ verdict: "undeclared", missing: ["<名詞>", ...] }`，列出全部該寫的。先少放資料那一段（§6）不用做，所以一律照「牽連到的都要寫」。
 - 建立主體的寫法不對時（A 級或 B 級，semantics.md §5.4），`truth` 不往下查，回 `{ verdict: "invalid", problems: [{ operation: "<操作的 key>", outcome: "<結果的 key>", problem: "<下面的名稱>" }, ...] }`。整份規格的每一個操作都檢查，和主張有沒有關係都一樣；同時也該寫 `per` 而沒寫時，回這一種。
@@ -96,6 +96,6 @@
   「由名詞指出來」是指那份 Lifecycle 寫了 `per: { noun }`。一個結果同時有好幾種時全部列出來。
 - 反例的寫法：
   - 主體編號：主張說的那一個是 `1`，其他的是 `2`、`3`…。同一種主體的編號各自算。`{ noun }` 的主體用那個名詞的值認，不用編號。
-  - `cex.start.nouns`：`"cnt"` 是第 1 個主體（或整個系統）的，`"cnt#2"` 是第 2 個的；`{ noun }` 主體的寫 `"cnt#=<值>"`。沒有 `creates` 的主體才需要；省略的照文字的規則推。`cex.start.subjects`：`{ "<Lifecycle 的 key>": 個數 }`，沒有 `creates` 的主體一開始有幾個，預設 1。
+  - `cex.start.nouns`：`"cnt"` 是第 1 個主體（或整個系統）的，`"cnt#2"` 是第 2 個的；`{ noun }` 主體的寫 `"cnt#=<值>"`。沒有 `creates` 的主體才需要；省略的照文字的規則推。`cex.start.subjects`：`{ "<Lifecycle 的 key>": 個數 }`，沒有 `creates` 的主體放了幾個，預設 1。寫出來的以外還有別的，重放判斷公平時也算進去。
   - 建立用名詞指出來的主體時，那一個已經有了而換成 `whenExists` 的結果，步驟寫換過之後的結果；主體照那個名詞的值認，是已經有的那一個。
   - 呼叫的步驟多一個 `who: { "<主體那一種的 Lifecycle 的 key>": 編號 }`。建立的操作寫新的那一個的編號。`{ noun }` 的主體寫 `who: { "<名詞的 key>": 值 }`，值就是它的編號；那個名詞已經在 `params` 或 `choices` 裡時可以省略。環境事件和 `change` 的步驟多一個 `subject: 編號`（省略是 1）。

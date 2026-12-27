@@ -1137,7 +1137,7 @@ const S = subjects => ({ subjects })
   // 靠別的主體改的共用資料：要放好幾個去查，是限定
   const k = noun('k', int(0, 9), { initial: '0', ...sys }), z = noun('z', B, { initial: false, ...per('cs') })
   tn('主體 靠共用的資料就不是確定的', [cs, k, z, op('bump', [], ok(['k', 'z']), no()), cond('bump', not(N('z'))), eff('bump', { k: plus1('k'), z: L(true) }), ...merge, cond('merge', o('gte', N('k'), L(3))), claim({ kind: 'reachability', assert: isM })], 'unfinished', S(2))
-  tn('主體 放三個就走得到', [cs, k, z, op('bump', [], ok(['k', 'z']), no()), cond('bump', not(N('z'))), eff('bump', { k: plus1('k'), z: L(true) }), ...merge, cond('merge', o('gte', N('k'), L(3))), claim({ kind: 'reachability', assert: isM })], 'unfinished', S(3)) // 有三個時走得到，只有一個時走不到：一開始有幾個都是真的可能
+  tn('主體 放三個就走得到', [cs, k, z, op('bump', [], ok(['k', 'z']), no()), cond('bump', not(N('z'))), eff('bump', { k: plus1('k'), z: L(true) }), ...merge, cond('merge', o('gte', N('k'), L(3))), claim({ kind: 'reachability', assert: isM })], { v: 'holds', len: 4 }, S(3)) // 要多少個就有多少個，不拿「也許只有一個」當反例（§1.2）
 }
 {
   // §1.1 fixed 沒有寫 per：別的主體讀到的是不知道；寫了就各有一份，或整個系統一份
@@ -1791,7 +1791,7 @@ const If = (condition, then, other) => ({ op: 'if', condition, then, else: other
   both('都知道就沒有例外', [ext, ...always.filter(z => z !== always[1]), ev1(all(ha, L(false)))], 'fails')
 }
 {
-  // §5.1「少放一個主體時兩邊要剛好相等過」，不分主體是不是由操作建立。cs 一開始就有任意多個
+  // §5.1「少放一個主體時兩邊要剛好相等過」，不分主體是不是由操作建立。cs 一開始就要多少有多少
   const cs = lc('cs', 'closed', { closed: { open: 'opened' }, opened: {} }), cnt = noun('cnt', int(0), { initial: '0', ...sys }), up = [op('open', [], ok(['cnt'], ev('cs', 'open')), no()), eff('open', { cnt: plus1('cnt') })], most = n => inv(o('lte', N('cnt'), L(n)))
   tn('一開始就有的：放一個不能說成立', [cs, cnt, ...up, most(1)], 'unfinished')
   tn('一開始就有的：最多 1 個，放兩個有反例', [cs, cnt, ...up, most(1)], { v: 'fails', len: 2 }, S(2))
@@ -1832,7 +1832,7 @@ const If = (condition, then, other) => ({ op: 'if', condition, then, else: other
   tn('挑的值指出主體，一定有', pick(T), 'holds')
 }
 {
-  // §1.2：沒有操作建立的主體一開始就有任意多個，所以保證碰到它們的操作一直做得到，還沒決定是哪一個也一樣
+  // §1.2：沒有操作建立的主體一開始就全部都在，所以保證碰到它們的操作一直做得到，還沒決定是哪一個也一樣
   const acc = noun('acc', T), pa = perN('acc'), mark = noun('mark', opt(int()), sys), cnt = noun('cnt', int(0), pa)
   const zero = (x = {}, ...more) => [acc, cnt, mark, op('close', [], ok(['mark', 'cnt'])), eff('close', { mark: { absent: true }, cnt: L(0) }), ...(x ? [must('close', x)] : []), ...more, soon(not(o('isPresent', N('mark'))))]
   for (const n of [1, 2, 3]) tn(`只透過無關的名詞碰到、沒有寫 each（${n} 個）`, zero(), 'holds', S(n))
@@ -1858,7 +1858,9 @@ const If = (condition, then, other) => ({ op: 'if', condition, then, else: other
   tn('每一個主體各自有期限，期限擋得住時間', own(timed(must('go', { within: 'PT1H', each: ['acc'] }))), 'holds', { ...S(2), tickSeconds: 1800 })
   // 有的主體一開始就做不到（沒寫 initial，任何一個值都可能）：不能說一直做得到
   const r = noun('r', B, { outside: 'fixed', ...pa })
-  tn('主體一開始的值決定做不做得到', go({ each: ['acc'] }, r, cond('go', N('r')), soon(N('flag'))), 'fails', S(2))
+  const two = b => b.map(x => x === acc ? noun('acc', E('a', 'b')) : x)
+  tn('主體一開始的值決定做不做得到，只有兩個', two(go({ each: ['acc'] }, r, cond('go', N('r')), soon(N('flag')))), 'fails', S(2)) // 兩個一開始都做不到
+  tn('主體一開始的值決定做不做得到', go({ each: ['acc'] }, r, cond('go', N('r')), soon(N('flag'))), 'unfinished', S(2)) // 沒有放進來的那些，一開始是哪個值沒有寫，不能說確定做不到（§5.3）
   const sees = noun('sees', B, { definedBy: { external: true } }), maybe = claim({ kind: 'eventually', when: N('sees'), assert: N('flag') }) // when 不知道：不會有確定的反例，只看說不說得出成立
   tn('主體一開始的值決定做不做得到，不能說成立', go({ each: ['acc'] }, sees, r, cond('go', N('r')), maybe), 'unfinished', S(2))
   tn('主體一開始是什麼都做得到，可以說成立', go({ each: ['acc'] }, sees, r, cond('go', any(N('r'), not(N('r')))), maybe), 'holds', S(2))
@@ -1930,6 +1932,9 @@ const If = (condition, then, other) => ({ op: 'if', condition, then, else: other
   has2('選填的參數用 isPresent 問有沒有值', [noun('p', opt(int())), d, op('go', ['p'], ok(['d']), no()), cond('go', all(o('isPresent', N('p')), o('lt', N('p'), L(5)))), eff('go', { d: L(true) }), any01], false)
   has2('選填的參數只用 isPresent 問', [noun('p', opt(int())), d, op('go', ['p'], ok(['d']), no()), cond('go', o('isPresent', N('p'))), eff('go', { d: L(true) }), any01], false)
   has2('選填的參數用 isPresent 問，又拿去算', [noun('p', opt(int())), d, op('go', ['p'], ok(['d']), no()), cond('go', all(o('isPresent', N('p')), o('lt', o('add', N('p'), L(1)), L(5)))), eff('go', { d: L(true) }), any01], true)
+  has2('參數和設定加 1 比', [...go(o('lt', N('p'), plus1('lvl')), lvl), any01], true)
+  has2('選填的參數和設定加 1 比，也問有沒有值', [noun('p', opt(int())), lvl, d, op('go', ['p'], ok(['d']), no()), cond('go', all(o('isPresent', N('p')), o('lt', N('p'), plus1('lvl')))), eff('go', { d: L(true) }), any01], true)
+  has2('選填的參數和設定比，也問有沒有值', [noun('p', opt(int())), lvl, d, op('go', ['p'], ok(['d']), no()), cond('go', all(o('isPresent', N('p')), o('lt', N('p'), N('lvl')))), eff('go', { d: L(true) }), any01], false)
   has2('選填的時間點用 isPresent 問', [noun('at', opt(I)), d, op('go', ['at'], ok(['d']), no()), cond('go', o('isPresent', N('at'))), eff('go', { d: L(true) }), any01], true)
   const none = [noun('p', opt(int())), d, op('go', ['p'], ok(['d']), no()), cond('go', all(o('isPresent', N('p')), not(o('isPresent', N('p'))))), eff('go', { d: L(true) }), reachC(N('d'))]
   tn('有值和沒有值都試過，走不到是確定的', none, 'fails', wide)
@@ -1948,6 +1953,10 @@ const If = (condition, then, other) => ({ op: 'if', condition, then, else: other
   const d = noun('d', B, { initial: true, ...sys }), mk = open(['d']), put = eff('open', { d: L(true) }), fine = inv(N('d'))
   tu('保證的事會超出主體個數', [cs, d, mk, put, must('open'), fine], [['open', '主體 L:cs']], S(2))
   tu('保證成功的事會超出主體個數', [cs, d, mk, put, must('open', { outcome: 'ok' }), fine], [['open', '主體 L:cs']], S(2))
+  // 沒有操作建立的：沒放進來的那些也在，它們的事做了之後的走法一樣沒有看
+  const who = t => [noun('acc', t), noun('seen', B, { initial: false, ...perN('acc') }), d, op('go', ['acc'], ok(['d', 'seen']), no()), cond('go', not(N('seen'))), eff('go', { d: L(true), seen: L(true) }), must('go', { each: ['acc'] }), fine]
+  tu('沒有放進來的主體，保證的事沒有看', who(T), [['go', '主體 N:acc']], S(2))
+  tu('主體全部放進來，保證的事都看了', who(E('a', 'b')), [], S(2))
   tu('沒有保證的事超出主體個數', [cs, d, mk, put, fine], [], S(2))
   const n = noun('n', int(0), { initial: '0', ...sys }), cap = [cs, d, n, op('open', [], ok(['d', 'n'], { creates: 'cs' }), no()), eff('open', { d: L(true), n: plus1('n') }), cond('open', o('lt', N('n'), L(2)))]
   tu('保證的事不會超出主體個數', [...cap, must('open'), fine], [], S(2))
@@ -2029,11 +2038,11 @@ const If = (condition, then, other) => ({ op: 'if', condition, then, else: other
   loose('非 fresh 的值指出新主體：沒列就不能靠', byP(undefined, [], [{ noun: 'acct' }]), true)
   loose('fresh 挑的指出新主體：不用列', byP(undefined, [], [{ noun: 'acct', fresh: true }]).map(x => x.data.key === 'open' ? { ...x, data: { ...x.data, outcomes: x.data.outcomes.map(({ whenExists, ...y }) => y) } } : x), false)
   tn('參數指出新主體：可以列主體', byP({ each: [{ lifecycleId: 'box' }] }), 'holds', S(2))
-  // 另外也碰到已經有的一個：照舊要列，指的是已經有的那一個
-  const both = x => [cs, own, d, op('open', [], ok(['d'], { creates: 'cs' }), { key: 'old', kind: 'failure', changes: ['own'] }), cond('open', N('d'), 'old'), eff('open', { d: L(true) }), eff('open', { own: L(true) }, 'old'), must('open', x), soon(all(N('d'), N('own')))]
-  loose('也碰到已經有的一個：沒列就不能靠', both(), true)
-  loose('也碰到已經有的一個：可以列', both({ each: [{ lifecycleId: 'cs' }] }), false)
-  check('也碰到已經有的一個：列了不是 B 級', !new internals.Shape(both({ each: [{ lifecycleId: 'cs' }] })).problems().length)
+  // 同一個結果改新的那一個的資料、觸發它的事件，碰到的都還是只有新的那一個：不用列，也不能列
+  inval('保證的操作建立主體，也寫它的資料：不能列', [...mk(['own'], { each: [{ lifecycleId: 'cs' }] }), done], 'each_created')
+  const evt = x => [cs, d, op('open', [], ok(['d'], { creates: 'cs', events: [{ lifecycleId: 'cs', event: 'merge', whenUnavailable: 'no' }] }), no()), eff('open', { d: L(true) }), must('open', x), done]
+  tn('保證的操作建立主體，也觸發它的事件：不用列', evt(), 'holds', S(2))
+  inval('保證的操作建立主體，也觸發它的事件：不能列', evt({ each: [{ lifecycleId: 'cs' }] }), 'each_created')
 }
 {
   // §2：eventually、recoverability 的 when 可以省略，省略就是一直成立
@@ -2051,6 +2060,134 @@ const If = (condition, then, other) => ({ op: 'if', condition, then, else: other
   tn('沒寫 when，沒有人保證建立，還沒有主體不算反例', [cs, own, open(), ...fix, mustFix, ev0(N('own'))], 'holds')
   // 其他欄位沒有因此可以省略
   tn('invariant 不看 when', [d, claim({ kind: 'invariant', assert: not(N('d')) })], 'holds')
+}
+
+{
+  // §1.2：用名詞指出來、沒有操作建立的主體，每一個合型別的值各有一個，一開始就全部都在。不拿「那一個也許不存在」當反例
+  const acc = noun('acc', T), pa = perN('acc'), flag = noun('flag', B, { initial: false, ...sys }), seen = noun('seen', B, { initial: false, ...pa }), each = { each: ['acc'] }
+  const go = (name, ...more) => [name, flag, seen, op('go', ['acc'], ok(['flag', 'seen']), no()), must('go', each), ...more]
+  const isVip = cond('go', eq(N('acc'), L('vip'))), both = eff('go', { flag: L(true), seen: L(true) })
+  for (const n of [1, 2, 3]) tn(`一定有 vip 這個主體（${n} 個）`, go(acc, isVip, both, soon(N('flag'))), 'holds', S(n))
+  tn('一定有 vip 這個主體，名詞是選填的', go(noun('acc', opt(T)), cond('go', all(o('isPresent', N('acc')), eq(N('acc'), L('vip')))), both, soon(N('flag'))), 'holds')
+  // 有操作建立的不適用：可以一直沒有人建立 vip
+  const box = Lc('box', 'n', { n: {} }, pa), taken = { key: 'taken', kind: 'failure', changes: [] }, reg = op('reg', ['acc'], ok([], { creates: 'box', whenExists: 'taken' }), taken)
+  tn('有操作建立的主體，vip 可以一直不存在', go(acc, isVip, both, box, reg, soon(N('flag'))), 'fails')
+  tn('保證會建立的，vip 最後會有', go(noun('acc', E('vip', 'b')), isVip, both, box, reg, must('reg', each), soon(N('flag'))), 'holds', S(2))
+  // 用不到相關的資料也一樣：開得起來的只有一種主體，隨時都有
+  const off = [op('off', [], ok(['flag'])), eff('off', { flag: L(false) })], back = claim({ kind: 'recoverability', when: L(true), assert: N('flag') })
+  tn('隨時有主體可以用，回得去', [acc, flag, seen, op('go', ['acc'], ok(['flag', 'seen'])), both, ...off, back], 'holds')
+  // 每一個各做一次：放得下的都做過了，還有別的沒做，不是公平的圈；也不能靠放得下的說成立
+  const once = (name, ...more) => go(name, cond('go', not(N('seen'))), eff('go', { flag: N('flag'), seen: L(true) }), ...more, soon(N('flag')))
+  for (const n of [1, 2, 3]) tn(`每一個主體各做一次（${n} 個）`, once(acc), 'unfinished', S(n))
+  tn('每一個主體各做一次，名詞是整數', once(noun('acc', int())), 'unfinished', S(2))
+  tn('每一個主體各做一次，只有兩個', once(noun('acc', E('a', 'b'))), 'fails', S(2))
+  tn('每一個主體各做一次，只有兩個、放一個', once(noun('acc', E('a', 'b'))), 'unfinished', S(1))
+  tn('每一個主體各做一次，沒有保證', once(acc).filter(x => !x.data.anchors?.some(a => a.kind === 'mustRun')), 'fails', S(2))
+  // 沒有參數指出來的，each 列 Lifecycle：一樣
+  const freeOnce = name => [name, flag, seen, box, op('go', [], ok(['flag', 'seen']), no()), cond('go', not(N('seen'))), eff('go', { flag: N('flag'), seen: L(true) }), must('go', { each: [{ lifecycleId: 'box' }] }), soon(N('flag'))]
+  tn('每一個主體各做一次，沒有參數', freeOnce(acc), 'unfinished', S(2))
+  tn('每一個主體各做一次，沒有參數，只有兩個', freeOnce(noun('acc', E('a', 'b'))), 'fails', S(2))
+  // 做了什麼都沒變的主體，和沒有碰過相同，不會把位置佔滿
+  tn('別的主體試過、什麼都沒變，vip 還是在', go(acc, isVip, cond('go', not(N('stop'))), noun('stop', B, { initial: false, ...pa }), both, soon(N('flag'))), 'holds', S(2))
+  // 和主張無關的資料每一圈都不同，不影響圈會不會重複
+  const tick = noun('tick', int(0), { initial: '0', ...pa }), ring = [acc, flag, tick, op('go', ['acc'], ok(['tick'])), eff('go', { tick: plus1('tick') }), op('set', [], ok(['flag'])), eff('set', { flag: L(true) })]
+  rn('重放：無關的主體資料一直變', [...ring, claim({ kind: 'eventually', when: L(true), assert: all(N('flag'), not(hap('set'))) })], { start: { nouns: { flag: false }, for: {} }, steps: [], loop: [{ kind: 'call', operation: 'go', params: { acc: 'x' }, choices: {}, outcome: 'ok' }] }, true)
+  // 和主張無關、可是別的操作讀得到的，照樣要記：做過一次就不能再做
+  const once2 = [acc, flag, seen, op('go', ['acc'], ok(['seen']), no()), cond('go', not(N('seen'))), eff('go', { seen: L(true) }), must('go', each), op('set', [], ok(['flag'])), eff('set', { flag: L(true) })]
+  tn('無關的操作讀得到的資料照樣記', [...once2, claim({ kind: 'eventually', when: hap('go', 'ok'), assert: N('flag') })], 'fails', S(2)) // 主張說的是 go 碰到的那一個，別的主體做不做沒有關係
+  tn('無關的操作的保證，沒放進來的不用看', [...once2, soon(N('flag'))], 'fails', S(2)) // 不相關的操作的保證不放（§6）
+  // 重放也要當成還有別的主體；有限個時每一個都要看
+  const did = v => ({ kind: 'call', operation: 'go', params: { acc: v }, choices: {}, outcome: 'ok' }), lap = (...ids) => ({ start: { nouns: { flag: false }, for: {} }, steps: ids.map(did), loop: [] })
+  rn('重放：做過的那一個以外還有別的主體', once(acc), lap('x', 'y'), false)
+  rn('重放：只有兩個，都做過了', once(noun('acc', E('a', 'b'))), lap('a', 'b'), true)
+  rn('重放：只有兩個，還有一個沒做', once(noun('acc', E('a', 'b'))), lap('a'), false)
+  rn('重放：vip 一直做得到', go(acc, isVip, both, soon(N('flag'))), lap(), false)
+  // 不用名詞指出來的，要多少個就有多少個
+  const own = noun('own', B, { initial: false, ...per('cs') }), forL = (...more) => [cs, flag, own, op('go', [], ok(['flag', 'own']), no()), cond('go', not(N('own'))), must('go', { each: [{ lifecycleId: 'cs' }] }), ...more, soon(N('flag'))]
+  for (const n of [1, 2, 3]) tn(`Lifecycle 的主體各做一次（${n} 個）`, forL(eff('go', { flag: N('flag'), own: L(true) })), 'unfinished', S(n))
+  tn('Lifecycle 的主體，有一個做了就好', forL(eff('go', { flag: L(true), own: L(true) })), 'holds', S(2))
+  // 只和主張說的那一個有關時，別的主體做不做不影響
+  const fixed = noun('fixed', B, { initial: false, ...pa }), stuck = noun('stuck', B, { initial: true, ...pa }), fix = (v, ...more) => [acc, fixed, { ...stuck, data: { ...stuck.data, initial: v } }, op('fix', ['acc'], ok(['fixed']), no()), eff('fix', { fixed: L(true) }), cond('fix', not(N('stuck'))), must('fix', each), soon(N('fixed'))]
+  for (const n of [1, 2]) { tn(`只和自己有關，卡住了（${n} 個）`, fix(true), 'fails', S(n)); tn(`只和自己有關，沒有卡住（${n} 個）`, fix(false), 'holds', S(n)) }
+  // 期限：不管還沒碰過的是哪一個，只要有一個到期，時間就被擋住
+  const timed = (...more) => [acc, flag, seen, noun('now', I, { outside: 'increasing' }), noun('at', opt(I), { initial: null, ...sys }), op('start', [], ok(['at']), no()), cond('start', not(o('isPresent', N('at')))), eff('start', { at: N('now') }), op('go', ['acc'], ok(['flag', 'seen']), no()), both, isVip, must('go', { within: 'PT1H', ...each }), ...more, inv(any(N('flag'), not(o('isPresent', N('at'))), o('lte', N('now'), o('add', N('at'), D('PT1H')))))]
+  tn('vip 到期擋得住時間', timed(), 'holds', { tickSeconds: 1800 })
+  tn('vip 不一定有人建立，擋不住時間', timed(box, reg), 'fails', { tickSeconds: 1800 })
+  // 有一個主體選得到成功（vip），選到失敗的就不算做了（§3.2）
+  const w = noun('w', B, { initial: false, ...sys }), lose = (...more) => [acc, flag, seen, w, op('go', ['acc'], ok(['flag', 'seen']), no({ changes: ['w', 'seen'] })), isVip, both, eff('go', { w: L(true), seen: L(true) }, 'no'), must('go'), ...more, soon(N('flag'))]
+  tn('有一個主體選得到成功，別的失敗不算做了', lose(), 'holds')
+  tn('那一個不一定有人建立，別的失敗就算做了', lose(box, reg), 'fails')
+  // 每次都換一個主體試：每一個各自保證成功，不等於總有一次成功；每一個都各自保證會試，才是
+  const lost = { key: 'lost', kind: 'failure', source: 'environment', changes: [] }, pay = (...more) => [acc, flag, seen, op('go', ['acc'], ok(['flag', 'seen']), lost), both, must('go', { outcome: 'ok', ...each }), ...more, soon(N('flag'))]
+  tn('每一個主體各自保證成功，也各自保證會試', pay(must('go', each)), 'holds')
+  // 挑的值指出主體，這一個挑不到、別的挑得到：對這一個就是做不到
+  const pick = (...more) => [acc, seen, op('go', [], ok(['seen'], { choices: [{ noun: 'acc' }] })), eff('go', { seen: L(true) }), must('go', { each: [{ lifecycleId: 'box' }] }), box, ...more, soon(N('seen'))]
+  tn('挑的值指出主體，挑不到自己', pick(choice('go', eq(N('acc'), L('vip')))), 'fails')
+  tn('挑的值指出主體，挑得到自己', pick(), 'holds')
+}
+{
+  // §1.5：指出主體的參數、挑的值沒有值，這次呼叫就沒有那一種主體。最後的結果沒有用到它時照舊確定
+  const acc = noun('acc', opt(T)), pa = perN('acc'), flag = noun('flag', B, { initial: true, ...sys }), d = noun('d', B, { initial: false, ...sys }), seen = noun('seen', B, { initial: false, ...pa }), fine = inv(N('flag')), given = o('isPresent', N('acc'))
+  const box = Lc('account', 'active', { active: { close: 'closed' }, closed: { reopen: 'active' } }, pa), none = { key: 'none', kind: 'failure', changes: ['d'] }, act = eff('go', { flag: L(true), seen: L(true) })
+  const go = (...more) => [acc, flag, d, seen, op('go', ['acc'], none, no(), ok(['flag', 'seen'])), act, eff('go', { d: L(true) }, 'none'), ...more], need = cond('go', given, 'none')
+  tn('先檢查有沒有給，之後都知道', go(need, fine), 'holds')
+  tn('沒有檢查有沒有給', go(fine), 'unfinished')
+  tn('沒有給時回一個失敗，是確定的', go(need, reachC(N('d'))), { v: 'holds', len: 1 })
+  // 讀到它的資料是不知道：前面的失敗已經決定了，後面的不用看；反過來就不確定
+  const later = cond('go', not(N('seen')), 'no'), order = x => x.map(y => y.data.key !== 'go' ? y : { ...y, data: { ...y.data, outcomes: [y.data.outcomes[1], y.data.outcomes[0], y.data.outcomes[2]] } })
+  tn('前面的失敗已經決定了，後面的條件讀到它', go(need, later, reachC(N('d'))), { v: 'holds', len: 1 })
+  tn('前面的條件讀到它，後面的失敗不確定', order(go(need, later, reachC(N('d')))), 'unfinished')
+  tn('前面的條件讀到它，兩種結果都不影響主張', order(go(need, later, fine)), 'holds', S(2))
+  tn('條件讀到它之前已經決定了', go(cond('go', any(not(given), N('seen'), not(N('seen'))), 'none'), cond('go', given, 'no'), inv(not(N('d')))), 'holds', S(2))
+  tn('條件先讀到它', go(cond('go', any(N('seen'), not(N('seen')), not(given)), 'none'), cond('go', given, 'no'), inv(not(N('d')))), 'unfinished', S(2))
+  // 狀態也是資料：就算每一種狀態都換成同一個結果，仍然不知道
+  const shut = (event, ...more) => [acc, flag, d, box, op('go', ['acc'], { key: 'none', kind: 'failure', changes: ['d'] }, ok([], { events: [{ lifecycleId: 'account', event, whenUnavailable: 'none' }] })), eff('go', { d: L(true) }, 'none'), op('re', ['acc'], no(), ok([], { events: [{ lifecycleId: 'account', event: 'reopen', whenUnavailable: 'no' }] })), ...more]
+  tn('觸發它的事件', shut('close', cond('go', not(given), 'none'), cond('re', given), reachC(N('d'))), { v: 'holds', len: 1 })
+  tn('觸發它的事件，沒有先檢查', shut('close', cond('re', given), fine), 'unfinished')
+  // 給了就回 no，所以 none 只可能是沒有給的那一次
+  const blindEv = event => [acc, d, box, op('go', ['acc'], no(), { key: 'none', kind: 'failure', changes: ['d'] }, ok([], { events: [{ lifecycleId: 'account', event, whenUnavailable: 'none' }] })), eff('go', { d: L(true) }, 'none'), cond('go', not(given)), op('re', ['acc'], no(), ok([], { events: ['close', 'reopen'].map(event => ({ lifecycleId: 'account', event, whenUnavailable: 'no' })) })), cond('re', given), reachC(N('d'))]
+  tn('沒有給時，事件在一開始的狀態不可用，也不確定', blindEv('reopen'), 'unfinished', S(2))
+  tn('沒有給時，事件在每一種狀態都不可用，也不確定', blindEv('burn'), 'unfinished', S(2))
+  // effect 讀到它：不知道；用不到它的資料就是確定的
+  const copy = v => [acc, d, seen, op('go', ['acc'], ok(['d'])), eff('go', { d: v }), op('mark', ['acc'], no(), ok(['seen'])), cond('mark', given), eff('mark', { seen: L(true) })]
+  tn('effect 讀到它的資料', [...copy(N('seen')), inv(any(N('d'), not(N('d'))))], 'unfinished', S(2))
+  tn('effect 讀到它的資料，先看有沒有給', [...copy(If(given, N('seen'), L(false))), inv(any(N('d'), not(N('d'))))], 'holds', S(2))
+  // 建立它：沒有給就不知道建立的是誰；先檢查就沒事。還沒有任何主體時，沒有給的那一次照樣可以呼叫
+  const mk = (...more) => [acc, flag, d, box, op('go', ['acc'], none, { key: 'taken', kind: 'failure', changes: [] }, ok(['flag'], { creates: 'account', whenExists: 'taken' })), eff('go', { flag: L(true) }), eff('go', { d: L(true) }, 'none'), ...more]
+  tn('建立它，沒有檢查有沒有給', mk(fine), 'unfinished')
+  tn('建立它，先檢查有沒有給', mk(need, fine), 'holds', S(2))
+  const still = b => b.map(x => x === box ? Lc('account', 'active', { active: {} }, pa) : x), isNew = [cond('go', st('account', 'active'), 'none'), inv(not(N('d')))]
+  tn('建立它，讀到新主體的狀態也是不知道', still(mk(...isNew)), 'unfinished', S(2))
+  tn('建立它，一定有給，讀到的就是新主體的狀態', still(mk(...isNew)).map(x => x === acc ? noun('acc', T) : x), 'holds', S(2))
+  // 建立的操作沒有給時，條件讀到的不是新主體的初始狀態
+  const blindMk = [acc, d, box, op('go', ['acc'], no(), { key: 'none', kind: 'failure', changes: ['d'] }, { key: 'taken', kind: 'failure', changes: [] }, ok([], { creates: 'account', whenExists: 'taken' })), eff('go', { d: L(true) }, 'none'), cond('go', not(given)), cond('go', not(st('account', 'active')), 'none'), reachC(N('d'))]
+  tn('建立它，沒有給時讀到狀態的條件不確定', blindMk, 'unfinished', S(2))
+  rn('重放：建立它，沒有給時讀到狀態的條件不確定', blindMk, { start: { nouns: { d: false }, for: {} }, steps: [{ kind: 'call', operation: 'go', params: { acc: null }, choices: {}, outcome: 'none' }] }, false)
+  rn('重放：建立它，沒有給時不是「已經有了」', mk(reachC(N('flag'))), { start: { nouns: { flag: true, d: false }, for: {} }, steps: [{ kind: 'call', operation: 'go', params: { acc: null }, choices: {}, outcome: 'taken' }] }, false)
+  rn('重放：沒有給、沒有檢查，結果用到它', go(reachC(N('flag'))), { start: { nouns: { flag: true, d: false }, for: {} }, steps: [{ kind: 'call', operation: 'go', params: { acc: null }, choices: {}, outcome: 'ok' }] }, false)
+  tn('還沒有主體，沒有給的那一次照樣可以呼叫', [acc, d, seen, box, op('go', ['acc'], none, ok(['seen'])), eff('go', { seen: L(true) }), eff('go', { d: L(true) }, 'none'), need, op('mk', ['acc'], no(), ok([], { creates: 'account', whenExists: 'no' })), cond('mk', L(false)), reachC(N('d'))], { v: 'holds', len: 1 })
+  // 挑的值沒有值，也一樣
+  const pick = (changes, ...more) => [acc, flag, seen, op('go', [], ok(changes, { choices: [{ noun: 'acc' }] }), { key: 'alt', kind: 'failure', source: 'environment', changes: ['seen'], choices: [{ noun: 'acc' }] }), eff('go', { flag: L(true), ...(changes.includes('seen') ? { seen: L(true) } : {}) }), eff('go', { seen: L(true) }, 'alt'), choice('go', given, 'alt'), ...more, fine]
+  tn('挑的值沒有值，結果沒有用到它', pick(['flag']), 'holds')
+  tn('挑的值沒有值，結果用到它', pick(['flag', 'seen']), 'unfinished')
+  tn('挑的值限制一定要有', pick(['flag', 'seen'], choice('go', given)), 'holds')
+  // 選到的結果不挑這個值：碰到的是其中一個主體，不是沒有主體
+  tn('選到的結果不挑，碰到的還是其中一個', [acc, flag, seen, op('go', [], no({ changes: ['seen', 'flag'] }), ok([], { choices: [{ noun: 'acc' }] })), cond('go', L(false)), eff('go', { seen: L(true), flag: L(true) }, 'no'), fine], 'holds')
+  // happens 不算對任何一個主體做的；for 不問「沒有」那一組
+  const only = [acc, d, seen, op('go', ['acc'], no(), ok(['d']), { key: 'use', kind: 'failure', changes: ['seen'] }), cond('go', not(given)), eff('go', { d: L(true) }), eff('go', { seen: L(true) }, 'use')]
+  const never = x => claim({ kind: 'absence', after: L(true), never: hap('go', 'ok'), ...x })
+  tn('沒有給的那一次，不算對主張說的主體做的', [...only, never({})], 'holds')
+  tn('沒有給的那一次，不算對 for 的主體做的', [...only, never({ for: ['acc'] })], 'holds')
+  tn('有給的那一次，算對那個主體做的', [...only.map(x => x.data.anchors?.[0].kind === 'condition' ? cond('go', given) : x), never({ for: ['acc'] })], 'fails')
+  // 保證：沒有主體的那一次不算任何一個主體的事
+  const bx = { each: [{ lifecycleId: 'account' }] }, each = x => [acc, d, seen, box, op('go', ['acc'], no(), ok(['seen'])), eff('go', { seen: L(true) }), cond('go', given), must('go', x), soon(N('seen'))]
+  tn('保證列了主體，沒有給的那一次不算', each(bx), 'holds')
+  // none 只有沒有給時才會發生：列主體時不是任何一個主體的事；列參數時「沒有」是參數的一個值，自己是一件事（§3.1）
+  const lone = x => [acc, d, seen, box, op('go', ['acc'], none, ok(['seen'])), eff('go', { d: L(true) }, 'none'), eff('go', { seen: L(true) }), need, must('go', x), soon(N('d'))]
+  const two = b => b.map(x => x === acc ? noun('acc', { ...E('a', 'b'), optional: true }) : x)
+  tn('保證列了主體，只有沒有給時才會做的，沒有人保證', two(lone(bx)), 'fails')
+  tn('保證列了主體，只有沒有給時才會做的，主體有無限多個', lone(bx), 'unfinished') // 每一個都要做，圈裡做不完（§5.3）
+  tn('保證列了參數，沒有給也是一件事', lone({ each: ['acc'] }), 'holds')
 }
 
 // ═══ 名字多準備 2 個有沒有差（和多準備 0、1 個比）═══
