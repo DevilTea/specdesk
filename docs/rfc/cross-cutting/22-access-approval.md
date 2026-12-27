@@ -19,6 +19,7 @@
 - **核准自己的變更**〔共識：D23〕：做成 Workspace 設定。預設允許，團隊可以改成「核准人必須不是作者」。2026-11-20 起套用在每一次核准上（D124）。
   - 〔共識：D178〕**作者依分類判斷**：在某個分類裡寫過資源的人，才算那個分類的作者。例如兩個人合寫一個變更集，一人寫 Rule、一人寫 View，設定成嚴格時仍然可以互相核准對方寫的分類。
     - 〔共識：D541〕從備份重建變更集時，備份裡有資料庫不知道的寫入，備份列出的寫入者都算作改到的每個分類的作者（[23](23-git-team-server.md) §3 第 7 點）。
+    - 〔共識：D543〕資料庫比本機的 Git 舊時，寫入者和分類照內部 commit 寫的補進來，照樣只算寫過的那些分類的作者（§4.1、[23](23-git-team-server.md) §6）。
   - 〔共識：D85〕token 寫的內容算擁有者寫的，所以指揮 Agent 撰寫的人也算作者。
 
 ### 1.1 權限和職責〔共識：D122〕
@@ -261,6 +262,7 @@ Specdesk-Merged-By: 林小美 <account:0192…>
   - `change-set` 和 `merge-change-set` 的最後一行是 `Specdesk-Signature`，服務對這個 merge commit 的 HMAC 簽章（D216）；
   - `archive`：系統歸檔（D74），沒有人的欄位；最後一行也是 `Specdesk-Signature`，分支合併時才認得出是服務產生的〔推得：D180、D216，見 [23](23-git-team-server.md) §5.1〕；
   - `change-set-backup`：變更集的遠端備份（D87），帶 `Change-Set`、`Target`、`Created-By`，以及 `Title`、`Author`（每位寫入者一行）、`Base`（D184）。還沒解的衝突每個一行 `Specdesk-Conflict: <我方版本的 commit> <Workspace 內的路徑>`，那個 commit 也是備份 commit 的 parent 之一〔推得：D87、D176，見 [23](23-git-team-server.md) §3〕。`Specdesk-Sequence` 記備份當時的寫入序號（D182）。~~變更集裡的 Lifecycle 改名紀錄每次一行 `Specdesk-Lifecycle-Rename: <JSON>`（Lifecycle ID、`renames`、改名前後的 `model` digest，以及那次寫入的序號 `writeSequence`；序號遞增而且不超過 `Specdesk-Sequence`〔推得：D182、D299〕），依改名順序排列，還原時一起復原；沒有這行的備份照樣讀得到〔共識：D299〕。~~ 2026-12-07 由 D323 拿掉：Lifecycle 改名不需要改名紀錄，備份沒有這一行〔共識：D323〕。合併變更集的備份另外帶 `Source` 和 `Source-Commit`，來源 commit 也是備份 commit 的 parent 之一〔推得：D128、D184〕。最後一行是 `Specdesk-Signature`，服務對這個備份的 HMAC 簽章（D210）。
+  - `change-set-write`：變更集在服務的 clone 裡的內部 commit，包括每次寫入、解衝突，以及把內容重做成一個 commit 的同步、改目標、還原和重建〔共識：D543〕。帶 `Change-Set` 和 `Author`，寫法是 `Specdesk-Author: <account:0192…> via agent-token:0193… for config,ui`：只寫帳號 ID 和管道，不寫顯示名稱；`for` 是這個人寫過的分類，`*` 是不知道寫過哪些分類（D184）。重做成一個 commit 時列出到那時為止的每一位寫入者。資料庫比 Git 舊時照它補寫入紀錄（[23](23-git-team-server.md) §6）。這些 commit 不進目標分支，merge 時另外產生 squash commit（D86），格式不變；備份的 parent 是它們，所以會跟著備份推到遠端。
 - **身分**（D129）：寫成「顯示名稱 `<account:內部 ID>`」。透過 token 時加上 `via agent-token:ID` 或 `via personal-token:ID`；在 Workbench 登入操作時不加（D85）。
   - 寫顯示名稱，查 Git 歷史時看得懂，離開平台也看得懂。代價是名稱會永久留在歷史裡，和 D75 一樣無法抹除。
   - 不寫 email；不寫 token 名稱，因為名稱可以改，也可能透露用途。

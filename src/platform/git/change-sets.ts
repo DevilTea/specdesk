@@ -305,6 +305,12 @@ export async function objectSize(session: GitSession, cwd: string, object: strin
 	return result.ok ? Number(result.stdout.trim()) : undefined
 }
 
+/** 從 `head` 沿第一個 parent 往回、不包括 `known` 和它們的祖先的 commit，新的在前，最多 `limit` 個。 */
+export async function firstParentCommits(session: GitSession, cwd: string, head: string, known: readonly string[], limit: number): Promise<readonly string[]> {
+	const listed = check('list the change set commits', await session.run(['rev-list', '--first-parent', `--max-count=${limit}`, head, ...known.map(commit => `^${commit}`)], { cwd }))
+	return listed.split('\n').map(line => line.trim()).filter(isCommitId)
+}
+
 /** 一個 commit 的訊息。 */
 export async function commitMessage(session: GitSession, cwd: string, commit: string): Promise<string> {
 	return check('read a commit', await session.run(['show', '-s', '--format=%B', commit], { cwd }))

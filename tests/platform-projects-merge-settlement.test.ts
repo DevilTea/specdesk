@@ -392,7 +392,7 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		expect(await quietly(() => refusal(h.merges.merge(h.projectId, changeSet.id, h.admin)))).toMatchObject({ code: 'merge.push_rejected' })
 		await protect.remove()
 		const dangling = git(h.clone, 'cat-file', '--batch-all-objects', '--batch-check').split('\n').map(line => /^([0-9a-f]{40}) commit /u.exec(line)?.[1]).filter((value): value is string => value !== undefined)
-		const squash = dangling.find(commit => git(h.clone, 'show', '-s', '--format=%B', commit).includes(`Specdesk-Change-Set: ${changeSet.id}`))!
+		const squash = dangling.find(commit => git(h.clone, 'show', '-s', '--format=%B', commit).includes(`Specdesk-Kind: change-set\nSpecdesk-Change-Set: ${changeSet.id}\n`))!
 		const raw = git(h.clone, 'cat-file', 'commit', squash)
 		const message = raw.slice(raw.indexOf('\n\n') + 2)
 		const tree = git(h.clone, 'rev-parse', `${squash}^{tree}`).trim()
