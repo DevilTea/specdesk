@@ -107,6 +107,12 @@ owner 在 2026-12-07 採用盤點（[bedrock-inventory.md](bedrock-inventory.md)
 - **mutation**：~~expression 不是 mutation 的 target（照 owner 指定的兩個 target：lifecycle、decision）。~~ W-03b1 起 expression 是 mutation 的第三個 target（D325）：`stryker.expression.config.json` mutate `src/expression` 和 core 的格點、純量型別、單位（`src/core/lattice.ts`、`scalar.ts`、`unit.ts`），跑 expression 和 core 的測試；門檻和 concurrency 和另外兩個 target 相同。
 - **spike**：[docs/research/2026-12-07-order-payment-spike/](../research/2026-12-07-order-payment-spike/README.md)，結論都是提案〔待討論〕。
 
+## bedrock/transitions
+
+- **`bedrock/transitions`**：狀態模型的引擎裡不認得規格的那一半（D344、D553，[plan/state-model](../plan/state-model.md) §3.3）：給起點和下一步，走過狀態，回答四種主張。API 見 [packages/bedrock/docs/transitions/README.md](../../packages/bedrock/docs/transitions/README.md)。`eventually` 和保證留到 4b。
+- 第四份 tsdown 建置，輸出 `dist/transitions`，不用 core，也不依賴其他模組。coverage 門檻和其他模組相同。
+- 還不是 mutation 的 target；隨機對照的測試（`random.unit.test.ts`）每次都跑。
+
 ## 來源
 
 | 項目 | 值 |
