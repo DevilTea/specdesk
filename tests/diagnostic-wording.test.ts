@@ -81,7 +81,7 @@ describe('messages with the inputs of a counterexample', () => {
 
 	it('shows the enum value of a decision table output as it is written', async () => {
 		const table = rule('tmp:t', { decisionTable: { key: 'pay', inputs: ['stock'], outputs: [{ key: 'way', type: { type: 'enum', values: ['card', 'cash'] } }], hitPolicy: 'unique', rules: [{ key: 'some', when: { stock: { gte: '1' } }, then: { way: 'card' } }, { key: 'none', when: { stock: '0' }, then: { way: 'cash' } }] } })
-		const item = one(await workspace([noun('stock'), table, property({ holds: op('not', op('eq', { output: 'pay.way' }, { literal: { type: 'enum', value: 'cash' } })) })]), 'property.counterexample')
+		const item = one(await workspace([noun('stock'), table, formula({ op: 'if', condition: op('eq', { output: 'pay.way' }, { literal: { type: 'enum', value: 'cash' } }), then: int('9'), else: int('0') }, { type: 'integer', min: '0', max: '1' })]), 'formula.result_out_of_range')
 		expect(item.message).toContain(':"cash"')
 		expect(item.message).not.toMatch(COMPILED)
 	})

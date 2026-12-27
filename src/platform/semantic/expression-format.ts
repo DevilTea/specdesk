@@ -174,6 +174,8 @@ export type WalkContext = Readonly<{
 	 * `holds` 讀第二組輸入，D361），換成的定義照樣帶。`inItem` 是引用在逐筆求值的地方。
 	 */
 	substitute?: (noun: string, run: unknown, inItem: boolean) => unknown
+	/** `{ output }` 換成讀公式還是名詞（預設）：由表的輸入算出的輸出是公式（D542，`expression-compile.ts` 的 `extra.outputs`）。 */
+	computedOutput?: (output: string) => boolean
 	/** `{ state, in }`（D463）換成什麼：編譯時換成那個狀態變數的 `in`（`expression-compile.ts`）；沒給時換成只為了形狀檢查的佔位。 */
 	state?: (reference: ExpressionReference) => unknown
 }>
@@ -280,7 +282,7 @@ export function walkNode(value: unknown, path: string, context: WalkContext, ite
 			if (kind === 'output') {
 				const { output: _output, ...rest } = value
 				void _output
-				return { ...rest, noun: refName(context, 'output', id) }
+				return { ...rest, [context.computedOutput?.(id) ? 'formula' : 'noun']: refName(context, 'output', id) }
 			}
 			if (kind === 'noun') {
 				const substituted = context.substitute?.(id, value.run, items !== undefined)

@@ -28,6 +28,7 @@ Use a table when an answer depends on a combination of conditions and every comb
 - **Hit policy**: `unique` when each input has one rule; prefer it, because it finds contradictions. `first` when the order means priority. `deny-overrides` when one answer always wins (`deny: { output, values }`).
 - **`infeasible`** declares combinations that cannot happen, each with a `why` that is true in the domain, also when another Rule is what makes them impossible: tables do not read each other's Rules. It is not a way to hide a gap.
 - **`why`** on a rule gives its reason.
+- **Reading an output elsewhere**: a formula or a Predicate is checked on its own for every value of the output's type, also combinations that the table never gives. If `formula.result_out_of_range` names such a combination, say in the formula what it gives there, or widen its type. A property is checked with what the table decides (calculations.md).
 - **`guards`** let a table decide a conditional event of a Lifecycle; `"guards": [{ "event": "pay", "output": "accepted", "values": [true] }]`, and the Rule needs a `condition` anchor on that event. When an operation triggers the event, decide the operation's outcome instead.
 
 A second table that reads the first, and a column that may be left out:
