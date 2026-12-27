@@ -107,7 +107,7 @@ describe.each(TEST_DATABASE_KINDS)('rebuilding change sets from their backups on
 		expect(error).toMatchObject({ code: 'approval.self_approval' })
 	}
 
-	it.each([{ interrupted: false }, { interrupted: true }])('refuses the approval of a writer the database did not know (stopped before the database recorded the rebuild: $interrupted; D541, D23, D178)', async ({ interrupted }) => {
+	it.each([{ interrupted: false }, { interrupted: 'before recording the rebuild' }, { interrupted: 'right after creating the refs' }])('refuses the approval of a writer the database did not know (stopped: $interrupted; D541, D23, D178)', async ({ interrupted }) => {
 		const { h, member } = await strict()
 		const writer = await member()
 		const reviewer = await member()
@@ -120,8 +120,19 @@ describe.each(TEST_DATABASE_KINDS)('rebuilding change sets from their backups on
 		await restoreDatabase()
 		expect(await authorsOf(h, id)).toEqual({ [h.admin.accountId]: ['config'] })
 
-		if (interrupted) vi.spyOn(store, 'recordRebuilt').mockRejectedValueOnce(new Error('simulated crash'))
+		if (interrupted === 'before recording the rebuild') vi.spyOn(store, 'recordRebuilt').mockRejectedValueOnce(new Error('simulated crash'))
+		// ref 建好之後的下一個資料庫動作就中斷：寫入者要在建立 ref 之前就記好。
+		let recorded = 0
+		const recordAuthors = store.recordAuthors.bind(store)
+		const recording = vi.spyOn(store, 'recordAuthors').mockImplementation(async (...args) => {
+			if (interrupted === 'right after creating the refs' && git(h.clone, 'for-each-ref', refOf(id)) !== '') throw new Error('simulated crash')
+			recorded++
+			return recordAuthors(...args)
+		})
+		if (interrupted === 'right after creating the refs') vi.spyOn(store, 'recordRebuilt').mockRejectedValueOnce(new Error('simulated crash'))
 		await loseDataDirectory(h)
+		expect(recorded).toBeGreaterThan(0)
+		recording.mockRestore()
 		if (interrupted) await quietly(() => h.fetcher.fetchNow(h.projectId))
 		else expect(await store.get(h.projectId, id)).toMatchObject({ state: 'open', draft: true, contentLostAt: null })
 		expect((await h.service.get(h.projectId, id, h.admin)).changedPaths).toContain('workspace.json')
@@ -206,6 +217,54 @@ describe.each(TEST_DATABASE_KINDS)('rebuilding change sets from their backups on
 		expect((await approveAs(h, id, await member())).evaluation.satisfied).toBe(true)
 	}, GIT_HEAVY_MS)
 
+	it('continues from the sequence of the local backup, so a writer is still known after the database is restored twice (D541, D210)', async () => {
+		const { h, member } = await strict()
+		const { id } = await h.service.open(h.projectId, { title: '資料庫還原兩次' }, h.admin)
+		await writeNote(h, id, h.admin)
+		await backedUp(h, id)
+		const restoreFirst = await databaseBackup(id)
+		for (const name of ['第二次', '第三次', '第四次']) {
+			await h.service.write(h.projectId, id, h.admin, { categories: ['config'], run: engine => renameNote(engine, name) })
+			await backedUp(h, id)
+		}
+		const newest = (await store.get(h.projectId, id))!.writeSequence
+		const restoreSecond = await databaseBackup(id)
+		await restoreFirst()
+		await catchUp(h)
+		expect((await store.get(h.projectId, id))!.writeSequence).toBe(newest + 1)
+
+		const writer = await member()
+		await writeSettings(h, id, writer)
+		await backedUp(h, id)
+		await restoreSecond()
+		await catchUp(h)
+		await h.service.markReady(h.projectId, id, h.admin)
+		await expectSelfApprovalRefused(h, id, writer)
+		expect((await authorsOf(h, id))[writer.accountId]).toEqual(['*'])
+	}, GIT_HEAVY_MS)
+
+	it('does not take an old backup pushed back for the newest one after the database is restored (D210, D541)', async () => {
+		const { h } = await strict()
+		const { id } = await h.service.open(h.projectId, { title: '舊的備份被推回去' }, h.admin)
+		await writeNote(h, id, h.admin)
+		await backedUp(h, id)
+		const restoreDatabase = await databaseBackup(id)
+		let old = ''
+		for (const name of ['第二次', '第三次', '第四次']) {
+			await h.service.write(h.projectId, id, h.admin, { categories: ['config'], run: engine => renameNote(engine, name) })
+			old = await backedUp(h, id)
+		}
+		await restoreDatabase()
+		await catchUp(h)
+		await h.service.write(h.projectId, id, h.admin, { categories: ['config'], run: engine => renameNote(engine, '最新的') })
+		expect(await backedUp(h, id)).not.toBe(old)
+		git(h.remote.path, 'update-ref', refOf(id), old)
+		await loseDataDirectory(h)
+		// 不默默採用舊的：標出分歧和內容丟失，由人決定。
+		expect(await store.get(h.projectId, id)).toMatchObject({ backupDivergedCommit: old })
+		expect((await store.get(h.projectId, id))!.contentLostAt).not.toBeNull()
+	}, GIT_HEAVY_MS)
+
 	it('keeps the recorded categories when only one interrupted write is caught up (D541, D178)', async () => {
 		const { h, member } = await strict()
 		const writer = await member()
@@ -277,6 +336,43 @@ describe.each(TEST_DATABASE_KINDS)('rebuilding change sets from their backups on
 		if (restarted) await restart()
 		else await quietly(() => h.fetcher.fetchNow(h.projectId))
 		await merged()
+	}, GIT_HEAVY_MS)
+
+	it('keeps the local content while a merge result is unknown, even when the remote has a newer backup of its own (D541, D210)', async () => {
+		const h = await harness()
+		const { id } = await h.service.open(h.projectId, { title: '遠端的備份比較新' }, h.admin)
+		await writeNote(h, id, h.admin)
+		await backedUp(h, id)
+		const old = (await store.get(h.projectId, id))!
+		const restoreDatabase = await databaseBackup(id)
+		await writeSettings(h, id, h.admin)
+		await backedUp(h, id)
+		// 資料庫和資料目錄都從比較舊的備份還原。
+		await h.registry.unload(h.projectId)
+		await restoreDatabase()
+		git(h.clone, 'update-ref', refOf(id), old.headCommit)
+		await rm(join(projectDataLayout(h.home, h.projectId).worktrees, id), { recursive: true, force: true })
+		git(h.clone, 'worktree', 'prune')
+		for (const ref of git(h.clone, 'for-each-ref', '--format=%(refname)').split('\n').filter(name => name.includes(id) && name.includes('backup'))) git(h.clone, 'update-ref', ref, old.backupCommit!)
+		// 標題也不同，所以會再推一次備份，這時看到遠端比較新；同時有一次結果不明的 merge。
+		const pending = { merge_pending_commit: old.headCommit, merge_pending_target: 'main', merge_pending_base: old.baseCommit, merge_pending_sequence: old.writeSequence, merge_pending_at: 1 }
+		await database.db.updateTable('change_sets').set({ title: '換過的標題', ...pending }).where('id', '=', id).execute()
+		const stale = vi.spyOn(store, 'recordLocalStale')
+		await quietly(async () => {
+			await h.fetcher.fetchNow(h.projectId)
+			await vi.waitFor(async () => expect((await store.get(h.projectId, id))!.backupPendingCommit).not.toBeNull(), { timeout: 20_000, interval: 25 })
+			await new Promise(resolve => setTimeout(resolve, 1500))
+		})
+		expect(stale).not.toHaveBeenCalled()
+		expect(git(h.clone, 'rev-parse', refOf(id)).trim()).toBe(old.headCommit)
+
+		// 確定沒有 merge 之後照一般的方式，換成遠端比較新的內容。
+		await store.clearMergePending(h.projectId, id, old.headCommit)
+		await quietly(async () => {
+			await h.fetcher.fetchNow(h.projectId)
+			await vi.waitFor(async () => expect((await h.service.get(h.projectId, id, h.admin)).changedPaths).toContain('workspace.json'), { timeout: 20_000, interval: 50 })
+		})
+		expect(stale).toHaveBeenCalledTimes(1)
 	}, GIT_HEAVY_MS)
 
 	it('marks the change set merged without rebuilding it when the merge landed before the new clone (D541, D183)', async () => {

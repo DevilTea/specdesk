@@ -954,7 +954,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 	}
 
 	function unavailable(): ChangeSetError {
-		return new ChangeSetError('change_set.unavailable', 'The change set\'s Git data is missing (for example after the data directory was lost); it is restored from its remote backup after the next fetch.')
+		return new ChangeSetError('change_set.unavailable', 'The change set\'s Git data is missing (for example after the data directory was lost); it is restored from its remote backup after the next fetch, or once the result of its merge is known if that is still unknown.')
 	}
 
 	/** worktree 在、而且是有效的 worktree；不然照 ref 重建。ref 也不見時丟出 `change_set.unavailable`。 */
@@ -1140,7 +1140,8 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 	 * 3. worktree 有還沒 commit 的變更（引擎寫完就崩潰）：照進行中的寫入找出寫入者，照實際改到的資源推出分類、用他現在的
 	 *    權限重新檢查，通過才補 commit（23 §5.5）；沒有權限、或不知道是誰寫的，就丟掉、記進操作紀錄；
 	 * 4. ref 或 base 和資料庫不同：照 Git 改正資料庫（只會往前），補上資料庫還沒記到的衝突，寫入序號加一（D182）。本機最後一個
-	 *    備份的寫入序號比資料庫大時，資料庫是比較舊的，備份列出的寫入者先加進寫入紀錄（D541，{@link recordBackupAuthors}）。
+	 *    備份的寫入序號比資料庫大時，資料庫是比較舊的，備份列出的寫入者先加進寫入紀錄（D541，{@link recordBackupAuthors}），
+	 *    寫入序號從備份的接下去。
 	 */
 	async function reconcile(projectId: string, id: string, engine: FileNativePersistence, held = false): Promise<void> {
 		const store = await options.changeSets()
@@ -1213,7 +1214,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			const chain = await resolveCommit(session, clone, backupChainRef(id))
 			const backup = chain === undefined ? undefined : parseBackupMessage((await commitTreeParentsMessage(session, clone, chain)).message)
 			if (backup?.sequence !== undefined && backup.sequence > record.writeSequence) await recordBackupAuthors(id, backup, false)
-			return { discarded, fixed: { head, base, syncCount, conflicts: pending } }
+			return { discarded, fixed: { head, base, syncCount, conflicts: pending, sequenceFloor: backup?.sequence ?? undefined } }
 		}))
 		if ('stale' in outcome && outcome.stale === true) {
 			await store.recordLocalStale(projectId, id, { localHead: outcome.localHead, databaseHead: record.headCommit, keptRef: outcome.keptRef, keptRefs: outcome.keptRefs, keptAt: outcome.keptAt, reason: 'older_than_database' })
@@ -1221,7 +1222,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		}
 		if (outcome.discarded) await store.recordDiscarded(projectId, id, { reason: outcome.discarded.reason, paths: [...outcome.discarded.paths] })
 		if (outcome.fixed) {
-			await store.recordRecovered(projectId, id, { expectedHead: record.headCommit, headCommit: outcome.fixed.head, baseCommit: outcome.fixed.base, syncCount: outcome.fixed.syncCount, conflicts: outcome.fixed.conflicts, reason: 'git and the database disagreed after an interruption' })
+			await store.recordRecovered(projectId, id, { expectedHead: record.headCommit, headCommit: outcome.fixed.head, baseCommit: outcome.fixed.base, syncCount: outcome.fixed.syncCount, conflicts: outcome.fixed.conflicts, sequenceFloor: outcome.fixed.sequenceFloor, reason: 'git and the database disagreed after an interruption' })
 			scheduleBackup(projectId, id)
 		}
 		else if (!outcome.discarded && record.pendingWriter) {
@@ -2343,14 +2344,15 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 
 	/**
 	 * 遠端有比本機新的、自己的備份（{@link flushBackup}）：本機的 ref 和 worktree 搬到旁邊保留（記進操作紀錄），變更集
-	 * 暫時無法使用，接著照遠端的備份重建（{@link rebuildMissing}）。鎖被持有時不等，下一次再試。
+	 * 暫時無法使用，接著照遠端的備份重建（{@link rebuildMissing}）。鎖被持有時不等，下一次再試。merge 結果不明時不搬，
+	 * 等結果確定（D541）；之後 fetch 會再排一次備份，走到這裡。
 	 */
 	async function adoptNewerBackup(projectId: string, id: string, remoteCommit: string): Promise<void> {
 		const done = await locks.tryRun(id, () => options.writeGate.shared(projectId, async () => {
 			if (!await stateAllows(projectId, 'changeset.manage')) return
 			const store = await options.changeSets()
 			const record = await store.get(projectId, id)
-			if (!record || record.state !== 'open') return
+			if (!record || record.state !== 'open' || record.mergePending !== null) return
 			await closeEngine(projectId, id)
 			const kept = await options.gitLock.shared(projectId, () => local(async (session) => {
 				const head = await resolveCommit(session, layoutOf(projectId).clone, changeSetRef(id))

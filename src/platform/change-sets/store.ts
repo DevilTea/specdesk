@@ -551,21 +551,22 @@ export class ChangeSetStore {
 	/**
 	 * Git 的 ref 和資料庫記的不同（崩潰在 git 之後、資料庫更新之前；或交易日誌復原後補了 commit）：照 Git 改正 head、
 	 * base 和同步的編號，補上崩潰前已經存進 Git ref、資料庫還沒記到的衝突（D176），並當成一次沒有記到的寫入，寫入序號
-	 * 加一，讓之前的核准作廢（D182；寧可多作廢）。`expectedHead` 不是目前記的 head 時不改（別人已經改正過）。
+	 * 加一，讓之前的核准作廢（D182；寧可多作廢）。`expectedHead` 不是目前記的 head 時不改（別人已經改正過）。本機最後一個備份的
+	 * 寫入序號（`sequenceFloor`）比資料庫大時從它接下去（和重建一樣，23 §3 第 7 點），之後的寫入和備份才不會被當成比較舊的。
 	 */
-	async recordRecovered(projectId: string, id: string, input: Readonly<{ expectedHead: string; headCommit: string; baseCommit: string; syncCount: number; conflicts: readonly Omit<ChangeSetConflict, 'detectedAt'>[]; reason: string }>): Promise<ChangeSetRecord> {
+	async recordRecovered(projectId: string, id: string, input: Readonly<{ expectedHead: string; headCommit: string; baseCommit: string; syncCount: number; conflicts: readonly Omit<ChangeSetConflict, 'detectedAt'>[]; reason: string; sequenceFloor?: number | undefined }>): Promise<ChangeSetRecord> {
 		const now = this.#now()
 		return this.#transaction(async (trx) => {
 			const before = await this.#locked(trx, projectId, id)
 			if (before.headCommit !== input.expectedHead) return before
-			await trx.updateTable('change_sets').set(eb => ({
-				write_sequence: eb('write_sequence', '+', 1),
+			await trx.updateTable('change_sets').set({
+				write_sequence: Math.max(before.writeSequence, input.sequenceFloor ?? 0) + 1,
 				head_commit: input.headCommit,
 				base_commit: input.baseCommit,
 				sync_count: Math.max(before.syncCount, input.syncCount),
 				pending_writer: null,
 				updated_at: now,
-			})).where('id', '=', id).execute()
+			}).where('id', '=', id).execute()
 			if (input.baseCommit !== before.baseCommit) await trx.updateTable('change_set_conflicts').set({ theirs_commit: input.baseCommit }).where('change_set_id', '=', id).execute()
 			for (const conflict of input.conflicts) await this.#putConflict(trx, id, conflict, now)
 			const after = await this.#locked(trx, projectId, id)
