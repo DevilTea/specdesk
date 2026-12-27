@@ -1,5 +1,5 @@
 // 隨機產生規格，只看驗算自己會不會壞：丟例外、反例重放不過、換一個不該有差的設定答案卻不同、時間或記憶體收不住。
-// 用法：node fuzz.mjs [第一個種子] [幾份] [總共幾毫秒]；環境變數 FEATS=1 另外印出每一種寫法出現幾份（feat.mjs）
+// 用法：node fuzz.mjs [第一個種子] [幾份] [總共幾毫秒]。環境變數 FEATS=1 另外印出每一種寫法出現幾份（feat.mjs）；GEN=gen、hap、ids 只用那一種產生器
 import { truth, replay, internals } from './oracle.mjs'
 import { Tally } from './feat.mjs'
 let S = Number(process.argv[2] ?? 1)
@@ -146,12 +146,51 @@ function genHap(seed) {
   b.push({ kind: 'rule', data: { expression: { claims: { c } } } })
   return { b, timed, kind }
 }
+// 專門給「不同的編號之間當成不會重複」（17 章 §5.3，D559）：兩種編號、同一次呼叫的數量、別的清單一開始的識別值，互相比、和寫死的數比、透過 for 比
+function genIds(seed) {
+  s0 = seed * 7919 + 13; for (let i = 0; i < 5; i++) rnd()
+  const b = [], anchors = [], preds = {}, sys = { per: 'system' }, T = pick([{ type: 'integer' }, { type: 'integer', min: '1' }, { type: 'integer', min: '1' }]), opt = { ...T, optional: true }
+  const noun = (key, type, x = {}) => b.push({ kind: 'noun', data: { key, type, ...x } })
+  for (const k of ['oa', 'ob', 'qty', 'p']) noun(k, T)
+  noun('ts', { type: 'list', identity: 'id', fields: { id: T } }, { initial: P(0.5) ? [{ id: String(1 + ri(2)) }] : [], ...sys })
+  const cmp = names => { const x = pick(names), y = pick([...names.filter(z => z !== x), null, null]); return o('all', o('isPresent', N(x)), ...(y ? [o('isPresent', N(y))] : []), o(P(0.8) ? 'eq' : 'neq', N(x), y ? N(y) : L(1 + ri(2)))) }
+  const ops = [], used = new Set()
+  for (const key of ['mkA', 'mkB', 'mkT', 'keep'].filter(() => P(0.65)).concat('mkA').filter((x, i, a) => a.indexOf(x) === i)) {
+    const set = {}, params = [], choices = []
+    if (key === 'mkA') { choices.push({ noun: 'oa', fresh: true }); set.a = N('oa'); if (P(0.4)) { params.push('qty'); set.q = N('qty') } }
+    if (key === 'mkB') { choices.push({ noun: 'ob', fresh: true }); set.b = N('ob') }
+    if (key === 'mkT') { choices.push({ noun: P(0.7) ? 'ob' : 'oa', fresh: true }); set.ts = { edit: { add: [{ record: { id: N(choices[0].noun) } }] } } }
+    if (key === 'keep') set.c = N(pick(['a', 'b']))
+    for (const k of Object.keys(set)) used.add(k)
+    ops.push(key)
+    b.push({ kind: 'operation', data: { key, params, outcomes: [{ key: 'no', kind: 'failure', changes: [] }, { key: 'ok', kind: 'success', changes: Object.keys(set), ...(choices.length ? { choices } : {}) }] } })
+    b.push({ kind: 'rule', data: { anchors: [{ operationId: key, kind: 'effect', outcome: 'ok' }], expression: { effects: [{ outcome: 'ok', set }] } } })
+    if (P(0.35)) { preds[`i${key}`] = { predicate: P(0.5) ? cmp(['a', 'b', 'c', 'q']) : o('not', cmp(['a', 'b', 'c', 'q'])) }; anchors.push({ operationId: key, kind: 'condition', outcome: 'no', predicate: `i${key}` }) }
+    if (P(0.4)) anchors.push({ operationId: key, kind: 'mustRun' })
+  }
+  for (const k of ['a', 'b', 'c', 'q']) noun(k, opt, { initial: null, ...(used.has(k) ? sys : {}) })
+  b.push({ kind: 'rule', data: { anchors, expression: { predicates: preds } } })
+  const fr = P(0.35), names = ['a', 'b', 'c', 'q'].filter(k => used.has(k))
+  const atom = () => { const r = rnd(); if (fr && r < 0.5) { const x = pick(names); return P(0.5) ? o('all', o('isPresent', N(x)), o('eq', N(x), N('p'))) : { op: 'exists', list: 'ts', as: 'r', holds: o('eq', F('id'), N('p')) } }
+    if (r < 0.15) return { happens: { operationId: 'mkA', outcome: 'ok', with: { oa: names.includes('c') ? N('c') : L(1) } } }
+    if (r < 0.3) { const x = pick(names); return { op: 'exists', list: 'ts', as: 'r', holds: o('all', o('isPresent', N(x)), o('eq', F('id'), N(x))) } }
+    return r < 0.4 ? o('isPresent', N(pick(names))) : cmp(names) }
+  const e = () => { const x = atom(), r = rnd(); return r < 0.35 ? o('not', x) : r < 0.55 ? o(pick(['all', 'any']), x, atom()) : x }
+  const kind = pick(['invariant', 'invariant', 'reachability', 'reachability', 'recoverability', 'eventually', 'absence']), c = { kind, ...(fr ? { for: ['p'] } : {}) }
+  if (kind === 'absence') { c.after = e(); c.never = e() } else { if (kind === 'recoverability' || kind === 'eventually') c.when = P(0.4) ? L(true) : e(); c.assert = e() }
+  b.push({ kind: 'rule', data: { expression: { claims: { c } } } })
+  return { b, timed: false, kind, ids: true }
+}
+// 同一份規格，編號改成 1 到 6：用得完的只避開自己那一組，所以看得到兩種編號撞號
+const small = b => b.map(x => { const f = t => t.type === 'integer' ? { ...t, min: '1', max: '6' } : t.type === 'list' ? { ...t, fields: { id: f(t.fields.id) } } : t; return x.kind === 'noun' ? { ...x, data: { ...x.data, type: f(x.data.type) } } : x })
+const GENS = { gen, hap: genHap, ids: genIds }
 const tally = {}, times = [], feats = process.env.FEATS ? new Tally() : null
 let bad = 0, done = 0
+const idStats = { listed: [0, 0], not: [0, 0] }
 const rep = (seed, msg, x) => { bad++; console.log(`種子 ${seed}：${msg}`, JSON.stringify(x)?.slice(0, 700)) }
 for (let i = 0; i < count && Date.now() - t00 < budgetMs; i++) {
   const seed = S + i
-  const { b, timed, kind } = (seed % 3 === 0 ? genHap : gen)(seed)
+  const { b, timed, kind, ids } = (GENS[process.env.GEN] ?? (seed % 3 === 0 ? genHap : seed % 7 === 5 ? genIds : gen))(seed)
   const r1 = { subjects: 1 + (seed % 5 === 0 ? 1 : 0), max: { n: 2 }, min: { n: 0 }, size: seed % 4 === 0 ? { items: 1, log: 2 } : 1, wide: [0, 2], maxStates: 500, maxMs: 4000, maxBytes: 3e8, ...(timed ? { tickSeconds: 3600 } : {}) }
   const t = performance.now()
   let a
@@ -173,6 +212,13 @@ for (let i = 0; i < count && Date.now() - t00 < budgetMs; i++) {
     const only = { operations: [...c.ops], nouns: [...c.nouns] }, stuck = b.flatMap(x => x.data.anchors ?? []).some(x => x.kind === 'mustRun' && x.within === 'PT0S' && !c.ops.has(x.operationId)), z = truth(b, 'c', {}, { ...r1, runs: undefined, only })
     if (!stuck && z.complete && a.complete && a.verdictIfGiven !== 'unfinished' && !(a.verdictIfGiven === 'holds' && a.overLists.length) && (z.verdict !== a.verdict || z.verdictIfGiven !== a.verdictIfGiven)) rep(seed, `整份看是 ${a.verdict}，只放相關的是 ${z.verdict}（${kind}）`, [a.reason, z.reason, only]) }
   for (const extraNames of [0, 4]) { const z = truth(b, 'c', {}, { ...r1, runs: undefined, extraNames }); if (z.complete && a.complete && ((z.verdict !== a.verdict || z.verdictIfGiven !== a.verdictIfGiven) || z.vacuous !== a.vacuous)) rep(seed, `名字多 ${extraNames} 個：${z.verdict}，多 2 個：${a.verdict}`, [z.reason, a.reason]) }
+  // D559：結論沒有列「不同的編號之間當成不會重複」時，換成看得到撞號的版本，不能有相反的確定結論
+  if (ids && ['holds', 'fails'].includes(a.verdict)) {
+    const z = truth(small(b), 'c', {}, { size: 2, maxStates: 3000, maxMs: 4000 }), against = { holds: 'fails', fails: 'holds' }[a.verdict] === z.verdict
+    idStats[a.limits.includes('ids') ? 'listed' : 'not'][against ? 1 : 0]++
+    if (against && !a.limits.includes('ids')) rep(seed, `沒有列編號的限定，${kind} 是 ${a.verdict}，看得到撞號時是 ${z.verdict}`, z.cex)
+    if (a.limits.includes('ids') && a.verdict === 'fails' && ['reachability', 'recoverability'].includes(kind)) rep(seed, `靠編號不會重複說${kind}不成立`, a.reason)
+  }
   // 放兩個主體時，一個就有的確定反例還在
   if (sure(a) && kind !== 'reachability' && r1.subjects === 1 && i % 2 === 0) { const z = truth(b, 'c', {}, { ...r1, runs: undefined, subjects: 2, maxStates: 500 }); if (z.verdictIfGiven !== 'fails' && z.complete) rep(seed, `一個主體是 ${a.verdictIfGiven}，兩個是 ${z.verdictIfGiven}（${kind}）`, a.cex) }
   if (sure(a)) {
@@ -204,4 +250,5 @@ times.sort((a, b) => a[0] - b[0])
 console.log(`跑了 ${done} 份，問題 ${bad}`, JSON.stringify(tally))
 console.log('記憶體最高 MB', Math.round(process.resourceUsage().maxRSS / 1024))
 console.log('N=1 每份 ms（中位／90%／最大）', times[times.length >> 1]?.[0].toFixed(0), times[Math.floor(times.length * 0.9)]?.[0].toFixed(0), times.at(-1)?.map(x => Math.round(x)))
+if (idStats.listed[0] + idStats.not[0]) console.log('編號：有列限定的 [一致或沒查完, 撞號時相反]', JSON.stringify(idStats.listed), '沒有列的', JSON.stringify(idStats.not))
 feats?.print()

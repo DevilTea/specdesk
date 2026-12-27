@@ -2802,6 +2802,66 @@ const If = (condition, then, other) => ({ op: 'if', condition, then, else: other
   tn('assume 篩掉的別的主體不會走到不知道', [acct, bad, noun('km', int(0), { initial: '0', ...perN('acct') }), ...go, zero], 'holds')
 }
 
+// ═══ 17 章 §5.3 不同的編號之間當成不會重複（D559）═══
+{
+  const sys = { per: 'system' }, opi = opt(int(1)), pk = (noun, fresh = true) => ({ noun, ...(fresh ? { fresh } : {}) }), inv = assert => claim({ kind: 'invariant', assert }), reach = assert => claim({ kind: 'reachability', assert })
+  const on = n => o('isPresent', N(n)), is = (n, v) => all(on(n), eq(N(n), v)), same2 = all(on('a'), on('b'), eq(N('a'), N('b')))
+  const put = (key, to, from, x = {}) => [op(key, [], ok([to], { choices: [pk(from)] }), no()), eff(key, { [to]: N(from) }), noun(to, opt(x.t ?? int(1)), { initial: null, ...sys }), noun(from, x.t ?? int(1))]
+  const two = (P, Q = P) => [...put('mkA', 'a', 'oa', { t: P }), ...put('mkB', 'b', 'ob', { t: Q })]
+  const ids = (name, batch, want, yes, r) => lim(name, tn(name, batch, want, r), 'ids', yes)
+  // a. 只寫 min 也算；沒有寫上下限的一樣。工具走不到相同，可是實際上兩邊都會有 1：不是確定的
+  for (const [w, P, Q] of [['都寫 min 1', int(1), int(1)], ['都沒有寫', int(), int()], ['一邊寫一邊沒有', int(1), int()], ['只寫上限', int(undefined, 9), int(undefined, 9)]]) {
+    ids(`兩種編號永遠不同，${w}`, [...two(P, Q), inv(not(same2))], 'holds', true)
+    ids(`走得到兩種編號相同，${w}`, [...two(P, Q), reach(same2)], 'unfinished', true)
+    ids(`還有路到得了兩種編號相同，${w}`, [...two(P, Q), claim({ kind: 'recoverability', assert: same2 })], 'unfinished', true)
+  }
+  // 確定的反例照舊：兩個都有了、不相同，走得到
+  ids('兩種編號永遠相同', [...two(int(1)), inv(any(not(on('a')), not(on('b')), eq(N('a'), N('b'))))], 'fails', true)
+  ids('走得到兩種編號不同', [...two(int(1)), reach(all(on('a'), on('b'), o('neq', N('a'), N('b'))))], 'holds', true)
+  // 對照：文字真的不會重複；用得完的（1 到 3）不互相避開，看得到相同
+  ids('兩種文字編號永遠不同', [...two(T), inv(not(same2))], 'holds', false)
+  ids('走得到兩種文字編號相同', [...two(T), reach(same2)], 'fails', false)
+  ids('用得完的兩種編號', [...two(int(1, 3)), inv(not(same2))], 'fails', false)
+  // 對照：值從一個流到另一個的是同一種，本來就不會重複
+  const old1 = [noun('prev', opi, { initial: null, ...sys }), ...put('mkA', 'a', 'oa').map(b => b.kind === 'operation' ? op('mkA', [], ok(['a', 'prev'], { choices: [pk('oa')] }), no()) : b), eff('mkA', { prev: N('a') })]
+  ids('這一次和上一次的編號永遠不同', [...old1, inv(not(all(on('a'), on('prev'), eq(N('a'), N('prev')))))], 'holds', false)
+  ids('走得到這一次和上一次的編號相同', [...old1, reach(all(on('a'), on('prev'), eq(N('a'), N('prev'))))], 'fails', false)
+  // 沒有拿來比就不算：別條主張比了、不相關的操作比了
+  const other = rule({ expression: { claims: { z: { kind: 'invariant', assert: not(same2) } } } })
+  ids('別條主張拿兩種編號來比', [...two(int(1)), inv(any(not(on('a')), on('a'))), other], 'holds', false)
+  const idle = [noun('flag', B, { initial: false, ...sys }), op('mark', [], ok(['flag']), no()), eff('mark', { flag: L(true) }), cond('mark', same2)]
+  ids('不相關的操作拿兩種編號來比', [...two(int(1)), ...idle, reach(all(on('a'), not(on('a'))))], 'fails', false)
+  // 相關的操作的條件比了，就算
+  ids('相關的操作拿兩種編號來比', [...two(int(1)), ...idle, reach(N('flag'))], 'unfinished', true)
+  ids('相關的操作拿兩種編號來比，永遠不會', [...two(int(1)), ...idle, inv(not(N('flag')))], 'holds', true)
+  // b. 同一次呼叫的數量：fresh 會避開它，實際上第 3 號訂單可以買 3 件
+  const buy = [noun('id', int(1)), noun('qty', int(1)), noun('lastId', opi, { initial: null, ...sys }), noun('lastQty', opi, { initial: null, ...sys }), op('buy', ['qty'], ok(['lastId', 'lastQty'], { choices: [pk('id')] })), eff('buy', { lastId: N('id'), lastQty: N('qty') })], bq = all(on('lastId'), eq(N('lastId'), N('lastQty')))
+  ids('編號永遠不等於同一次的數量', [...buy, inv(not(bq))], 'holds', true)
+  ids('走得到編號等於同一次的數量', [...buy, reach(bq)], 'unfinished', true)
+  // c. 透過 for 比：p 自己不算來源，只有一種編號和它比時不算
+  const viaP = all(is('a', N('p')), is('b', N('p'))), forP = (kind, assert) => claim({ kind, for: ['p'], assert }), p = noun('p', int(1))
+  ids('透過 for 比兩種編號', [...two(int(1)), p, forP('invariant', not(viaP))], 'holds', true)
+  ids('透過 for 比，走得到', [...two(int(1)), p, forP('reachability', viaP)], 'unfinished', true)
+  ids('一種編號和 for 比', [...two(int(1)), p, forP('invariant', not(all(is('a', N('p')), not(on('a')))))], 'holds', false)
+  // 透過 with 比
+  ids('用 with 比兩種編號', [...two(int(1)), reach(all(on('a'), hap('mkB', 'ok', { ob: N('a') })))], 'unfinished', true)
+  ids('用 with 比同一種編號', [...two(int(1)), inv(any(not(hap('mkA', 'ok')), hap('mkA', 'ok', { oa: N('a') })))], 'holds', false)
+  // d. 和寫死的數比，那個數是別的清單一開始的識別值：工具不會挑 1，實際上會
+  const ts = init => noun('ts', list('id', { id: int(1) }), { initial: init, ...sys }), one = is('a', L(1)), mkA = put('mkA', 'a', 'oa')
+  ids('別的清單一開始有 1，編號永遠不是 1', [...mkA, ts([{ id: '1' }]), inv(not(one))], 'holds', true)
+  ids('別的清單一開始有 1，走得到 1', [...mkA, ts([{ id: '1' }]), reach(one)], 'unfinished', true)
+  ids('別的清單一開始是空的，編號永遠不是 1', [...mkA, ts([]), inv(not(one))], 'fails', false)
+  ids('別的清單一開始有 2，走得到 1', [...mkA, ts([{ id: '2' }]), reach(one)], 'holds', false)
+  ids('別的清單一開始有 1，透過 for 和 1 比', [...mkA, ts([{ id: '1' }]), p, claim({ kind: 'invariant', for: ['p'], assert: not(all(is('a', N('p')), eq(N('p'), L(1)))) })], 'holds', true)
+  // 自己那一組一開始就有 1：編號真的不會再是 1
+  const os = noun('os', list('id', { id: int(1) }), { initial: [{ id: '1' }], ...sys }), own = [os, noun('oa', int(1)), noun('a', opi, { initial: null, ...sys }), op('mkA', [], ok(['os', 'a'], { choices: [pk('oa')] })), eff('mkA', { os: add({ id: N('oa') }), a: N('oa') })]
+  ids('自己的清單一開始有 1，編號永遠不是 1', [...own, inv(not(one))], 'holds', false)
+  ids('自己的清單一開始有 1，走得到 1', [...own, reach(one)], 'unfinished', false) // 清單放不下更多筆，本來就說不出確定
+  // 決策表的格子也是比
+  const look = [op('look', [], ok(), no()), rule({ anchors: [{ operationId: 'look', kind: 'condition' }], decisionTable: { key: 'tb', inputs: ['has', 'a'], rules: [{ when: { has: true, a: '1' }, then: { result: 'ok' } }, { when: { has: false }, then: { result: 'no' } }] }, expression: { predicates: { has: { predicate: on('a') } } } })]
+  ids('決策表的格子和寫死的數比', [...mkA, ts([{ id: '1' }]), ...look, reach(hap('look', 'ok'))], 'unfinished', true)
+}
+
 // ═══ 名字多準備 2 個有沒有差（和多準備 0、1 個比）═══
 if (!only) {
   let diff = 0

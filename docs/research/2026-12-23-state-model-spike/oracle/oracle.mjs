@@ -1993,13 +1993,62 @@ class Model extends Shape {
   // 由操作建立的主體一開始還沒有，它的名詞不算
   get firstIds() {
     if (this._first) return this._first
-    const out = this._first = { ints: new Set(), names: new Set() }
-    const see = (slot, t, v) => { t = this.base(t)?.type; if (v === null || v === undefined) return; if (t === 'text') out.names.add(v); else if (t === 'integer' && this.groups.get(slot)?.id1) out.ints.add(Number(v)) }
+    const out = this._first = { ints: new Set(), names: new Set(), at: [] } // at：[哪一組（§1.1 的三種關係）, 哪一個整數]
+    const see = (slot, t, v) => { t = this.base(t)?.type; if (v === null || v === undefined) return; if (t === 'text') out.names.add(v); else if (t === 'integer' && this.groups.get(slot)?.id1) { out.ints.add(Number(v)); out.at.push([this.flow.get(slot), Number(v)]) } }
     for (const n of this.nouns.values()) if (has(n, 'initial') && n.initial !== null && !n.definedBy && !this.kinds.get(this.nounKind.get(n.key))?.made) {
       const t = this.type(n.type)
       if (t.type !== 'list') see(`n:${n.key}`, t, n.initial); else for (const row of n.initial) for (const [f, ft] of Object.entries(t.fields)) see(`f:${n.key}/${f}`, ft, row[f])
     }
     return out
+  }
+  // §5.3「編號之間當成不會重複」：和主張有關的比較拿不同的編號來比，或拿編號和「別組的起始識別值」比，這個前提就是一項限定。有比就算。
+  // 把 eq、neq、with、決策表的格子（區間不是比相等，不算）兩邊的值連成一串；來源是名詞、清單的欄位和參數，for 只負責連，自己不算來源。
+  get mixedIds() {
+    if (this._mix !== undefined) return this._mix
+    const claim = this.cfg.claim, c = this.rel, asked = new Set(claim?.for ?? []), up = new Map(), nums = new Map()
+    if (!claim) return this._mix = false
+    // 用不完的整數 fresh 挑的那幾組（§1.1 的三種關係連成的組）
+    const open = new Set([...this.info.values()].filter(m => c.ops.has(m.key)).flatMap(m => m.outcomes).flatMap(o => o.choices ?? []).filter(h => h.fresh && this.base(this.nounType(h.noun))?.type === 'integer' && !this.runsOut(h.noun)).map(h => this.flowN(h.noun)))
+    if (!open.size) return this._mix = false
+    const find = x => { while (up.get(x) !== x) x = up.get(x); return x }
+    // 一個運算式的值可能直接來自哪些位置、哪些固定的數；算出來的沒有來源
+    const ends = (x, al, hide, inClaim, d = 0) => {
+      if (d > 50 || x === null || x === undefined || typeof x !== 'object') return []
+      const go = y => ends(y, al, hide, inClaim, d + 1)
+      if (x.literal) return x.literal.type === 'integer' && x.literal.value != null ? [Number(x.literal.value)] : []
+      if (x.op === 'if') return [...go(x.then), ...go(x.else)]
+      if (x.formula !== undefined) return go(this.forms.get(x.formula))
+      if (x.field !== undefined) return [`f:${al[x.of]}/${x.field}`]
+      if (x.noun === undefined) return []
+      if (inClaim && asked.has(x.noun)) return [`for:${x.noun}`]
+      const by = hide?.has(x.noun) ? undefined : this.nouns.get(x.noun)?.definedBy
+      return by?.formula !== undefined ? go(this.forms.get(by.formula)) : by ? [] : [`n:${x.noun}`]
+    }
+    const link = es => {
+      const at = es.filter(e => typeof e === 'string')
+      for (const e of at) { if (!up.has(e)) { up.set(e, e); nums.set(e, new Set()) } up.set(find(e), find(at[0])) }
+      if (at.length) for (const e of es) if (typeof e === 'number') nums.get(at[0]).add(e)
+    }
+    const see = (x, al, hide, inClaim) => this.visit(x, al, (y, a) => {
+      if (y.op === 'eq' || y.op === 'neq') link(y.args.flatMap(z => ends(z, a, hide, inClaim)))
+      if (y.happens) for (const [k, z] of Object.entries(y.happens.with ?? {})) link([`n:${k}`, ...ends(z, a, hide, inClaim)])
+    }, hide)
+    for (const k of CLAIM_PARTS) if (claim[k]) see(claim[k], {}, null, true)
+    for (const m of this.info.values()) if (c.ops.has(m.key)) for (const e of m.exprs) if (e.set === undefined || c.nouns.has(e.set)) {
+      see(e.x, e.al, e.hide, false)
+      const from = e.cells ? ends(e.x, e.al, e.hide, false) : []
+      if (from.length) link([...from, ...e.cells.flat().filter(v => typeof v === 'string' && /^-?\d+$/.test(v)).map(Number)])
+    }
+    for (const e of this.envs) if (c.lcs.has(e.lc)) for (const x of e.exprs) see(x, {}, null, false)
+    const chains = new Map()
+    for (const e of up.keys()) { const r = find(e); if (!chains.has(r)) chains.set(r, []); chains.get(r).push(e) }
+    const isInt = e => { const i = e.lastIndexOf('/'), t = e[0] === 'n' ? this.nounType(e.slice(2)) : this.type(this.nounType(e.slice(2, i))?.fields?.[e.slice(i + 1)]); return this.base(t)?.type === 'integer' }
+    return this._mix = [...chains.values()].some(es => {
+      const flows = new Set(es.filter(e => !e.startsWith('for:') && isInt(e)).map(e => this.flow.get(e))), picked = [...flows].filter(g => open.has(g))
+      if (!picked.length) return false
+      const lits = new Set(es.flatMap(e => [...nums.get(e)]))
+      return flows.size > 1 || this.firstIds.at.some(([g, v]) => lits.has(v) && picked.some(p => p !== g))
+    })
   }
   // 起始值沒有寫的：看這個起點是什麼。記成以前挑過的整數
   firstPicked(vals, subs) {
@@ -2909,6 +2958,7 @@ class Judge {
     if (nodes.some(n => [...n.full].some(x => !x.startsWith('主體 ')))) return '清單筆數或數字上限'
     if (this.m.stepLimited) return '數字的候選值'
     if (this.m.flags.nameOrder) return '名字拿來比先後'
+    if (this.m.mixedIds) return '不同的編號之間當成不會重複'
     if (withStart && this.m.startLimited) return '起點沒有試完'
     return null
   }
@@ -3584,6 +3634,7 @@ function truthIn(batch, claimKey, options, range, shape) {
   let states = 0, complete = true, touched = false, unfinished = null, witness = null
   const witnesses = [], limits = new Set(), overLists = new Set(), unseen = new Map(), judged = new Set()
   if (forLimited) limits.add('numbers')
+  if (m0.mixedIds) limits.add('ids')
   if (shape.crowdLeft(claim, range.subjects ?? 1).length) limits.add('subjects')
   // 不由操作建立的主體，一開始就全部都在（§1.2）：圖裡放 subjects 個，沒放進來的看 farKind
   const counts = Object.fromEntries([...m0.kinds.values()].filter(q => !q.made).map(q => [q.id, range.subjects ?? 1]))
