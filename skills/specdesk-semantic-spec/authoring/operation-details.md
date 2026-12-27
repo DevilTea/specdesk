@@ -64,17 +64,17 @@ Use a table when the outcome depends on a combination, or when one Rule decides 
 ```
 
 - `{ "state": { "lifecycleId": … }, "in": ["active"] }` reads a state; add `member` when the root is a composition. Rows give it in a state column, or by where the `eventPath` ends.
-- `events` lists the Lifecycle events an outcome triggers. Anchor the Rules on the operation, not on those events (`anchor.event_triggered_by_operation`). A condition of the operation counts as that of a conditional event it triggers.
+- `events` lists the Lifecycle events an outcome triggers. Anchor Rules on the operation, not on them (`anchor.event_triggered_by_operation`). A condition of the operation counts as that of a conditional event it triggers.
 - If an event is not available in the current state, the whole outcome, with all its events, is replaced by its `whenUnavailable` failure. When several are not available, the failure first in `outcomes` is given. An event some reachable state does not allow needs one (`operation.event_unavailable_unhandled`).
 - Events on one Lifecycle are taken in order, each in the state the earlier ones reach; those on different Lifecycles, each from the state before.
-- A condition or permission Rule reads the state before the operation. In a composition it may read a member that no event of any outcome reaches. Other members, and a single state machine the operation triggers, are `anchor.operation_reads_triggered_state`: use `whenUnavailable`.
-- `creates` starts a new subject in the initial state. Rules about creating it anchor on this operation. Its conditions cannot read any state of that Lifecycle (`anchor.operation_reads_created_state`), and its Scenarios give no state column or `eventPath` for it (`example.created_lifecycle_state`). Initial values come from an `effect`.
+- A condition or permission Rule, or its table, reads the state before the operation. In a composition it may read a member that no event of any outcome reaches. Other members, and a single state machine the operation triggers, are `anchor.operation_reads_triggered_state`: use `whenUnavailable`.
+- `creates` starts a new subject in the initial state. Rules about creating it anchor on this operation. Its conditions cannot read any state of that Lifecycle (`anchor.operation_reads_created_state`), and Scenarios give no state column or `eventPath` for it (`example.created_lifecycle_state`). Initial values come from an `effect`.
 
 **A list item or `creates`?** For something an operation sets off, such as a mail:
 
 - What the requirement says is that it is sent, to whom and with what: add an item to a list noun. Rows can show it in `after`, and an invariant can say that none is missing.
 - What the requirement says is what happens to it later (sent again three times, then given up): write a Lifecycle and `creates` it. Rows cannot show it, and nothing says what it contains.
-- It says both: write both, as below. Nothing connects them, so say in the Rule's `notes` that they are the same mail.
+- It says both: write both, as below. Nothing connects them, so say in the Rule's `notes` that they are one mail.
 
 ```json
 { "key": "booked", "code": "BOOKED", "title": "Booked", "kind": "success", "changes": ["bookings", "mails"], "creates": "tmp:delivery" }
