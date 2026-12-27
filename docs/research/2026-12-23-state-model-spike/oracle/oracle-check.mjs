@@ -3294,6 +3294,38 @@ const If = (condition, then, other) => ({ op: 'if', condition, then, else: other
   tn('欄位 boolean 當識別欄位，兩個都在', [...bid, reach(eq(count('bs'), L(2)))], { v: 'holds', len: 2 }, { size: 3 })
 }
 
+// ═══ 沒有識別欄位的清單（17 章 §7）═══
+{
+  const sys = { per: 'system' }, V = value => ({ literal: { type: 'enum', value } }), why = E('X', 'Y'), y = noun('y', why), log = (rows = [], x = {}, more = {}) => noun('log', { ...list(undefined, { why, k: B }), ...x }, { initial: rows, ...sys, ...more })
+  const inv = assert => claim({ kind: 'invariant', assert }), reach = assert => claim({ kind: 'reachability', assert }), is = v => eq(F('why'), V(v)), wr = [y, op('wr', ['y'], ok(['log']), no()), eff('wr', { log: add({ why: N('y'), k: L(false) }) })]
+  // 沒有識別欄位就沒有「識別值重複」：兩筆完全一樣也是兩筆，不會不合型別（§1.5）
+  tn('沒有識別欄位 兩筆一樣還是兩筆', [log(), ...wr, reach(eq(count('log', is('X')), L(2)))], { v: 'holds', len: 2 }, { size: 3 })
+  tn('沒有識別欄位 起始就有兩筆一樣', [log([{ why: 'X', k: false }, { why: 'X', k: false }]), inv(eq(count('log'), L(2)))], 'holds', { size: 2 })
+  tn('沒有識別欄位 一樣的之後照常確定', [log(), ...wr, inv(o('lte', count('log', is('X')), L(1)))], { v: 'fails', len: 2 }, { size: 3 })
+  tn('有識別欄位才會重複', [noun('log', list('why', { why, k: B }), { initial: [], ...sys }), ...wr, inv(o('lte', count('log', is('X')), L(1)))], 'unfinished', { size: 3 })
+  // 改和刪都是 where 選到的每一筆
+  const twin = [{ why: 'X', k: false }, { why: 'X', k: false }, { why: 'Y', k: false }]
+  tn('沒有識別欄位 change 一樣的一起改', [log(twin), op('ch', [], ok(['log'])), eff('ch', { log: change({ k: L(true) }, is('X')) }), inv(o('neq', count('log', F('k')), L(1)))], 'holds', { size: 3 })
+  tn('沒有識別欄位 change 改到兩筆', [log(twin), op('ch', [], ok(['log'])), eff('ch', { log: change({ k: L(true) }, is('X')) }), reach(eq(count('log', F('k')), L(2)))], { v: 'holds', len: 1 }, { size: 3 })
+  tn('沒有識別欄位 remove 一樣的一起刪', [log(twin), op('rm', [], ok(['log'])), eff('rm', { log: remove(is('X')) }), inv(any(eq(count('log'), L(3)), eq(count('log'), L(1))))], 'holds', { size: 3 })
+  tn('沒有識別欄位 改成一樣的不會合起來', [log(twin), op('ch', [], ok(['log'])), eff('ch', { log: change({ why: V('Y') }) }), inv(eq(count('log'), L(3)))], 'holds', { size: 3 })
+  // 只會長的紀錄：不寫 sum、count 也看得到先後
+  tn('沒有識別欄位 寫進去的不會不見', [log(), ...wr, claim({ kind: 'absence', after: some('log', is('X')), never: not(some('log', is('X'))) })], { v: 'holds', limits: ['size'] }, { size: 2 })
+  tn('沒有識別欄位 門檻碰不到', [log(), ...wr, inv(o('lte', count('log'), L(4)))], 'unfinished', { size: 2 })
+  tn('沒有識別欄位 門檻，剛好到又加得下才算', [log(), ...wr, cond('wr', o('lt', count('log'), L(2))), inv(o('lte', count('log'), L(2)))], 'holds', { size: 3 })
+  // 型別自己寫的 maxItems 超出是不合型別（§1.5）；檢查的筆數擋下來的不是
+  tn('沒有識別欄位 maxItems 超出是不知道', [log([], { maxItems: 1 }), ...wr, inv(o('lte', count('log'), L(1)))], 'unfinished', { size: 3 })
+  // 整個系統一份、每一個主體一份
+  const own = { per: { lifecycleId: 'c' } }, c = lc('c', 's0', { s0: { stop: 's1' }, s1: {} }), stop = op('stop', [], ok(['log'], { events: [{ lifecycleId: 'c', event: 'stop', whenUnavailable: 'no' }] }), no()), only1 = [c, log([], {}, own), stop, eff('stop', { log: add({ why: V('X'), k: L(true) }) })]
+  tn('沒有識別欄位 每個主體一份：停一次一筆', [...only1, inv(eq(some('log'), st('c', 's1')))], 'holds', { size: 2 })
+  tn('沒有識別欄位 每個主體一份：不會有兩筆', [...only1, inv(o('lte', count('log'), L(1)))], 'holds', { size: 2 })
+  // ordered 沒有寫的，順序不同是同一個狀態；寫了 ordered，內容照樣問得到
+  tn('沒有識別欄位 ordered', [log([], { ordered: true }), ...wr, reach(all(some('log', is('X')), some('log', is('Y'))))], { v: 'holds', len: 2 }, { size: 2 })
+  // 欄位可以沒有值
+  tn('沒有識別欄位 欄位沒有值', [noun('log', list(undefined, { why: opt(why) }), { initial: [{ why: null }], ...sys }), inv(not(some('log', o('isPresent', F('why')))))], 'holds')
+  tn('沒有識別欄位 欄位沒有值，直接比', [noun('log', list(undefined, { why: opt(why) }), { initial: [{ why: null }], ...sys }), inv(not(some('log', is('X'))))], 'unfinished')
+}
+
 // ═══ 別的主體因為筆數被擋下來過時，不能說它不會走到不知道（17 章 §5.1、§5.3）═══
 {
   const own = { per: { lifecycleId: 'c' } }, c = lc('c', 's0', { s0: { ep: 's0' } }), id = E('A', 'B'), ls = noun('ls', list('id', { id }), { initial: [], ...own }), w = noun('w', id), done = noun('done', B, { initial: false, ...own }), back = noun('back', B, { initial: false, ...own })
