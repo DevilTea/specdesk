@@ -424,6 +424,18 @@ export const answersAllow = (box: StoredBox, tables: readonly DerivedTable[], an
 	return (state !== 'silent' && answerHas(box[table.answer]!, '0')) || (state !== 'answered' && table.others.some(value => answerHas(box[table.answer]!, value)))
 })
 
+/** 逐一試表的答案時最多幾種組合；超過就當成不知道。 */
+const ANSWER_COMBINATIONS_LIMIT = 1024
+
+/** 不管 `tables` 有沒有答案、沒有答案時是哪一種可能，`boxes` 都有一個成立（方塊的其他欄由呼叫端先看過）。 */
+export function answersCovered(boxes: readonly StoredBox[], tables: readonly DerivedTable[]): boolean {
+	const used = tables.filter(table => boxes.some(box => Object.hasOwn(box, table.answer)))
+	if (used.reduce((product, table) => product * (table.others.length + 1), 1) > ANSWER_COMBINATIONS_LIMIT) return false
+	const every = (left: readonly StoredBox[], [table, ...rest]: readonly DerivedTable[]): boolean => left.length > 0
+		&& (table === undefined || ['0', ...table.others].every(value => every(left.filter(box => !Object.hasOwn(box, table.answer) || answerHas(box[table.answer]!, value)), rest)))
+	return every(boxes, used)
+}
+
 /**
  * 一份 Lifecycle 的事件由操作推出的 guard（D463 (4)、D493 (4)）：`regions` 是事件（元素 ID）→ 事件可能發生的區域，以變數的 key 寫；讀這份 Lifecycle 自己狀態的欄
  * 是 `self\u0000<member>`（在每個快照讀那時的狀態，`selfMembers` 給 member）。點不在區域裡時事件不會發生；求不出值的欄不能拿來說不在裡面（D565）。
