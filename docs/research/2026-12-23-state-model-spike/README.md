@@ -39,6 +39,7 @@ sh docs/research/2026-12-23-state-model-spike/run.sh compare/fuzz.mjs 1 100 6
 | 腳本 | 做什麼 | 引擎 |
 | --- | --- | --- |
 | `claims38.mjs full\|none\|each` | 38 條主張在「全部寫明」「都沒寫」「漏寫一個」時各跑一次 | 新 |
+| `claims38-batches.mjs <輸出的 .jsonl>` | 把 38 條主張寫成驗算的輸入，一行一條，合成的 Lifecycle 也轉好；遇到還沒轉的 `routes`、`emits` 會停下來 | 只產生輸入 |
 | `no-data.mjs 40` | 不含資料的主張和 `bedrock/lifecycle` 比，共 1,218 條 | 新 |
 | `same-evaluator.mjs <從> <幾份>` | prototype 自己的求值和產品的求值器，結論和狀態圖要相同 | 新（2026-12-27 之前是舊的） |
 | `example-rows.mjs` | 引擎的一步和產品的例子列比 | 舊 |
