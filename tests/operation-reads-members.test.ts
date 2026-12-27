@@ -715,6 +715,24 @@ describe('the guard abstraction (D405, D463 (4))', () => {
 			}
 		}, 60_000)
 
+		// 好幾個成功的結果（D489 (2)）：表給過一個成功的結果，也可能什麼都沒給，那時另一個成功的結果也可能。
+		const SEVERAL = operation('sendParcel', [outcome('held', 'success'), outcome('sent', 'success', { events: [event('send', 'refused')] }), outcome('refused', 'failure')])
+		const IS_VIP = define('v', { isVip: is({ noun: 'vip' }, true) })
+		const holdsVip = decide('send', 'sendParcel', ['ready', 'isVip'], [[{ isVip: true }, 'held']])
+		const severalSuccesses: readonly (readonly [string, readonly SemanticOperation[]])[] = [
+			['a condition that needs the same value', [IS_VIP, holdsVip, rule('ok', { anchors: [{ operationId: 'sendParcel', kind: 'condition', outcome: 'refused', predicate: 'isVip' }] })]],
+			['another table that gives the other success', [IS_VIP, holdsVip, second(['isVip'], [[{ isVip: true }, true], [{}, false]])]],
+		]
+		it.each(severalSuccesses)('keeps every success a table with a gap may leave open: %s', async (_, rules) => {
+			for (const [value, codes] of [[noted, []], [asked, neverSent]] as const) {
+				const found = await analyze([NOTE, VIP, SEVERAL, INSPECT, one('ready', value), ...rules], parcel({ repair: false, drop: false }))
+				expect([found.result.applied, [...found.codes].sort()]).toEqual([true, codes])
+			}
+			// 沒有缺口、每一列都給 `held` 時，求不出答案也不會是 `sent`。
+			const full = await analyze([NOTE, VIP, SEVERAL, INSPECT, one('ready', noted), IS_VIP, decide('send', 'sendParcel', ['ready', 'isVip'], [[{ isVip: true }, 'held'], [{}, 'held']]), ...rules.slice(2)], parcel({ repair: false, drop: false }))
+			expect([full.result.applied, [...full.codes].sort()]).toEqual([true, neverSent])
+		}, 60_000)
+
 		it('ignores whether a table has an answer when that changes nothing', async () => {
 			// 在每個狀態都代不出來的欄，本來會讓整個檢查沒有完成；表給的都是同一個結果，或另一條條件一定不成立時，有沒有答案都一樣。
 			const unknown = one('ready', seen(divided(int('0'))))
@@ -794,6 +812,24 @@ describe('the guard abstraction (D405, D463 (4))', () => {
 			expect(await codes(SEND, noted, { note: null, vip: false }, shares)).toEqual(unanswered)
 			expect(await codes(SEND, noted, { note: '3', vip: false }, shares)).toEqual(mismatch)
 			expect(await codes(SEND, asked, { note: null, vip: false }, shares)).toEqual(mismatch)
+			for (const [, rules] of severalSuccesses) {
+				expect(await codes(SEVERAL, noted, { note: null, vip: true }, [VIP, ...rules])).toEqual(unanswered)
+				expect(await codes(SEVERAL, noted, { note: '3', vip: true }, [VIP, ...rules])).toEqual(mismatch)
+			}
+			// 另一條條件確定不成立：表有沒有答案都不會寄出（D565 (1)），不管求不出的那一欄有沒有規則看。條件自己求不出、或表可能給寄出時不知道。
+			const needsIt = [VIP, IS_VIP, rule('ok', { anchors: [{ operationId: 'sendParcel', kind: 'condition', outcome: 'refused', predicate: 'isVip' }] })]
+			for (const when of [{ approvals: { lt: '5' } }, { ready: true }]) {
+				const decided = [...needsIt, decide('send', 'sendParcel', ['ready', 'approvals'], [[when, 'sent'], [{}, 'refused']])]
+				expect(await codes(SEND, noted, { note: null, approvals: '3', vip: false }, decided)).toEqual(mismatch)
+				expect(await codes(SEND, noted, { note: null, approvals: '3', vip: true }, decided)).toEqual(unanswered)
+			}
+			const needsBoth = [...needsIt, rule('also', { anchors: [{ operationId: 'sendParcel', kind: 'condition', outcome: 'refused', predicate: 'ready' }] })]
+			expect(await codes(SEND, noted, { note: null, vip: false }, needsBoth)).toEqual(mismatch)
+			expect(await codes(SEND, noted, { note: null, vip: true }, needsBoth)).toEqual(unanswered)
+			// 另一個操作確定會觸發同一個事件時，這一個求不求得出都一樣。
+			const again = [VIP, IS_VIP, operation('resendParcel', [outcome('resent', 'success', { events: [event('send', 'refused')] }), outcome('refused', 'failure')]), rule('ok', { anchors: [{ operationId: 'resendParcel', kind: 'condition', outcome: 'refused', predicate: 'isVip' }] }), table('send', ['ready'], [[{ ready: true }, true], [{}, false]])]
+			expect(await codes(SEND, noted, { note: null, vip: true }, again)).toEqual([])
+			expect(await codes(SEND, noted, { note: null, vip: false }, again)).toEqual(unanswered)
 			// 有沒有答案都一樣的表不影響這一列。
 			expect(await codes(SEND, noted, { note: null, approvals: '6' }, [table('send', ['ready'], [[{ ready: true }, true], [{}, true]]), second(['approvals'], [[approvals({ gte: '5' }), true], [{}, false]])])).toEqual([])
 			// 參數每次呼叫各自取值，有的值讓表求不出答案；先問過有沒有給的照舊是矛盾。

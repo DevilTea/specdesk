@@ -34,9 +34,9 @@ const OPEN: unique symbol = Symbol('open')
 type Value = boolean | number | typeof NONE | typeof OPEN
 /** 一條路徑上固定的名詞值、這一刻的狀態，和這次呼叫的參數（蓋過名詞）。 */
 type Moment = Readonly<{ nouns: ReadonlyMap<string, Value>; states: ReadonlyMap<string, string> }>
-type Table = Readonly<{ inputs: readonly Node[]; rules: readonly Readonly<{ when: readonly (Value | string | undefined)[]; then: readonly boolean[] }>[] }>
-/** 觸發事件的操作：條件都成立，決定結果的表（`table` 和 `more`）也都選到觸發它的結果（第一個輸出是 true）。 */
-type Trigger = Readonly<{ params: readonly string[]; conditions: readonly Node[]; table?: Table; more?: Table }>
+type Table = Readonly<{ inputs: readonly Node[]; rules: readonly Readonly<{ when: readonly (Value | string | undefined)[]; then: readonly (boolean | 'other')[] }>[] }>
+/** 觸發事件的操作：條件都成立，決定結果的表（`table` 和 `more`）也都選到觸發它的結果（第一個輸出是 true）。`other` 是另一個成功的結果，在 `outcomes` 裡排在觸發它的前面或後面；表給它時寫 `'other'`。 */
+type Trigger = Readonly<{ params: readonly string[]; conditions: readonly Node[]; table?: Table; more?: Table; other?: 'before' | 'after' }>
 type Machine = Readonly<{ id: string; member: string; initial: string; states: readonly string[]; moves: ReadonlyMap<string, ReadonlyMap<string, string>> }>
 type Spec = Readonly<{
 	resources: readonly Readonly<{ kind: string; id: string; data: Record<string, unknown> }>[]
@@ -63,7 +63,7 @@ function evaluate(spec: Pick<Spec, 'definitions' | 'outputs'>, node: Node, momen
 	if (typeof definition === 'string') return of(spec.definitions.get(definition))
 	if (typeof node.output === 'string') {
 		const { table, at } = spec.outputs.get(node.output)!
-		return decide(spec, table, moment)?.[at]
+		return decide(spec, table, moment)?.[at] as Value | undefined
 	}
 	if (node.op === 'if') {
 		const condition = of(node.condition)
@@ -96,7 +96,7 @@ function evaluate(spec: Pick<Spec, 'definitions' | 'outputs'>, node: Node, momen
 }
 
 /** 第一條符合的規則給的輸出；欄求不出或沒有規則符合時是 undefined。不知道哪一條符合時，每個輸出是 {@link OPEN}，除非每一條可能的都一樣。 */
-function decide(spec: Pick<Spec, 'definitions' | 'outputs'>, table: Table, moment: Moment): readonly Value[] | undefined {
+function decide(spec: Pick<Spec, 'definitions' | 'outputs'>, table: Table, moment: Moment): readonly (Value | 'other')[] | undefined {
 	const values = table.inputs.map(input => input.lifecycleId === undefined ? evaluate(spec, input, moment) : moment.states.get((input.member as readonly string[])[0]!))
 	if (values.includes(undefined)) return undefined
 	const possible = table.rules.filter(rule => rule.when.every((cell, at) => cell === undefined || values[at] === OPEN || cell === values[at]))
@@ -180,13 +180,13 @@ function generate(r: Rng): Spec {
 		integers.push({ formula: id })
 		return id
 	}
-	const table = (columns: readonly Node[], results: number, extra: (ids: Readonly<{ outputs: readonly string[] }>) => Record<string, unknown> = () => ({}), unusedLast = false, outcomes?: readonly [string, string], given?: Table['rules'], answered = .8): Readonly<{ table: Table; outputs: readonly string[] }> => {
+	const table = (columns: readonly Node[], results: number, extra: (ids: Readonly<{ outputs: readonly string[] }>) => Record<string, unknown> = () => ({}), unusedLast = false, outcomes?: readonly [string, string, string?], given?: Table['rules'], answered = .8): Readonly<{ table: Table; outputs: readonly string[] }> => {
 		const inputs = columns.map(source => ({ id: uid(), source }))
 		const ids = Array.from({ length: results }, uid)
 		const cells = columns.map((source, at) => unusedLast && at === columns.length - 1 ? [undefined] : source.lifecycleId === undefined ? [true, false, undefined] : [...seal.states, undefined])
-		const rules: Table['rules'][number][] = given ? [...given] : Array.from({ length: 1 + r.n(3) }, () => ({ when: cells.map(options => r.pick<Value | string | undefined>(options)), then: ids.map(() => r.chance(.5)) }))
-		if (!given && r.chance(answered)) rules.push({ when: columns.map(() => undefined), then: ids.map(() => r.chance(.5)) })
-		rule({ decisionTable: { id: uid(), key: `t${count}`, inputs, outputs: ids.map((id, at) => ({ id, key: `o${at}`, type: outcomes ? { outcome: true } : BOOL })), hitPolicy: 'first', rules: rules.map((item, at) => ({ id: uid(), key: `r${at}`, when: Object.fromEntries(item.when.flatMap((cell, column) => cell === undefined ? [] : [[inputs[column]!.id, cell]])), then: Object.fromEntries(item.then.map((value, output) => [ids[output]!, outcomes ? outcomes[value ? 1 : 0] : value])) })), ...extra({ outputs: ids }).table as object }, ...extra({ outputs: ids }).rule as object })
+		const rules: Table['rules'][number][] = given ? [...given] : Array.from({ length: 1 + r.n(3) }, () => ({ when: cells.map(options => r.pick<Value | string | undefined>(options)), then: ids.map(() => outcomes?.[2] !== undefined && r.chance(.5) ? 'other' : r.chance(.5)) }))
+		if (!given && r.chance(answered)) rules.push({ when: columns.map(() => undefined), then: ids.map(() => outcomes?.[2] !== undefined && r.chance(.5) ? 'other' : r.chance(.5)) })
+		rule({ decisionTable: { id: uid(), key: `t${count}`, inputs, outputs: ids.map((id, at) => ({ id, key: `o${at}`, type: outcomes ? { outcome: true } : BOOL })), hitPolicy: 'first', rules: rules.map((item, at) => ({ id: uid(), key: `r${at}`, when: Object.fromEntries(item.when.flatMap((cell, column) => cell === undefined ? [] : [[inputs[column]!.id, cell]])), then: Object.fromEntries(item.then.map((value, output) => [ids[output]!, outcomes ? outcomes[value === 'other' ? 2 : value ? 1 : 0] : value])) })), ...extra({ outputs: ids }).table as object }, ...extra({ outputs: ids }).rule as object })
 		return { table: { inputs: columns, rules }, outputs: ids }
 	}
 	const enough = predicate({ op: 'gte', args: [{ noun: amount }, int(1 + r.n(2))] })
@@ -223,18 +223,22 @@ function generate(r: Rng): Spec {
 	/** `mirror` 是另一個操作：讀同樣的來源、要相反的值。同一條路徑先後要相反的值時，把會變的當成不變就會說成走不到。 */
 	const operation = (key: string, event: string, mirror?: Trigger): Trigger => {
 		const made = (trigger: Trigger) => {
-			triggers.set(event, [...triggers.get(event) ?? [], trigger])
-			return trigger
+			const all = other ? { ...trigger, other: other.at } : trigger
+			triggers.set(event, [...triggers.get(event) ?? [], all])
+			return all
 		}
 		const [done, refused] = [uid(), uid()]
+		const [useTable, useOther] = [mirror ? mirror.table !== undefined : r.chance(.5), r.chance(.4)]
+		const other = !mirror && useTable && useOther ? { id: uid(), at: r.pick(['before', 'after'] as const) } : undefined
+		const extra = (at: 'before' | 'after') => other?.at === at ? [{ id: other.id, key: 'other', code: 'OTHER', title: 'other', kind: 'success', changes: [] }] : []
 		const params = mirror?.params ?? (r.chance(.4) ? [urgent, ...(r.chance(.3) ? [note] : [])] : r.chance(.1) ? [note] : [])
-		const id = add('operation', { key, title: key, ...(params.length > 0 ? { params } : {}), outcomes: [{ id: done, key: 'done', code: 'DONE', title: 'done', kind: 'success', changes: [], events: [{ lifecycleId: lifecycle, event, whenUnavailable: refused }] }, { id: refused, key: 'refused', code: 'REFUSED', title: 'refused', kind: 'failure', changes: [] }] })
+		const id = add('operation', { key, title: key, ...(params.length > 0 ? { params } : {}), outcomes: [...extra('before'), { id: done, key: 'done', code: 'DONE', title: 'done', kind: 'success', changes: [], events: [{ lifecycleId: lifecycle, event, whenUnavailable: refused }] }, ...extra('after'), { id: refused, key: 'refused', code: 'REFUSED', title: 'refused', kind: 'failure', changes: [] }] })
 		// 決定結果的表直接讀好幾個操作共用的來源（也讀反過來的值）；條件則各自是一個 Predicate。
-		if (mirror ? mirror.table !== undefined : r.chance(.5)) {
+		if (useTable) {
 			const simple = r.chance(.5)
 			const columns = mirror?.table?.inputs ?? (simple ? [{ predicate: r.chance(.7) ? sealIn : noted }] : [r.pick<Node>([stateColumn, ...predicates.map(item => ({ predicate: item })), ...booleans]), ...(r.chance(.4) ? [r.pick<Node>(booleans)] : [])].filter((item, at, list) => list.findIndex(other => JSON.stringify(other) === JSON.stringify(item)) === at))
 			const rules = mirror?.table?.rules.map(item => ({ ...item, then: item.then.map(value => !value) })) ?? (simple ? [{ when: [r.chance(.5)], then: [true] }, { when: [undefined], then: [false] }] : undefined)
-			const deciding = (on: readonly Node[], given?: Table['rules']) => table(on, 1, () => ({ rule: { anchors: [{ operationId: id, kind: 'condition' }] } }), false, [refused, done], given).table
+			const deciding = (on: readonly Node[], given?: Table['rules']) => table(on, 1, () => ({ rule: { anchors: [{ operationId: id, kind: 'condition' }] } }), false, [refused, done, other?.id], given, other ? .4 : .8).table
 			const main = deciding(columns, rules)
 			// 常有另一條 Rule 讀同一欄：另一張表，或直接是那一欄的 Predicate 的條件。一條沒有答案時，不能拿它的欄說兩條衝突（D565 (2)）。
 			const shared = r.pick(columns)
@@ -249,9 +253,9 @@ function generate(r: Rng): Spec {
 		}
 		// 狀態和別的值一起決定的條件要常出現：狀態代進去之後剩下那個值；參數每次呼叫各自取值。
 		// 沒有參數時換成好幾個地方共用的 Predicate（決策表的 guard 也有它的欄，見 `guard`）。
-		const other = params.length > 0 ? { op: 'eq', args: [{ noun: urgent }, bool(true)] } : { predicate: r.chance(.6) ? enough : noted }
+		const shared = params.length > 0 ? { op: 'eq', args: [{ noun: urgent }, bool(true)] } : { predicate: r.chance(.6) ? enough : noted }
 		// 有時再加上決策表的輸出：它沒有答案時整條求不出。
-		const mixed = (value: boolean) => [{ op: r.chance(.8) ? 'all' : 'any', args: [...(answers.length > 0 && r.chance(.6) ? [{ op: 'eq', args: [r.pick(answers), bool(r.chance(.5))] }] : []), r.chance(.5) ? inState() : { op: r.pick(['gte', 'lt', 'eq', 'neq']), args: [{ formula: r.chance(.5) ? level : hurried }, int(r.n(3))] }, value ? other : { op: 'not', args: [other] }] }]
+		const mixed = (value: boolean) => [{ op: r.chance(.8) ? 'all' : 'any', args: [...(answers.length > 0 && r.chance(.6) ? [{ op: 'eq', args: [r.pick(answers), bool(r.chance(.5))] }] : []), r.chance(.5) ? inState() : { op: r.pick(['gte', 'lt', 'eq', 'neq']), args: [{ formula: r.chance(.5) ? level : hurried }, int(r.n(3))] }, value ? shared : { op: 'not', args: [shared] }] }]
 		const conditions = mirror ? r.chance(.6) ? mixed(false) : [{ op: 'not', args: [mirror.conditions[0]] }] : r.chance(.6) ? mixed(true) : Array.from({ length: 1 + r.n(2) }, () => condition(2))
 		for (const node of conditions) {
 			const predicateId = uid()
@@ -297,14 +301,30 @@ const combinations = (names: readonly string[], values: ReadonlyMap<string, read
 
 /** 觸發事件的一個操作在這一刻會不會觸發它；`moment` 已經帶了參數。有一條條件不成立就不會，別的求不求得出都一樣。決定結果的表沒有答案時不知道（表的缺口另外報，推出的 guard 當成都可能）；怎麼填都選不到的表就是不會。 */
 const triggered = (spec: Spec, trigger: Trigger, moment: Moment): Value | undefined => {
-	const tables = [trigger.table, trigger.more].flatMap(table => table ? [decide(spec, table, moment)?.[0] ?? (canSelect(spec, table) ? OPEN : false)] : [])
+	const tables = trigger.other ? [selected(spec, trigger, moment)] : [trigger.table, trigger.more].flatMap(table => table ? [decide(spec, table, moment)?.[0] as Value | undefined ?? (canSelect(spec, table) ? OPEN : false)] : [])
 	const values = [...tables, ...trigger.conditions.map(condition => whole(spec, condition, moment))]
 	return values.includes(false) ? false : values.includes(undefined) ? undefined : values.includes(OPEN) ? OPEN : true
 }
 
-/** 有沒有哪一種欄的值讓表選到觸發事件的結果，或沒有規則符合。欄都是狀態或 boolean，當成各自取值。 */
-const canSelect = (spec: Spec, table: Table): boolean => table.inputs.reduce<readonly (readonly (Value | string)[])[]>((all, input) => all.flatMap(item => (input.lifecycleId === undefined ? [true, false] : spec.seal.states).map(value => [...item, value])), [[]])
-	.some(values => table.rules.find(rule => rule.when.every((cell, at) => cell === undefined || cell === values[at]))?.then[0] !== false)
+/**
+ * 有兩個成功的結果時，表選不選得到觸發事件的那一個（D489 (2)）：有一張表給失敗就不是；都給成功的取 `outcomes` 裡排在前面的；都沒給時哪一個都可能。表沒有答案時，
+ * 可能給它給得出的任何一個，有缺口時也可能什麼都沒給。
+ */
+const selected = (spec: Spec, { table, more, other }: Trigger, moment: Moment): Value => {
+	const all = [table, more].flatMap(item => item ? [item] : []).reduce<readonly (readonly (boolean | 'other' | undefined)[])[]>((rows, item) => {
+		const found = decide(spec, item, moment)?.[0]
+		return rows.flatMap(row => (typeof found === 'boolean' || found === 'other' ? [found] : givenBy(spec, item)).map(value => [...row, value]))
+	}, [[]])
+	const results = new Set(all.flatMap(row => row.includes(false) ? [false] : row.includes(true) && row.includes('other') ? [other === 'after'] : row.includes(true) ? [true] : row.includes('other') ? [false] : [true, false]))
+	return results.size === 1 ? [...results][0]! : OPEN
+}
+
+/** 有沒有哪一種欄的值讓表選到觸發事件的結果，或沒有規則符合。 */
+const canSelect = (spec: Spec, table: Table): boolean => givenBy(spec, table).some(value => value !== false)
+
+/** 表給得出的結果；`undefined` 是有缺口。欄都是狀態或 boolean，當成各自取值。 */
+const givenBy = (spec: Spec, table: Table): readonly (boolean | 'other' | undefined)[] => [...new Set(table.inputs.reduce<readonly (readonly (Value | string)[])[]>((all, input) => all.flatMap(item => (input.lifecycleId === undefined ? [true, false] : spec.seal.states).map(value => [...item, value])), [[]])
+	.map(values => table.rules.find(rule => rule.when.every((cell, at) => cell === undefined || cell === values[at]))?.then[0]))]
 
 /** 一整個條件的值：沿定義讀到的決策表輸出有一個沒有答案，整個就求不出，不看順序和用不用得到（11 §7.4 的求值規則）。 */
 function whole(spec: Pick<Spec, 'definitions' | 'outputs'>, condition: Node, moment: Moment): Value | undefined {
@@ -490,15 +510,19 @@ function generateUncertain(r: Rng): Uncertain {
 		} }
 	}
 	const pick = () => r.chance(.5) ? [r.pick(sources)] : sources.filter((_, at) => at !== r.n(3)).slice(0, 2)
-	const operation = (event: string, failing: boolean) => {
-		const [done, other, gone] = [uid(), uid(), uid()]
+	/** `several`：多一個成功的結果，在觸發事件的那一個前面或後面；選到它和選到失敗一樣，不會觸發。 */
+	const operation = (event: string, failing: boolean, several = false) => {
+		const [done, other, gone, held, first] = [uid(), uid(), uid(), several ? uid() : undefined, several && r.chance(.5)]
+		const extra = (at: boolean) => held !== undefined && first === at ? [{ id: held, key: 'held', code: 'HELD', title: 'held', kind: 'success', changes: [] }] : []
 		const triggers = { events: [{ lifecycleId: lifecycle, event, whenUnavailable: gone }] }
 		const id = add('operation', { key: `o${count}`, title: 'o', outcomes: [
+			...extra(true),
 			{ id: failing ? other : done, key: 'done', code: 'DONE', title: 'done', kind: 'success', changes: [], ...(failing ? {} : triggers) },
+			...extra(false),
 			{ id: failing ? done : other, key: 'other', code: 'OTHER', title: 'other', kind: 'failure', changes: [], ...(failing ? triggers : {}) },
 			{ id: gone, key: 'gone', code: 'GONE', title: 'gone', kind: 'failure', changes: [] },
 		] })
-		return { id, done, other }
+		return { id, done, other, held }
 	}
 	for (const event of events) {
 		const made: ((values: readonly Truth[], state: string) => Edge)[] = []
@@ -516,11 +540,11 @@ function generateUncertain(r: Rng): Uncertain {
 			else if (kind < 3) {
 				// 成功的結果：缺口照舊當成會觸發。失敗的結果：表給得出它時才由表決定，缺口不知道是不是它。
 				const failing = kind === 2
-				const { id, done, other } = operation(event, failing)
+				const { id, done, other, held } = operation(event, failing, !failing && r.chance(.4))
 				// 常有另一條條件讀同一個來源（D565 (2)）。沒有答案時不管是哪一個結果都一樣的表，有沒有答案都一樣。
 				const also = !failing && r.chance(.4) ? r.pick(read) : undefined
 				if (also) rule({ anchors: [{ operationId: id, kind: 'condition', outcome: other, predicate: also.id }] })
-				const { at, possible, gives, sure, always } = table(read, { outcome: true }, hit => hit ? done : other, () => ({ rule: { anchors: [{ operationId: id, kind: 'condition' }] } }))
+				const { at, possible, gives, sure, always } = table(read, { outcome: true }, hit => hit ? done : held !== undefined && r.chance(.6) ? held : other, () => ({ rule: { anchors: [{ operationId: id, kind: 'condition' }] } }))
 				made.push((values, state) => {
 					const found = at(values, state)
 					if (failing && !gives) return 'absent'

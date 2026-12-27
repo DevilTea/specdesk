@@ -165,6 +165,15 @@ describe('conclusions that rest on an edge whose condition cannot be worked out 
 		expect(zero.concluded).toEqual({ home: 'incomplete', soon: 'incomplete' })
 	}, 90_000)
 
+	it('does not know which success it is where a table without an answer may give none', async () => {
+		// 表給過 `held`、其他是缺口：備註沒有給時，可能是 `held`，也可能什麼都沒給，那時 `sent` 也可能。
+		const several = operation('sendParcel', [outcome('held', 'success'), outcome('sent', 'success', [['send', 'refused']]), outcome('refused', 'failure')])
+		const many = [predicate('enough', { op: 'gte', args: [{ noun: 'approvals' }, int('5')] }), rule('many', { anchors: [{ operationId: 'sendParcel', kind: 'condition', outcome: 'refused', predicate: 'enough' }] })]
+		const run = async (value: unknown) => (await analyze([NOTE, APPROVALS, predicate('ready', value), several, ...many, decide('send', 'sendParcel', ['ready', 'enough'], [[{ enough: true }, 'held']])], machine(LINE, about('sent')))).concluded
+		expect(await run(noted)).toEqual({ never: 'incomplete', can: 'incomplete' })
+		expect(await run(asked)).toEqual({ never: 'pass', can: 'fail' })
+	}, 60_000)
+
 	it('trusts an outcome that no table without an answer can change', async () => {
 		const failing = (order: readonly string[]) => operation('inspectParcel', [outcome('ok', 'success'), ...order.map(key => outcome(key, 'failure', key === 'inspected' ? [['inspect', 'gone']] : [])), outcome('gone', 'failure')])
 		const cases = async (order: readonly string[], given: string) => (await analyze([predicate('ready', never), APPROVALS, failing(order), condition('few', 'inspectParcel', 'inspected', { op: 'gte', args: [{ noun: 'approvals' }, int('5')] }), decide('late', 'inspectParcel', ['ready'], [[{ ready: true }, given], [{}, 'ok']])], machine({ waiting: { inspect: 'inspected' }, inspected: {} }, about('inspected')))).concluded
@@ -278,5 +287,13 @@ describe('a failure outcome of a table without an answer (D568)', () => {
 		expect(codes('tmp:s1')).toEqual([['example.not_evaluable', true]])
 		expect(codes('tmp:s5')).toEqual([['example.mismatch', false]])
 		expect(codes('tmp:s8')).toEqual([])
+	}, 60_000)
+
+	it('says what an example row cannot work out when the gap may not be reached either', async () => {
+		// 缺口要備註的條件成立才落得到；這一列沒有給備註，條件和表都求不出。
+		const scenario: SemanticOperation = { op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: 's', given: ['開始'], when: ['看看'], then: ['結束'], demonstrates: ['tmp:look'], eventPath: { lifecycleId: 'tmp:trip', events: ['inspect'] }, examples: { inputs: ['approvals', 'note'], expects: [], rows: [{ title: 'r', source: 'requirement', values: { approvals: '1', note: null }, expect: {} }] } } } as SemanticOperation
+		const { engine, aliases } = await analyze([NOTE, APPROVALS, failing, predicate('ready', noted), decide('look', 'inspectParcel', ['approvals', 'ready'], [[many, 'inspected'], [some, 'ok'], [{ ready: false }, 'ok']]), scenario], machine({ waiting: { inspect: 'inspected' }, inspected: {} }, about('inspected')))
+		const list = (await validate(engine)).filter(item => item.file === `semantic/scenarios/${aliases['tmp:s']}.json` && item.code.startsWith('example.'))
+		expect(list.map(item => [item.code, item.message.includes('ready')])).toEqual([['example.not_evaluable', true]])
 	}, 60_000)
 })
