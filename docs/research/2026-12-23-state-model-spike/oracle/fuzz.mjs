@@ -1,5 +1,5 @@
 // 隨機產生規格，只看驗算自己會不會壞：丟例外、反例重放不過、換一個不該有差的設定答案卻不同、時間或記憶體收不住。
-// 用法：node fuzz.mjs [第一個種子] [幾份] [總共幾毫秒]。環境變數 FEATS=1 另外印出每一種寫法出現幾份（feat.mjs）；GEN=gen、hap、ids、nums、comp、text、refs 只用那一種產生器
+// 用法：node fuzz.mjs [第一個種子] [幾份] [總共幾毫秒]。環境變數 FEATS=1 另外印出每一種寫法出現幾份（feat.mjs）；GEN=gen、hap、ids、nums、comp、text、refs、tried、vals 只用那一種產生器
 import { truth, replay, internals } from './oracle.mjs'
 import { Tally } from './feat.mjs'
 let S = Number(process.argv[2] ?? 1)
@@ -488,16 +488,82 @@ const lift = b => { let n = 0; const preds = {}
   const shut = x => { const bound = [], ok = y => { if (Array.isArray(y)) return y.every(ok); if (y === null || typeof y !== 'object') return true; if (y.field !== undefined) return bound.includes(y.of); if (y.as !== undefined) bound.push(y.as); const r = Object.values(y).every(ok); if (y.as !== undefined) bound.pop(); return r }; return ok(x) }
   const out = inPreds(b, go); return [[...out.slice(0, -1), { kind: 'rule', data: { expression: { predicates: preds } } }, out.at(-1)], n] }
 const unref = b => { const P1 = Object.assign({}, ...b.map(x => x.data.expression?.predicates ?? {})); let n = 0; const go = x => { if (Array.isArray(x)) return x.map(y => go(y)); if (x === null || typeof x !== 'object') return x; if (typeof x.predicate === 'string' && x.kind === undefined) { n++; return go(P1[x.predicate].predicate) } return Object.fromEntries(Object.entries(x).map(([k, v]) => [k, go(v)])) }; return [inPreds(b, x => go(x)), n] }
-const GENS = { refs: genRefs, text: genText, gen, hap: genHap, ids: genIds, nums: genNums, comp: genComp }
+const CMPS = { lt: (x, y) => x < y, lte: (x, y) => x <= y, gt: (x, y) => x > y, gte: (x, y) => x >= y, eq: (x, y) => x === y, neq: (x, y) => x !== y }
+// 只試了幾個值的（§5.1、D566）：試的值用 numbers 給定，另外算每個比較看過哪幾邊、每種結果選到過沒有。
+// 名詞：q、r 是兩個操作的參數，k 是 fixed，v 存參數加一個數或一個寫死的數，s 是開關。型別已經決定真假的，用 0 到 40 的格子全部代一次看
+function genTried(seed) {
+  s0 = seed * 7919 + 13; for (let i = 0; i < 5; i++) rnd()
+  const b = [], sys = { per: 'system' }, int = { type: 'integer', min: '0' }, some = () => [...new Set(Array.from({ length: 1 + ri(4) }, () => ri(9)))], numbers = { q: some(), r: some(), k: some() }, v0 = ri(5)
+  const hasK = P(0.5), term = ks => { const n = pick(ks); return { n, c: P(0.3) ? 1 + ri(4) : 0 } }, num = t => t.n === null ? L(t.c) : t.c ? o('add', N(t.n), L(t.c)) : N(t.n)
+  const compare = ks => { const how = pick(Object.keys(CMPS)), x = term(ks), y = P(0.5) ? { n: null, c: ri(9) } : term([...ks, 'v', ...(hasK ? ['k'] : [])]); return { how, x, y, node: o(how, num(x), num(y)), reads: [x.n, y.n].filter(Boolean), is: e => CMPS[how](x.c + (x.n ? e[x.n] : 0), y.c + (y.n ? e[y.n] : 0)) } }
+  b.push({ kind: 'noun', data: { key: 'q', type: int } }, { kind: 'noun', data: { key: 'r', type: int } }, { kind: 'noun', data: { key: 's', type: { type: 'boolean' }, initial: false, ...sys } }, { kind: 'noun', data: { key: 'v', type: int, initial: String(v0), ...sys } })
+  if (hasK) b.push({ kind: 'noun', data: { key: 'k', type: int, outside: 'fixed', ...sys } })
+  const ops = ['q', 'r'].slice(0, 1 + ri(2)).map(p => ({ p, to: { n: P(0.7) ? p : null, c: P(0.6) ? 0 : ri(7) }, guards: Array.from({ length: ri(3) }, () => compare([p, p, 'v'])), flag: P(0.25), at: ri(3), open: P(0.4) }))
+  const anyOpen = ops.some(q => q.flag) && P(0.6)
+  for (const q of ops) {
+    const gs = q.guards.map(g => ({ g, node: g.node })); if (q.flag) gs.splice(Math.min(q.at, gs.length), 0, { g: null, node: N('s') }); q.gs = gs; q.open &&= anyOpen
+    const set = { v: num(q.to), ...(q.open ? { s: L(true) } : {}) }, key = `set${q.p}`; q.key = key
+    b.push({ kind: 'operation', data: { key, params: [q.p], outcomes: [{ key: 'no', kind: 'failure', changes: [] }, { key: 'ok', kind: 'success', changes: Object.keys(set) }] } })
+    b.push({ kind: 'rule', data: { anchors: [{ operationId: key, kind: 'effect', outcome: 'ok' }, ...gs.map((_, i) => ({ operationId: key, kind: 'condition', outcome: 'no', predicate: `${key}g${i}` }))], expression: { effects: [{ outcome: 'ok', set }], ...(gs.length ? { predicates: Object.fromEntries(gs.map((g, i) => [`${key}g${i}`, { predicate: g.node }])) } : {}) } } })
+  }
+  const cs = Array.from({ length: 1 + ri(2) }, () => compare(hasK ? ['v', 'v', 'k'] : ['v'])), how = pick(['all', 'any']), kind = P(0.7) ? 'invariant' : 'absence', body = cs.length > 1 ? o(how, ...cs.map(c => c.node)) : cs[0].node, good = e => how === 'all' ? cs.every(c => c.is(e)) : cs.some(c => c.is(e))
+  b.push({ kind: 'rule', data: { expression: { claims: { c: kind === 'invariant' ? { kind, assert: body } : { kind, after: L(true), never: o('not', body) } } } } })
+  // 有關的：主張讀到 v 時才看得到操作
+  const usesV = cs.some(c => c.reads.includes('v')), live = usesV ? ops : [], all = [...cs, ...live.flatMap(q => q.guards)], usesK = all.some(c => c.reads.includes('k')), flagged = live.some(q => q.flag)
+  // 只和寫死的數比、每一段都有代表的參數，不算只試了幾個值
+  const whole = q => { const mine = q.guards.filter(c => c.reads.includes(q.p)), cuts = []; if (q.to.n) return false; for (const c of mine) { const at = c.x.n === q.p ? c.y : c.x, me = c.x.n === q.p ? c.x : c.y; if (at.n !== null || me.c) return false; cuts.push(at.c) }
+    const ns = [...new Set(cuts)].sort((x, y) => x - y), has = numbers[q.p], ends = [-1, ...ns]; return ns.every(c => has.includes(c)) && ends.every((c, i) => { const from = c + 1, to = i + 1 < ends.length ? ends[i + 1] - 1 : Infinity; return from > to || has.some(v => v >= from && v <= to) }) }
+  const few = new Set([...live.filter(q => !whole(q)).map(q => q.p), ...(usesK ? ['k'] : [])]); if (live.some(q => few.has(q.to.n))) few.add('v')
+  const box = Array.from({ length: 41 }, (_, i) => i), sidesOf = (c, vals) => { const ks = [...new Set(c.reads)], out = new Set(); for (const x of vals(ks[0])) for (const y of ks[1] ? vals(ks[1]) : [0]) out.add(c.is({ [ks[0]]: x, ...(ks[1] ? { [ks[1]]: y } : {}) })); return out }
+  const open = c => c.reads.some(k => few.has(k)) && sidesOf(c, () => box).size > 1
+  // 走一遍
+  const start = (usesK ? numbers.k : [0]).map(k => ({ k, v: v0, s: false })), id = e => `${e.k},${e.v},${flagged ? e.s : ''}`, seen = new Map(start.map(e => [id(e), e])), got = new Set(), may = new Set()
+  for (const e of seen.values()) for (const q of live) for (const p of numbers[q.p]) {
+    const w = { ...e, [q.p]: p }, pass = blur => q.gs.every(({ g }) => g ? (blur && open(g)) || g.is(w) : e.s)
+    if (pass(false)) { got.add(q); const n = { k: e.k, v: q.to.c + (q.to.n ? p : 0), s: e.s || (flagged && q.open) }; if (!seen.has(id(n))) seen.set(id(n), n) } else if (pass(true)) may.add(q)
+  }
+  const at = [...seen.values()], tried = { ...numbers, v: [...new Set([...at.map(e => e.v), ...(few.has('v') ? live : []).flatMap(q => q.to.n ? numbers[q.p].map(x => x + q.to.c) : [q.to.c])])] } // 存進去之前試過的值，被條件擋掉的也算
+  const want = at.some(e => !good(e)) ? 'fails' : all.some(c => open(c) && sidesOf(c, k => tried[k]).size < 2) || live.some(q => may.has(q) && !got.has(q) && q.guards.some(open)) ? 'unfinished' : 'holds'
+  return { b, timed: false, kind, want, r: { numbers, wide: undefined } }
+}
+// 候選值（§5.1、D566）：試的值由驗算自己挑，另外在 −30 到 90 的格子裡找實際的答案。
+// 有答案時：說成立就是錯；沒有查完算沒找到，印出幾份。沒有答案時：說不成立就是錯
+function genVals(seed) {
+  s0 = seed * 7919 + 13; for (let i = 0; i < 5; i++) rnd()
+  const b = [], sys = { per: 'system' }, how = pick(['param', 'param', 'fixed', 'for', 'field', 'stored', 'with', 'later']), n = how === 'with' ? 1 : 1 + ri(['field', 'stored'].includes(how) ? 2 : 3), ks = ['x', 'y', 'z'].slice(0, n), low = P(0.6) ? 0 : null, big = P(0.2), int = { type: 'integer', ...(low !== null ? { min: '0' } : {}), ...(big ? { min: '0', max: '80' } : {}) }
+  const set = 5 + ri(10), noun = (key, type, x = {}) => b.push({ kind: 'noun', data: { key, type, ...x } }), later = how === 'later' ? 20 + ri(20) : 0
+  noun('cfg', { type: 'integer', min: '0' }, { initial: String(set), ...sys })
+  // 常數寫成加減出來的
+  const con = () => { const c = [ri(20), ri(20)], r = rnd(); return r < 0.3 ? { x: o('add', L(c[0]), L(c[1])), v: c[0] + c[1] } : r < 0.5 ? { x: o('sub', L(c[0] + 10), L(c[1])), v: c[0] + 10 - c[1] } : r < 0.7 ? { x: o('add', N('cfg'), L(c[1])), v: set + c[1] } : { x: L(c[0]), v: c[0] } }
+  const read = how === 'field' ? k => F(k) : how === 'stored' ? k => N(`s${k}`) : N, up = P(0.7), cs = []
+  ks.forEach((k, i) => {
+    const op = pick(up ? ['gt', 'gt', 'gte', 'eq'] : ['lt', 'lt', 'lte', 'eq']), gap = P(0.4) ? ri(4) : 0
+    if (!i || P(0.15)) { const c = con(); cs.push({ x: o(op, read(k), c.x), is: e => CMPS[op](e[k], c.v) }) }
+    else { const p = ks[i - 1], by = P(0.3) ? o('sub', read(k), read(p)) : null, sign = up ? 1 : -1; cs.push({ x: by && gap ? o(op, by, up ? L(gap) : L(-gap)) : o(op, read(k), gap ? o(up ? 'add' : 'sub', read(p), L(gap)) : read(p)), is: e => CMPS[op](e[k] - e[p], sign * gap) }) }
+  })
+  if (P(0.4)) { const c = con(), op = up ? 'lt' : 'gt', k = pick(ks); cs.push({ x: o(op, read(k), c.x), is: e => CMPS[op](e[k], c.v) }) } // 反方向的一條，讓一部分真的沒有
+  if (later) { cs.push({ x: o('gt', read(ks[0]), o('add', N('lim'), L(3))), is: e => e[ks[0]] > later + 3 }); noun('lim', { type: 'integer', min: '0' }, { initial: '0', ...sys }); noun('shut', { type: 'boolean' }, { initial: false, ...sys }) }
+  const body = o('all', ...cs.map(c => c.x)), F0 = big ? 0 : low ?? -30, T0 = big ? 80 : 90
+  const claim = assert => b.push({ kind: 'rule', data: { expression: { claims: { c: { kind: 'invariant', ...(how === 'for' ? { for: ks } : {}), assert } } } } }), change = (key, params, set2, cond, x = {}) => { b.push({ kind: 'operation', data: { key, params, outcomes: [...(cond.length ? [{ key: 'no', kind: 'failure', changes: [] }] : []), { key: 'ok', kind: 'success', changes: Object.keys(set2), ...x }] } }); b.push({ kind: 'rule', data: { anchors: [...(Object.keys(set2).length ? [{ operationId: key, kind: 'effect', outcome: 'ok' }] : []), ...cond.map((_, i) => ({ operationId: key, kind: 'condition', outcome: 'no', predicate: `g${i}` }))], expression: { ...(Object.keys(set2).length ? { effects: [{ outcome: 'ok', set: set2 }] } : {}), ...(cond.length ? { predicates: Object.fromEntries(cond.map((c, i) => [`g${i}`, { predicate: c }])) } : {}) } } }) }
+  for (const k of ks) noun(k, int, how === 'fixed' ? { outside: 'fixed', ...sys } : {})
+  if (how === 'param' || how === 'later') { noun('on', { type: 'boolean' }, { initial: false, ...sys }); if (later) change('close', [], { lim: L(later), shut: L(true) }, []); change('go', ks, { on: L(true) }, [...(later ? [N('shut')] : []), ...(P(0.5) ? [body] : cs.map(c => c.x))]); claim(o('not', N('on'))) } else if (how === 'fixed' || how === 'for') claim(o('not', body))
+  else if (how === 'stored') { for (const k of ks) noun(`s${k}`, int, { initial: F0 > 0 ? '1' : '0', ...sys }); change('put', ks, Object.fromEntries(ks.map(k => [`s${k}`, N(k)])), []); claim(o('not', body)) } else if (how === 'field') { noun('id', { type: 'enum', values: ['A'] }); noun('items', { type: 'list', identity: 'id', fields: { id: { type: 'enum', values: ['A'] }, ...Object.fromEntries(ks.map(k => [k, int])) } }, { initial: [], ...sys }); change('put', ks, { items: { edit: { add: [{ record: { id: { literal: { type: 'enum', value: 'A' } }, ...Object.fromEntries(ks.map(k => [k, N(k)])) } }] } } }, [o('not', { op: 'exists', list: 'items', as: 'r' })]); claim(o('not', { op: 'exists', list: 'items', as: 'r', holds: body })) } else { const c = con(); change('go', ks, {}, []); claim(o('not', { happens: { operationId: 'go', outcome: 'ok', with: { x: c.x } } })); cs.length = 0; cs.push({ is: e => e.x === c.v }) }
+  let real = false
+  const go = (i, e) => { if (real) return; if (i === n) { real = cs.every(c => c.is(e)); return } for (let v = F0; v <= T0; v++) go(i + 1, { ...e, [ks[i]]: v }) }
+  if (n < 3) go(0, {}); else outer: for (let x = F0; x <= T0; x++) { if (n && !cs.filter((_, i) => i === 0).every(c => c.is({ x }))) continue; for (let y = F0; y <= T0; y++) { if (!cs[1].is({ x, y })) continue; for (let z = F0; z <= T0; z++) if (cs.every(c => c.is({ x, y, z }))) { real = true; break outer } } }
+  if (how === 'stored' && cs.every(c => c.is(Object.fromEntries(ks.map(k => [k, F0 > 0 ? 1 : 0]))))) real = true
+  return { b, timed: false, kind: 'invariant', real, how, r: { wide: undefined, size: 1, maxStates: 30000, maxMs: 8000, maxBytes: 4e8 } }
+}
+const GENS = { tried: genTried, vals: genVals, refs: genRefs, text: genText, gen, hap: genHap, ids: genIds, nums: genNums, comp: genComp }
 const tally = {}, times = [], feats = process.env.FEATS ? new Tally() : null
 const wants = {}
 let refs = 0, bad = 0, done = 0, boolEqs = 0, swaps = 0, counted = 0, enums = 0
-const splits = {}
+const splits = {}, vals = {}
 const idStats = { listed: [0, 0], not: [0, 0] }
 const rep = (seed, msg, x) => { bad++; console.log(`種子 ${seed}：${msg}`, JSON.stringify(x)?.slice(0, 700)) }
 for (let i = 0; i < count && Date.now() - t00 < budgetMs; i++) {
   const seed = S + i
-  const { b, timed, kind, ids, want, split, r: own } = (GENS[process.env.GEN] ?? (seed % 3 === 0 ? genHap : seed % 7 === 5 ? genIds : seed % 7 === 1 ? genNums : seed % 7 === 3 ? genComp : seed % 7 === 2 ? genText : seed % 7 === 4 ? genRefs : gen))(seed)
+  const { b, timed, kind, ids, want, split, real, how, r: own } = (GENS[process.env.GEN] ?? (seed % 3 === 0 ? genHap : seed % 7 === 5 ? genIds : seed % 7 === 1 ? genNums : seed % 7 === 3 ? genComp : seed % 7 === 2 ? genText : seed % 7 === 4 ? genRefs : gen))(seed)
   const r1 = { subjects: 1 + (seed % 5 === 0 ? 1 : 0), max: { n: 2 }, min: { n: 0 }, size: seed % 4 === 0 ? { items: 1, log: 2 } : 1, wide: [0, 2], maxStates: 500, maxMs: 4000, maxBytes: 3e8, ...(timed ? { tickSeconds: 3600 } : {}), ...own }
   if (want) { const c = new internals.Shape(b).cone(b.at(-1).data.expression.claims.c); r1.only = { operations: [...c.ops], nouns: [...c.nouns] } } // 無關的數超出上限時不能擋住相關的（§6）
   const t = performance.now()
@@ -511,6 +577,7 @@ for (let i = 0; i < count && Date.now() - t00 < budgetMs; i++) {
   tally[`${kind}:${a.verdict}`] = (tally[`${kind}:${a.verdict}`] ?? 0) + 1
   const sure = x => kind === 'reachability' ? x.verdictIfGiven === 'holds' : x.verdictIfGiven === 'fails'
   if (kind === 'reachability' ? a.verdictIfGiven === 'holds' : a.verdictIfGiven === 'fails') { const p = replay(b, 'c', {}, a.cex, { tickSeconds: r1.tickSeconds, only: r1.only }); if (!p.ok) rep(seed, `反例重放不過（${kind}）：${p.why}`, a.cex) }
+  if (real !== undefined) { const k = `${how} ${real ? '有' : '沒有'}反例：${a.verdict}`; vals[k] = (vals[k] ?? 0) + 1; if (real ? a.verdict === 'holds' : a.verdict === 'fails') rep(seed, `實際上${real ? '有' : '沒有'}反例，驗算是 ${a.verdict}（${how}）`, [a.reason, a.cex]); else if (real && a.verdict !== 'fails' && process.env.MISS) console.log(`種子 ${seed}：沒找到（${how}）`, a.reason); continue }
   if (['invalid', 'undeclared'].includes(a.verdict)) continue
   // §6：只放相關的，結論不變。不能這樣比的：
   // - 整份看時多出來的「沒有查完」（無關的操作走到不合型別、無關的清單筆數）；整份看有清單超出筆數，成立只在範圍裡算。
@@ -539,7 +606,7 @@ for (let i = 0; i < count && Date.now() - t00 < budgetMs; i++) {
     refs++
     if (z.complete && sig(z) !== sig(a)) rep(seed, `${how}：${sig(a)} 變成 ${sig(z)}（${kind}）`, [a.reason, z.reason])
   }
-  if (want !== undefined && GENS[process.env.GEN] === genRefs) wants[`${kind}:${want}`] = (wants[`${kind}:${want}`] ?? 0) + 1
+  if (want !== undefined && [genRefs, genTried].includes(GENS[process.env.GEN])) wants[`${kind}:${want}`] = (wants[`${kind}:${want}`] ?? 0) + 1
   if (split) {
     const z = truth(split, 'c', {}, { ...r1, runs: undefined }), k = z.verdict === a.verdict ? '相同' : [z.verdict, a.verdict].includes('unfinished') ? '有一邊沒查完' : '相反'
     splits[k] = (splits[k] ?? 0) + 1
@@ -588,6 +655,7 @@ console.log('N=1 每份 ms（中位／90%／最大）', times[times.length >> 1]
 console.log('eq、neq 比 boolean 換寫法比過', boolEqs, '份')
 console.log('文字換寫法比過', swaps, '次，列出「當成用不完」的', counted, '；列舉換成樣式比過', enums)
 console.log('引用 Predicate 換寫法比過', refs, '次', Object.keys(wants).length ? `；另外算的 ${JSON.stringify(wants)}` : '')
+if (Object.keys(vals).length) console.log('自己挑的值', JSON.stringify(vals))
 if (Object.keys(splits).length) console.log('合成的和拆開的', JSON.stringify(splits))
 if (idStats.listed[0] + idStats.not[0]) console.log('編號：有列限定的 [一致或沒查完, 撞號時相反]', JSON.stringify(idStats.listed), '沒有列的', JSON.stringify(idStats.not))
 feats?.print()
