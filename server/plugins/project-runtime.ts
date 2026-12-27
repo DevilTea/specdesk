@@ -7,8 +7,8 @@ import { getServerNetwork } from '../../src/server/network-access'
 import { getAccountService } from '../../src/server/platform-accounts'
 import { getProjectService } from '../../src/server/platform-projects'
 import { removeStartupLeftovers, transitionalLeftovers } from '../../src/server/projects/leftovers'
-import { closeServerRuntime, startServerRuntime } from '../../src/server/runtime'
-import { onServerShutdown } from '../../src/server/shutdown'
+import { beginCloseServerRuntime, closeServerRuntime, startServerRuntime } from '../../src/server/runtime'
+import { onServerShutdown, onServerStopping, RUNTIME_CLOSE_LIMIT_MS } from '../../src/server/shutdown'
 import { diagnostics } from '../../src/logging/diagnostics'
 
 /**
@@ -74,5 +74,7 @@ export default defineNitroPlugin(() => {
 		// Review 的定期自動歸檔（P1-11，D99：每天一次，在離峰時段）。
 		runtime.reviewArchiver.start(ready)
 	})
-	onServerShutdown('the project runtime', () => closeServerRuntime())
+	// 後登記的先執行：等檢查的 merge 先知道伺服器要關了（留著，重啟後接著等），之後才停掉檢查的 worker。
+	onServerStopping('the project runtime', () => beginCloseServerRuntime())
+	onServerShutdown('the project runtime', () => closeServerRuntime({ limitMs: RUNTIME_CLOSE_LIMIT_MS }))
 })

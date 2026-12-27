@@ -4,7 +4,8 @@ import { join } from 'node:path'
 import type { ApprovalRulesSource, ApprovalStore } from '../platform/change-sets/approvals'
 import { deleteProjectChangeSetRows, type ChangeSetStore } from '../platform/change-sets/store'
 import { getPlatformConfig, resolveSpecdeskHome } from '../platform/config'
-import type { GitSessionOptions } from '../platform/git/isolated-git'
+import { interruptLongWork } from '../platform/semantic/breather'
+import { haltGit, resumeGit, type GitSessionOptions } from '../platform/git/isolated-git'
 import type { ProjectService } from '../platform/projects/service'
 import { deleteProjectTokens, type TokenService } from '../platform/projects/tokens'
 import { deleteProjectRepositoryRows, type ProjectRepositoryStore } from '../platform/repositories/store'
@@ -30,7 +31,7 @@ import { createProjectLifecycle, type ProjectLifecycle, type ProjectLifecycleHoo
 import { createMergeService, type MergeService } from './projects/merge'
 import { createMergeWaits, type MergeWaits } from './projects/merge-waits'
 import { NO_PROJECTS } from './projects/lookup'
-import { createProjectRuntimeRegistry, type ProjectRuntimeRegistry } from './projects/registry'
+import { closedError, createProjectRuntimeRegistry, type ProjectRuntimeRegistry } from './projects/registry'
 import { createHandoffService, type HandoffService } from './projects/handoff'
 import { createSemanticViewService, type SemanticViewService } from './projects/semantic-views'
 import { createBranchContentReader, type BranchContentReader } from './projects/branch-reader'
@@ -157,6 +158,8 @@ let current: ServerRuntime | undefined
 
 export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRuntime {
 	if (current) throw new Error('The server runtime has already been started.')
+	interruptLongWork(undefined)
+	resumeGit()
 	const dataDirectory = options.dataDirectory ?? resolveSpecdeskHome()
 	const serverInstanceId = randomUUID()
 	const projectService = options.projects ?? getProjectService
@@ -508,24 +511,77 @@ export function onServerRuntimeClose(runtime: ServerRuntime, close: () => Promis
 	closeHooks.set(runtime, [...(closeHooks.get(runtime) ?? []), close])
 }
 
-/** 停止定期 fetch，關掉所有專案的 context。 */
-export async function closeServerRuntime(): Promise<void> {
+/**
+ * 開始關閉（同步，收到停止訊號的當下）：不再接新的工作，叫醒正在等 fetch 和檢查的，中斷建索引和驗證。runtime 還在，進行中的請求照樣
+ * 做完或回錯誤；之後 {@link closeServerRuntime} 等它們結束。
+ */
+export function beginCloseServerRuntime(): void {
+	const runtime = current
+	if (!runtime) return
+	runtime.claims.close()
+	// 還在等檢查算完的 merge 留在資料庫，重啟之後接著等（D506）：要在中斷檢查和 merge 之前，才不會記成「停下來了」。
+	runtime.mergeWaits.close()
+	runtime.reviewArchiver.beginClose()
+	runtime.merges.beginClose()
+	runtime.fetcher.beginClose()
+	runtime.changeSets.beginClose()
+	interruptLongWork(closedError)
+}
+
+/** 砍掉 git 之後，等進行中的工作收到失敗、結束的時間（毫秒）。 */
+const HALT_GRACE_MS = 1000
+
+/**
+ * 停止定期 fetch，關掉所有專案的 context。
+ *
+ * `limitMs`（伺服器關閉時）：最多等進行中的工作這麼久，之後寫一筆 log、砍掉它們的 git，不再等。push 被砍掉和程序崩潰一樣是結果不明，
+ * 下次啟動照遠端確定（23 §5 第 5 點），寫到一半的檔案由交易日誌復原；換來的是資料庫的租約一定釋放得了，下一個實例馬上可以啟動。沒給時
+ * （測試）等到全部結束。
+ */
+export async function closeServerRuntime(options: Readonly<{ limitMs?: number }> = {}): Promise<void> {
+	beginCloseServerRuntime()
 	const runtime = current
 	current = undefined
-	for (const close of (runtime ? closeHooks.get(runtime) : undefined) ?? []) {
+	if (!runtime) return
+	const settled = settleRuntime(runtime)
+	if (options.limitMs === undefined) {
+		await settled
+		// 同一個程序裡之後的測試照常計算。伺服器關閉時不恢復：連線已經斷了的請求可能還在算。
+		interruptLongWork(undefined)
+		return
+	}
+	const within = (work: Promise<unknown>, ms: number) => new Promise<boolean>((resolve, reject) => {
+		const timer = setTimeout(() => resolve(false), ms)
+		work.then(() => resolve(true), reject).finally(() => clearTimeout(timer))
+	})
+	try {
+		if (await within(settled, options.limitMs)) return
+	}
+	finally {
+		// 釋放租約之後，沒有連線在等的請求也不能再改 clone。
+		haltGit()
+	}
+	diagnostics.warn(`specdesk: work was still running ${options.limitMs} ms after the server began to shut down; its git processes were stopped, and an unfinished merge is settled from the remote at the next start.`)
+	if (!await within(settled, HALT_GRACE_MS)) {
+		settled.catch(() => {})
+		// 前面的步驟還沒走到這裡：關掉儲存引擎，之後的寫入都會被拒絕。
+		await within(runtime.projects.close(), HALT_GRACE_MS / 2)
+	}
+}
+
+/** 依序等 runtime 裡進行中的工作結束，關掉所有專案的 context。 */
+async function settleRuntime(runtime: ServerRuntime): Promise<void> {
+	for (const close of closeHooks.get(runtime) ?? []) {
 		await close().catch((error: unknown) => diagnostics.warn(`specdesk: closing ${close.name || 'a runtime hook'} failed: ${error instanceof Error ? error.message : String(error)}`))
 	}
 	// 進行中的 merge 先結束（push 到一半不中斷，結果才確定），之後才停 fetch 和變更集。merge 檢查個人 token 的權限時要用
 	// Workspace 的個人 token 政策，所以政策在 merge 結束之後才拿掉。
 	// 定期歸檔先停（進行中的那一次結束），再等 merge（歸檔也排在 merge 的佇列裡）。
-	runtime?.claims.close()
-	// 還在等檢查算完的 merge 留在資料庫，重啟之後接著等（D506）；merge 服務關閉時叫醒它們。
-	runtime?.mergeWaits.close()
-	await runtime?.reviewArchiver.close()
-	await runtime?.merges.close()
-	await runtime?.mergeWaits.settled()
-	if (runtime) setWorkspacePersonalTokenPolicy(undefined)
-	await runtime?.fetcher.close()
-	await runtime?.changeSets.close()
-	await runtime?.projects.close()
+	await runtime.reviewArchiver.close()
+	await runtime.merges.close()
+	await runtime.mergeWaits.settled()
+	setWorkspacePersonalTokenPolicy(undefined)
+	await runtime.fetcher.close()
+	await runtime.changeSets.close()
+	await runtime.projects.close()
 }

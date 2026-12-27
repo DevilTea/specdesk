@@ -35,7 +35,7 @@ import { CREDENTIAL_FAILURES, fetchFailureCategory, type FetchOutcome } from './
 import type { ProjectGitLock } from './git-lock'
 import { KeyedQueue } from './keyed-queue'
 import { projectDataLayout } from './layout'
-import type { ProjectRuntimeRegistry } from './registry'
+import { ProjectRuntimeError, type ProjectRuntimeRegistry } from './registry'
 import { parseStoredRemote, type RemoteParseContext } from './setup'
 import type { WorkspaceSettingsService } from './workspace-settings'
 import type { ProjectWriteGate } from './write-gate'
@@ -201,7 +201,9 @@ export type MergeService = Readonly<{
 	merge(idOrSlug: string, id: string, actor: ProjectActor, intent?: MergeIntent): Promise<MergeResult>
 	/** 每次 fetch 之後（在變更集的同步之前）：照遠端 Git 確定還沒確定的 merge，找出自稱的 merge，主要 worktree 跟上遠端。 */
 	afterFetch(projectId: string): Promise<void>
-	/** 服務關閉時：不再接受新的 merge，等進行中和排隊中的 merge 結束（push 到一半不中斷）。 */
+	/** 開始關閉（同步）：不再接受新的 merge，還沒記下要 push 的 commit 的停下來（`merge.stopped`）。 */
+	beginClose(): void
+	/** 服務關閉時：{@link beginClose}，再等進行中和排隊中的 merge 結束（push 到一半不中斷）。 */
 	close(): Promise<void>
 	/** 服務啟動時：照本機最近一次 fetch 的結果確定還沒確定的 merge，再各 fetch 一次確定剩下的。 */
 	recoverOnStartup(): Promise<void>
@@ -441,6 +443,16 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 
 	// ---- merge ----
 
+	const shuttingDown = () => new MergeError('merge.stopped', 'The server is shutting down, so it accepts no new merges; merge again once it is back.')
+	/** 伺服器正在關閉時不往下做：呼叫的地方都還沒記下要 push 的 commit。結果不明的（紀錄還在）也停，紀錄留著。 */
+	function assertRunning(): void {
+		if (closing) throw shuttingDown()
+	}
+	function beginClose(): void {
+		closing = true
+		wake()
+	}
+
 	/** 按的人看過的還是不是現在的內容（D506）。在變更集的鎖裡問：寫入、改目標和取消都要同一把鎖，問過之後到 push 之前不會變。 */
 	function assertIntent(record: ChangeSetRecord, intent: MergeIntent | undefined): void {
 		if (intent === undefined) return
@@ -458,7 +470,7 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		await assertState(projectId, 'changeset.merge')
 		if (!isUuidV7(id)) throw new ChangeSetError('change_set.not_found', `No change set ${JSON.stringify(id)} in this project.`)
 		const stopError = () => closing
-			? new MergeError('merge.stopped', 'The server is shutting down, so it accepts no new merges; merge again once it is back.')
+			? shuttingDown()
 			: new MergeError('merge.stopped', 'The project is being archived, so it accepts no new merges (D185).')
 		const changeSets = options.changeSetService()
 		return whenChecked(projectId, stopError, () => track(projectId, changeSets.withChangeSetLock(projectId, id, async () => {
@@ -476,8 +488,10 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		for (let attempt = 1; ; attempt++) {
 			await assertState(projectId, 'changeset.merge')
 			assertIntent(await requireOpen(projectId, id), intent)
+			assertRunning()
 			const fetched = await options.fetchNow(projectId)
 			if (!fetched.fetched) {
+				assertRunning()
 				// 例如認證剛失效、專案剛封存：先回應狀態的拒絕。
 				await assertState(projectId, 'changeset.merge')
 				// 已經有結果不明的紀錄（之前那次 push 留下的，或這次 non-fast-forward 之後留著的）：紀錄留著，回應結果不明，不說「沒有
@@ -521,7 +535,12 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		record = await requireOpen(projectId, id)
 		// 同步時照 Git 改正紀錄（`recordRecovered`）也算內容換了。
 		assertIntent(record, intent)
-		const checked = await restrictions(projectId, record, repository)
+		const checked = await restrictions(projectId, record, repository).catch((error: unknown) => {
+			// 關閉時檢查被中斷（`interruptLongWork`）：還沒有 push，和還沒開始一樣。
+			throw closing && error instanceof ProjectRuntimeError ? shuttingDown() : error
+		})
+		// 檢查的 worker 已經停了，沒有結果不是內容的問題，不記成「退回」。
+		assertRunning()
 		if (checked.diagnostics.length > 0) {
 			await store.recordMergeRefused(projectId, id, { reason: 'restrictions', codes: [...new Set(checked.diagnostics.map(item => item.code))], sequence: record.writeSequence }, merger.audit)
 			throw new MergeError('merge.restrictions', `The change set cannot be merged yet: ${checked.diagnostics.filter(item => item.code.startsWith('merge.')).map(item => item.message).join(' ')}`, { diagnostics: [...checked.diagnostics, ...openCheckDiagnostics(checked.checks, 'merge')] })
@@ -555,6 +574,8 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 				identity,
 			}))
 			: await local(projectId, s => createSquashCommit(s, clone, { treeOf: record.headCommit, parent: record.baseCommit, message: (tree, parents) => signMergeMessage(signer, message, tree, parents), identity }))
+		// 正在關閉：還沒記下 commit，停在這裡什麼都沒改；記下之後就推完（或結果不明，重啟後照遠端確定）。
+		assertRunning()
 		// 記下之後就以遠端為準：寫進去了、回應卻遺失（丟出錯誤）時，紀錄照樣留著，下一次 merge 或 fetch 照一般的規則確定。
 		await store.setMergePending(projectId, id, { commit, target: record.targetBranch, expected: { writeSequence: record.writeSequence, targetGeneration: record.targetGeneration, headCommit: record.headCommit, baseCommit: record.baseCommit } })
 		const approvers = [...new Set(checked.evaluation.approvedBy.map(entry => entry.identity.accountId))]
@@ -1117,9 +1138,9 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		merge,
 		dismissClaim,
 		afterFetch: (projectId: string) => recover(projectId, true),
+		beginClose,
 		async close() {
-			closing = true
-			wake()
+			beginClose()
 			for (;;) {
 				const all = [...inflight.values()].flatMap(set => [...set])
 				if (all.length === 0) return

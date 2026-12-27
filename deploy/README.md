@@ -119,7 +119,7 @@ docker compose -f compose.yaml -f compose.postgres.yaml up -d
 
 - 不要用 `docker compose up --scale specdesk=2`，也不要讓兩份 compose 掛同一個資料目錄或連同一個資料庫。
 - **更新一律先停掉舊的、再啟動新的**。`docker compose up -d` 換映像時就是這樣做，不會讓新舊重疊。Kubernetes 用 `strategy: Recreate` 和 `replicas: 1`，不要用 rolling update。
-- 正常停止（`SIGTERM`）會釋放租約，新的容器可以立刻啟動。程序異常結束時，新的容器要等舊租約到期（最多 60 秒）才能啟動，期間會以狀態碼 2 結束、由 `restart: unless-stopped` 重新啟動。
+- 正常停止（`SIGTERM`）會釋放租約，新的容器可以立刻啟動。還有工作時最多約 24 秒：先中斷正在算的檢查和建索引、停下還沒推的 merge，最多等連線 12 秒，再用最多 12 秒收尾；推到一半被中斷的 merge 下次啟動照遠端 Git 確定。所以停止的寬限時間（`compose.yaml` 的 `stop_grace_period`、Kubernetes 的 `terminationGracePeriodSeconds`）至少要 30 秒；`NITRO_SHUTDOWN_TIMEOUT`（毫秒，預設 12000）是這兩段各自的上限。程序異常結束時，新的容器要等舊租約到期（最多 60 秒）才能啟動，期間會以狀態碼 2 結束、由 `restart: unless-stopped` 重新啟動。
 
 ## 更新
 

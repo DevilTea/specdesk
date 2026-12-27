@@ -365,11 +365,30 @@ function sshCommand(keyFile: string, knownHostsFile: string): string {
 	return ['ssh', '-F', devNull, '-i', shellQuote(keyFile), ...options.flatMap(option => ['-o', shellQuote(option)])].join(' ')
 }
 
+/** 執行中的 git（程序群組的 leader）。 */
+const running = new Set<number>()
+let halted = false
+
+/**
+ * 伺服器關閉、等不到進行中的工作結束時：砍掉執行中的 git（連同它開的程序），之後的 git 一律不執行、回報失敗。釋放資料庫租約和資料目錄
+ * 之後，這個程序的 git 就不會再改 clone 或推到遠端。push 被砍掉和程序崩潰一樣是結果不明，下次啟動照遠端確定（23 §5 第 5 點）。
+ */
+export function haltGit(): void {
+	halted = true
+	for (const pid of running) killGroup(pid)
+}
+
+/** 恢復執行 git（同一個程序再啟動 runtime 的測試）。 */
+export function resumeGit(): void {
+	halted = false
+}
+
 /**
  * 執行一次 git。git 在自己的程序群組裡執行（`detached`），逾時時整個群組一起砍掉：git 會再開 `git-remote-https`、`ssh`，本機遠端
  * 時還有 `git-receive-pack` 和它的 hook，只砍 git 本身的話它們會繼續跑，push 可能在回報失敗之後才落地（P0-13，23 §5 第 5 點）。
  */
 function execGit(args: readonly string[], options: Readonly<{ cwd: string; env: Record<string, string>; timeoutMs: number; redact: (text: string) => string; input?: string; binary?: boolean }>): Promise<GitResult> {
+	if (halted) return Promise.resolve({ ok: false, stdout: '', stderr: 'git was not run because the server is shutting down', exitCode: null, timedOut: false })
 	return new Promise((resolve) => {
 		let expired = false
 		let overflow = false
@@ -379,6 +398,7 @@ function execGit(args: readonly string[], options: Readonly<{ cwd: string; env: 
 		const stderr: Buffer[] = []
 		let size = 0
 		const child = spawn('git', [...args], { cwd: options.cwd, env: options.env, windowsHide: true, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] })
+		if (child.pid !== undefined) running.add(child.pid)
 		const timer = setTimeout(() => {
 			expired = true
 			killGroup(child.pid)
@@ -398,6 +418,7 @@ function execGit(args: readonly string[], options: Readonly<{ cwd: string; env: 
 		const finish = (result: GitResult) => {
 			if (settled) return
 			settled = true
+			if (child.pid !== undefined) running.delete(child.pid)
 			clearTimeout(timer)
 			clearTimeout(grace)
 			resolve(result)

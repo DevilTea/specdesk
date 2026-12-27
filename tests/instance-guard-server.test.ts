@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { readdir, rm } from 'node:fs/promises'
+import { connect } from 'node:net'
 import { join } from 'node:path'
 
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
@@ -20,7 +21,7 @@ import { writeCurrentWorkspace } from './support/workspace-layout'
  *
  * - 同一個資料目錄的第二個伺服器以狀態碼 2 被拒絕，訊息說出持有者，第一個照常服務；
  * - 資料目錄不同、平台資料庫相同的第二個伺服器，在租約有效時被拒絕；
- * - 正常關閉（SIGTERM）釋放資料目錄和租約，下一個實例立刻可以啟動；
+ * - 正常關閉（SIGTERM）釋放資料目錄和租約，下一個實例立刻可以啟動；還有連線沒結束時也在部署給的 30 秒內做完（#347）；
  * - 崩潰（SIGKILL）之後資料目錄的鎖不會擋住重新啟動，擋住的是還沒到期的租約（D194 接受的代價），租約到期後
  *   就能啟動；
  * - Workspace 裡沒有 server hold，專案的狀態放在 `projects/<id>/`。
@@ -53,6 +54,7 @@ async function makeBase(): Promise<string> {
 
 type Server = Readonly<{
 	child: ChildProcess
+	port: number
 	output: () => string
 	exited: Promise<{ code: number | null; signal: NodeJS.Signals | null }>
 	/** 等到 `/api/health` 回 200，或程序結束。 */
@@ -72,6 +74,7 @@ async function startServer(env: Record<string, string>): Promise<Server> {
 	const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(resolve => child.once('exit', (code, signal) => resolve({ code, signal })))
 	return {
 		child,
+		port,
 		output: () => output,
 		exited,
 		async ready() {
@@ -147,6 +150,29 @@ describe.skipIf(!existsSync(SERVER) || !RUNS_SQLITE)('the instance guard on the 
 		// 專案的資料在資料目錄的 projects/<id>/（clone 和狀態），Workspace 裡沒有 server hold 或其他執行期檔案。
 		expect(await readdir(join(home, 'projects'))).toEqual([project.projectId])
 		expect((await readdir(project.workspaceRoot)).sort()).toEqual(['workspace.json'])
+	}, 60_000)
+
+	it('releases both within the 30 s of the deployment although a request never finishes', async () => {
+		const base = await makeBase()
+		const home = join(base, 'home')
+		const server = await startServer({ SPECDESK_HOME: home, NITRO_SHUTDOWN_TIMEOUT: '' })
+		expect(await server.ready(), server.output()).toBe('ready')
+		// body 一直沒送完：這個連線在關閉時還在處理中。
+		const socket = connect(server.port, '127.0.0.1')
+		socket.on('error', () => {})
+		await new Promise<void>(resolve => socket.once('connect', () => resolve()))
+		socket.write(`POST /api/auth/sign-in HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nOrigin: http://127.0.0.1:${server.port}\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n{`)
+		await new Promise(resolve => setTimeout(resolve, 300))
+		const from = performance.now()
+		expect(await stop(server, 'SIGTERM')).toEqual({ code: 0, signal: null })
+		const took = performance.now() - from
+		socket.destroy()
+		// 真的等過那個連線，而且離 30 秒還有餘裕。
+		expect(took).toBeGreaterThan(5000)
+		expect(took).toBeLessThan(26_000)
+		expect(existsSync(join(home, INSTANCE_HOLDER_FILE))).toBe(false)
+		const database = await openFor({ kind: 'sqlite', path: join(home, DEFAULT_SQLITE_FILE_NAME) })
+		expect(await readDatabaseLease(database)).toBeUndefined()
 	}, 60_000)
 
 	it('after a crash, is held back by the unexpired lease rather than by the data directory, and starts once the lease expires', async () => {

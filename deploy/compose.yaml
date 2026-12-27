@@ -42,7 +42,8 @@ services:
     volumes:
       # 唯一的資料目錄（25 §2、D89）：要持久化，使用 SQLite 時也是機密。擁有者必須是 UID 10001（README.md）。
       - ./.specdesk-data:/var/lib/specdesk
-    # 關閉時讓伺服器跑完收尾（停掉專案的 runtime、釋放資料庫租約和資料目錄，D191、D194）。
+    # 關閉時讓伺服器跑完收尾（停掉專案的 runtime、釋放資料庫租約和資料目錄，D191、D194）。伺服器照 30 秒安排，還有工作在算或在等時
+    # 最多約 24 秒（README.md 的「同一個資料目錄只能有一個 specdesk」），不要調得比 30 秒短。
     stop_grace_period: 30s
     networks:
       - internal

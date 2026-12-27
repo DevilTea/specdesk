@@ -586,7 +586,9 @@ export type ChangeSetService = Readonly<{
 	 * 目的分支的版本；我方的版本是來源 commit（`refs/specdesk/conflicts/<id>/1/ours`）。D222：沒有衝突時一開始就是「可以審查」。
 	 */
 	openMergeChangeSet(projectId: string, input: Readonly<{ title: string; targetBranch: string; source: Readonly<{ branch: string; commit: string }>; base: string; head: string; mergeBase: string | null; conflicts: readonly string[]; externalCommits: readonly ExternalCommit[]; createdBy: TrailerIdentity; audit: AuditActor }>): Promise<ChangeSetView>
-	/** 等進行中的備份結束，停掉計時器。 */
+	/** 開始關閉（同步）：停掉計時器，fetch 之後的同步做完手上的變更集就停。 */
+	beginClose(): void
+	/** {@link beginClose}，再等進行中的備份結束。 */
 	close(): Promise<void>
 }>
 
@@ -3062,6 +3064,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			return result
 		})).catch(() => [] as string[])
 		for (const id of drifted) {
+			if (closed) return
 			await guardedOrSkip(projectId, id, async () => { await engineFor(projectId, id, true) }).catch((error: unknown) => {
 				if (!(error instanceof ChangeSetError && error.code === 'change_set.unavailable'))
 					diagnostics.warn(`specdesk: reconciling change set ${id} of project ${projectId} failed: ${error instanceof Error ? error.message : String(error)}`)
@@ -3071,6 +3074,8 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		const records = await store.list(projectId)
 		const moved: string[] = []
 		for (const record of records.filter(item => item.state === 'open')) {
+			// 正在關閉：剩下的下次啟動之後的 fetch 再同步。
+			if (closed) return
 			try {
 				await guardedOrSkip(projectId, record.id, async () => {
 					const before = await store.get(projectId, record.id)
@@ -3086,7 +3091,10 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			}
 		}
 		// base 移動過的變更集：放開所有變更集的鎖之後再處理（P1-14 的影響確認串，`afterSync`）。
-		for (const id of moved) await runAfterSync(projectId, id, undefined)
+		for (const id of moved) {
+			if (closed) return
+			await runAfterSync(projectId, id, undefined)
+		}
 		await flushBackups(projectId)
 		await sweepOrphans(projectId, records)
 	}
@@ -3123,6 +3131,11 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		if (kept) await (await options.changeSets()).note(projectId, id, 'change_set.worktree_kept', { reason: 'not in the database', head: kept.head, keptRef: kept.keptRef, keptRefs: kept.keptRefs, keptAt: kept.salvagedPath })
 	}
 
+
+	function beginClose(): void {
+		closed = true
+		for (const id of [...timers.keys()]) cancelBackup(id)
+	}
 
 	return Object.freeze({
 		extension,
@@ -3173,9 +3186,9 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			await engineFor(projectId, id, true)
 			return requireChangeSet(projectId, id)
 		},
+		beginClose,
 		async close() {
-			closed = true
-			for (const id of [...timers.keys()]) cancelBackup(id)
+			beginClose()
 			await Promise.allSettled([...inflight.values()].flatMap(set => [...set]))
 		},
 	})

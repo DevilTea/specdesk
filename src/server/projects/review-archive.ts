@@ -109,6 +109,8 @@ export type ReviewArchiver = Readonly<{
 	cleanupObjects(projectId: string): Promise<'done' | 'busy'>
 	/** 實例守衛完成後開始排程。 */
 	start(ready?: Promise<void>): void
+	/** 開始關閉（同步）：不再開始新的歸檔。 */
+	beginClose(): void
 	close(): Promise<void>
 }>
 
@@ -825,6 +827,12 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 		timer.unref?.()
 	}
 
+	function beginClose(): void {
+		closed = true
+		if (timer !== undefined) clearTimeout(timer)
+		timer = undefined
+	}
+
 	return Object.freeze({
 		runProject,
 		archiveFinalizedThreads,
@@ -846,10 +854,9 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 				schedule()
 			}, () => {})
 		},
+		beginClose,
 		async close() {
-			closed = true
-			if (timer !== undefined) clearTimeout(timer)
-			timer = undefined
+			beginClose()
 			await running
 		},
 	})

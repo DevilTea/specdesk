@@ -256,6 +256,8 @@ export function createProjectFetcher(options: ProjectFetcherOptions): ProjectFet
 		if (!repository) return { fetched: false, reason: 'not_configured' }
 		const clone = projectDataLayout(options.dataDirectory, projectId).clone
 		const failed = async (failure: FetchFailure, detail: string | undefined): Promise<FetchOutcome> => {
+			// 正在關閉，git 可能是被我們砍掉的：不是遠端或認證的問題，不記成失敗。
+			if (closed) return { fetched: false, reason: 'closed' }
 			const previous = record(projectId, { at: new Date(now()).toISOString(), ok: false, failure }, detail)
 			if (failure !== 'credential' && !(CREDENTIAL_FAILURES as readonly string[]).includes(failure)) {
 				// 暫時性的錯誤（D202）：開始失敗時記進操作紀錄，之後的重試不記。
