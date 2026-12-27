@@ -63,7 +63,8 @@ function calculator(definition: Written, inputs: Inputs): Calculator {
 		const { type } = definition.nouns[list]
 		return type.fields[type.identity]
 	}
-	const elementOf = (type: Written): Written => type.of.type === 'ref' ? identityOf(type.of.list) : type.of
+	/** enum 值的集合直接寫 `values`，沒有 `of`。 */
+	const elementOf = (type: Written): Written => type.of?.type === 'ref' ? identityOf(type.of.list) : type.of ?? { type: 'enum', values: type.values }
 	function read(type: Written, value: Written): Value {
 		if (value === null || value === undefined)
 			return undefined
@@ -301,7 +302,7 @@ function calculator(definition: Written, inputs: Inputs): Calculator {
 		switch (type.type) {
 			// 性質用不到對方的清單時不看。
 			case 'ref': return !(type.list in all) || all[type.list].some((row: Written) => row[definition.nouns[type.list].type.identity] === value)
-			case 'set': return type.of.type !== 'ref' || value.every((item: Written) => linked(type.of, item, all))
+			case 'set': return type.of?.type !== 'ref' || value.every((item: Written) => linked(type.of, item, all))
 			case 'list': return value.every((row: Written) => linked({ type: 'record', fields: type.fields }, row, all))
 			case 'record': return Object.entries(type.fields)
 				.every(([key, field]) => linked(field, value[key], all))

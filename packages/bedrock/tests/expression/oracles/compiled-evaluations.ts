@@ -7,8 +7,51 @@ import { defineExpression, evaluateExpression, evaluateExpressionProperty, UNKNO
 import { compileEvaluationWith, compilePropertyWith } from '../../../src/expression/recorded'
 import { workProbe } from '../../../src/expression/work-probe'
 import { broken, countParts, nounTypes, randomCase, randomInputs, randomValue } from './evaluations'
+import * as followed from './followed-records'
+import { randomOf } from './optional-values'
 
 type Written = any
+
+/** 比對用的定義和輸入從哪裡來。 */
+export interface Source {
+	readonly built: (seed: number) => Built
+	readonly inputs: (built: Built) => Written
+	/** 弄壞一組輸入；沒有時只給合法的。 */
+	readonly broken?: (random: Random, inputs: Written) => Written
+	/** 另外要求的 `sourceOnly`。 */
+	readonly sourceOnly: readonly (readonly string[])[]
+	/** 一個型別的隨機的值；`legal` 是那一組輸入，ref 從裡面的識別值挑。 */
+	readonly value: (random: Random, type: Written, legal: Written) => Written
+	readonly types: (built: Built) => Readonly<Record<string, Written>>
+}
+/** 每一種運算和型別都有的（evaluations.ts）。 */
+export const EVERY_KIND: Source = {
+	built: seed => randomCase(seed),
+	inputs: ({ random }) => randomInputs(random),
+	broken,
+	sourceOnly: [['people'], ['people', 'picks']],
+	value: (random, type, { people, teams }) => randomValue(random, type, { people: people.map(({ id }: Written) => id), teams: teams.map(({ code }: Written) => code) }),
+	types: nounTypes,
+}
+/** 裡面有集合的 `record`：沿 ref 讀、好幾層量詞、裡面有可以不給的一層（followed-records.ts）。 */
+export const FOLLOWED_RECORDS: Source = {
+	built: (seed) => {
+		const random = randomOf(seed)
+		const definition = followed.randomDefinition(seed % 2 === 0 ? 'small' : 'wide', random)
+		const defined = defineExpression(definition)
+		// 展開成太多節點的，換下一個種子的。
+		if (!defined.valid && defined.diagnostics[0]!.code === 'DEFINITION_LIMIT')
+			return FOLLOWED_RECORDS.built(seed + 1_000_000)
+		if (!defined.valid)
+			throw new Error(`${seed} ${JSON.stringify(defined.diagnostics)}`)
+		return { definition, handle: defined.data, formulas: Object.keys(definition.formulas!), predicates: Object.keys(definition.predicates!), properties: Object.keys(definition.properties!), rejected: 0, random }
+	},
+	inputs: ({ definition, random }) => followed.randomInputs(definition.nouns, random),
+	sourceOnly: [['links']],
+	value: (random, type, { nodes }) => followed.randomValue(random, type, nodes.map(({ id }: Written) => id)),
+	types: ({ definition }) => Object.fromEntries(Object.entries(definition.nouns)
+		.map(([name, { type }]) => [name, type])),
+}
 
 export interface Tally { readonly counts: Map<string, number>, readonly problems: string[] }
 export function createTally(): Tally {
@@ -32,9 +75,9 @@ function outcomes(tally: Tally, result: Written): void {
 }
 
 interface Prepared { readonly name: string, readonly original: (inputs: unknown) => Written, readonly compile: (onFallback: OnFallback, unknowns: boolean, remember?: boolean) => (inputs: unknown) => Written }
-function prepared({ handle, formulas, predicates, properties, random }: Built): readonly Prepared[] {
+function prepared({ handle, formulas, predicates, properties, random }: Built, source: Source): readonly Prepared[] {
 	const some = (names: readonly string[]): readonly string[] => names.filter(() => random.chance(50))
-	const requests = [{}, { formulas: some(formulas), predicates: some(predicates), sourceOnly: random.pick([['people'], ['people', 'picks']]) }]
+	const requests = [{}, { formulas: some(formulas), predicates: some(predicates), sourceOnly: random.pick(source.sourceOnly) }]
 	return [
 		...requests.map((request, index): Prepared => ({
 			name: `request ${index}`,
@@ -87,13 +130,13 @@ function compareOnce(tally: Tally, about: string, inputs: unknown, original: (in
 }
 
 /** 一份定義和 `count` 組輸入：編譯過的（記住和不記住輸入值的）、三值的（沒有不知道的值）都和原本的相同。每一組求兩次，記下來的東西不能改變結果。 */
-export function compareExact(tally: Tally, seed: number, count: number): void {
-	const built = randomCase(seed)
+export function compareExact(tally: Tally, seed: number, count: number, source: Source = EVERY_KIND): void {
+	const built = source.built(seed)
 	const { definition, random } = built
 	for (const kind of ['formulas', 'predicates', 'properties'] as const)
 		countParts(definition[kind], tally.counts)
 	add(tally, 'definitions')
-	const all = prepared(built)
+	const all = prepared(built, source)
 		.map((item) => {
 			let fallback: OnFallback = () => {}
 			const exact = item.compile(reason => fallback(reason), false)
@@ -103,8 +146,8 @@ export function compareExact(tally: Tally, seed: number, count: number): void {
 			}, remembering: item.compile(() => {}, false, true), uncertain: item.compile(() => {}, true) }
 		})
 	for (let index = 0; index < count; index++) {
-		const legal = randomInputs(random)
-		const inputs = random.chance(15) ? broken(random, legal) : legal
+		const legal = source.inputs(built)
+		const inputs = source.broken && random.chance(15) ? source.broken(random, legal) : legal
 		for (const { name, original, exact, listen, remembering, uncertain } of all) {
 			const about = `seed ${seed}, inputs ${index}, ${name}`
 			compareOnce(tally, about, inputs, original, listen)
@@ -119,13 +162,13 @@ export function compareExact(tally: Tally, seed: number, count: number): void {
 }
 
 /** 上限剛好在用完的邊上：`count` 組輸入，每組把 `maxWork` 調成原本的用量、編譯過的用量和它們之間、以下的幾個數，再比一次。 */
-export function compareLimits(tally: Tally, seed: number, count: number): void {
-	const built = randomCase(seed)
+export function compareLimits(tally: Tally, seed: number, count: number, source: Source = EVERY_KIND): void {
+	const built = source.built(seed)
 	const { definition, random } = built
 	add(tally, 'definitions')
 	for (let index = 0; index < count; index++) {
-		const inputs = randomInputs(random)
-		const { original, compile } = random.pick(prepared(built))
+		const inputs = source.inputs(built)
+		const { original, compile } = random.pick(prepared(built, source))
 		const used = [measured(() => original(inputs)).work, measured(() => compile(() => {}, false)(inputs)).work].flat()
 			.filter(work => work > 0)
 		if (used.length === 0)
@@ -137,7 +180,7 @@ export function compareLimits(tally: Tally, seed: number, count: number): void {
 			const limited = defineExpression(definition, { limits: { maxWork } })
 			if (!limited.valid)
 				throw new Error(JSON.stringify(limited.diagnostics))
-			for (const item of prepared({ ...built, handle: limited.data }))
+			for (const item of prepared({ ...built, handle: limited.data }, source))
 				compareOnce(tally, `seed ${seed}, inputs ${index}, maxWork ${maxWork}, ${item.name}`, inputs, item.original, onFallback => item.compile(onFallback, false))
 		}
 	}
@@ -181,15 +224,15 @@ function agrees(known: Written, full: Written): boolean {
 const SUBSTITUTIONS = 24
 
 /** 一份定義和 `count` 組有不知道的值的輸入：說得出結果時，代入哪一種可能值都要是同樣的結果；說不知道但代入都相同的只計數。 */
-export function compareUncertain(tally: Tally, seed: number, count: number): void {
-	const built = randomCase(seed)
+export function compareUncertain(tally: Tally, seed: number, count: number, source: Source = EVERY_KIND): void {
+	const built = source.built(seed)
 	const { random } = built
-	const types = nounTypes()
+	const types = source.types(built)
 	add(tally, 'definitions')
-	const all = prepared(built)
+	const all = prepared(built, source)
 		.map(item => ({ ...item, uncertain: item.compile(() => {}, true) }))
 	for (let index = 0; index < count; index++) {
-		const legal = randomInputs(random)
+		const legal = source.inputs(built)
 		const holes: Hole[] = []
 		for (let left = 1 + random.int(3); left > 0; left--) {
 			const open = Object.entries(types)
@@ -198,7 +241,7 @@ export function compareUncertain(tally: Tally, seed: number, count: number): voi
 			holes.push(random.pick(open))
 		}
 		const inputs = holes.reduce((known, { path }) => replaced(known, path, UNKNOWN_VALUE), legal)
-		const candidates = [legal, ...substitutions(random, legal, holes)]
+		const candidates = [legal, ...substitutions(source, random, legal, holes)]
 		for (const { name, original, uncertain } of all) {
 			const about = `seed ${seed}, inputs ${index}, ${name}, holes ${JSON.stringify(holes.map(({ path }) => path))}`
 			const results = candidates.map(original)
@@ -228,10 +271,9 @@ export function compareUncertain(tally: Tally, seed: number, count: number): voi
 		}
 	}
 }
-function* substitutions(random: Random, legal: Written, holes: readonly Hole[]): Generator<Written> {
-	const ids = { people: legal.people.map(({ id }: Written) => id), teams: legal.teams.map(({ code }: Written) => code) }
+function* substitutions(source: Source, random: Random, legal: Written, holes: readonly Hole[]): Generator<Written> {
 	for (let left = SUBSTITUTIONS; left > 0; left--)
-		yield holes.reduce((known, { path, type }) => replaced(known, path, randomValue(random, type, ids)), legal)
+		yield holes.reduce((known, { path, type }) => replaced(known, path, source.value(random, type, legal)), legal)
 }
 function settle(tally: Tally, about: string, got: unknown, wanted: readonly unknown[], inputs: unknown): void {
 	const kinds = new Set(wanted.map(item => JSON.stringify(item)))

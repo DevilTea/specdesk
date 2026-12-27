@@ -418,8 +418,20 @@ export function lowerDefinition(definition: ExpressionDefinition, limits: Readon
 		return { list: entering<ItemSource>({ name, type }, operator, outer), reads: { list: name }, needs: needs.map(noun => made({ noun, ...run }, [...path, 'list'])) }
 	}
 
-	/** `{ field, follow }`：每一段（換到另一個 list 之前）的欄位接成一個名稱。 */
-	function field(value: Extract<ExpressionNode, { field: string }>, path: SourcePath, reach: Reach<ItemSource>): View {
+	/** 算出來的集合；它自己的條件在 `path` 展開。 */
+	function setList(source: SetSource, path: SourcePath, reach: Reach<ItemSource> | undefined): SetList {
+		return { kind: 'set', source, lower: (condition) => {
+			const before = written
+			written = path
+			const found = predicate(condition, path, reach)
+			written = before
+			return found
+		} }
+	}
+
+	/** `{ field, follow }`：每一段（換到另一個 list 之前）的欄位接成一個名稱。`outer` 是寫這個欄位的地方看得到的每一層。 */
+	function field(value: Extract<ExpressionNode, { field: string }>, path: SourcePath, outer: Reach<ItemSource> | undefined): View {
+		const reach = reachedFrom(value, outer)
 		const list = reach.item
 		const { segments, type } = walkFields(definition as DeepReadonly<ExpressionDefinition>, list, value.field, value.follow) as Extract<ReturnType<typeof walkFields>, { segments: unknown }>
 		const names = segments.map(segment => segment.keys.join('.'))
@@ -431,7 +443,11 @@ export function lowerDefinition(definition: ExpressionDefinition, limits: Readon
 			...(isRecordType(type) && at < segments.length - 1 ? [read(names.slice(0, at + 1))] : []),
 		])
 		const { keys, passed } = segments.at(-1)!
-		return guarded(stored(keys[0]!, type, keys.slice(1), path, name => read([...names.slice(0, -1), name]), itemLists(list.name, keys[0]!, () => aliasOf(reach)), passed.length > 0), needs, path)
+		// 沿 ref 讀到的在別的一筆裡面，不能照這一筆的代號找；型別檢查不讓裡面的清單走到這裡（definition.ts），只有集合。
+		// 比較的另一邊可能是更裡層的代號，所以條件照全部的層展開，不是只有 `of` 指的那一層。
+		const far = opened?.followed(value)
+		const lists: ListsAt = far ? at => setList(far(at.slice(keys.length - 1)), path, outer) : itemLists(list.name, keys[0]!, () => aliasOf(reach))
+		return guarded(stored(keys[0]!, type, keys.slice(1), path, name => read([...names.slice(0, -1), name]), lists, passed.length > 0), needs, path)
 	}
 
 	/**
@@ -478,7 +494,7 @@ export function lowerDefinition(definition: ExpressionDefinition, limits: Readon
 		if ('formula' in value)
 			return reference('formula', value.formula, value.follow, value.run, path)
 		if ('field' in value)
-			return field(value, path, reachedFrom(value, list))
+			return field(value, path, list)
 		if ('position' in value)
 			return { kind: 'scalar', node: made({ ...value }, path, true), sure: true }
 		if ('record' in value) {
@@ -505,14 +521,7 @@ export function lowerDefinition(definition: ExpressionDefinition, limits: Readon
 			return collected(value, path, list)
 		if (isOpenNode(value)) {
 			const from = opened!.source(value)
-			const lower = (condition: ExpressionPredicate): ExpressionPredicate => {
-				const before = written
-				written = path
-				const found = predicate(condition, path, list)
-				written = before
-				return found
-			}
-			return { kind: 'scalar', node: scalar(value.given, path, list), sure: from.sure, computed: true, lists: () => ({ kind: 'set', source: from, lower }) }
+			return { kind: 'scalar', node: scalar(value.given, path, list), sure: from.sure, computed: true, lists: () => setList(from, path, list) }
 		}
 		if ('op' in value && value.op === 'checked') {
 			const all = (key: 'evaluated' | 'needs'): { readonly [key: string]: readonly ExpressionNode[] } => value[key] ? { [key]: value[key].map((item, index) => givenOf(view(item, [...path, key, index], list), path)) } : {}
