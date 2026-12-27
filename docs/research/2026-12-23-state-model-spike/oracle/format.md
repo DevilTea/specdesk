@@ -79,7 +79,7 @@
 - `mustRun` 的 `each` 除了參數，還可以有 `{ lifecycleId: "<Lifecycle 的 key>" }`。
 - 指出主體的名詞可以是選填的。「沒有」不是一個主體：不當成主張說的那一個去問，`for` 列了它也一樣；操作這次沒有給值、或挑到「沒有」時照 §1.5，步驟的參數或挑的值寫 `null`，不寫 `who`。
 - `truth(batch, claimKey, options, range)` 的 `range` 多兩個可省略的欄位：
-  - `subjects`：每一種主體最多幾個，預設 1。沒有 `creates` 的主體一開始就全部都在（semantics.md §1.2），圖裡只放 `subjects` 個，沒放進來的那些，有保證的事照樣算可能做得到，所以圈裡沒有做它們就不是確定的反例，也不能當成不會再有別的主體；有 `creates` 的最多建立到 `subjects` 個；別的主體有關係、個數又不夠時（一開始就全部都在，或擋下了建立的操作），`subjects` 是 1 時 `reachability` 以外的主張不會回 `holds`，2 以上要碰得到門檻（semantics.md §5.1「要放幾個主體」）。指出主體的名詞只有有限個值、`subjects` 又放得下每一個值時，這兩條都不適用，`limits` 也不列 `subjects`。
+  - `subjects`：每一種主體最多幾個，預設 1。沒有 `creates` 的主體一開始就全部都在（semantics.md §1.2），圖裡只放 `subjects` 個，不能當成不會再有別的主體；沒放進來的那些，圈裡沒有做它們有保證的事時，是不是確定的反例照 semantics.md §5.3，有期限的照 §5.1「別的主體有期限的保證，會擋住時間」；有 `creates` 的最多建立到 `subjects` 個；別的主體有關係、個數又不夠時（一開始就全部都在，或擋下了建立的操作），`subjects` 是 1 時 `reachability` 以外的主張不會回 `holds`，2 以上要碰得到門檻，也要能把用得完的 `fresh` 用完（semantics.md §5.1「要放幾個主體」）。指出主體的名詞只有有限個值、`subjects` 又放得下每一個值時，這些都不適用，`limits` 也不列 `subjects`。
   - `max`：`{ "<整數名詞>": 最大值 }`、`min`：同樣的寫法。超出的走法照 §5.1 的規則處理。
 - 該寫 `per` 而沒寫時（semantics.md §1.1，牽連到的定義在 §6），`truth` 回 `{ verdict: "undeclared", missing: ["<名詞>", ...] }`，列出全部該寫的。先少放資料那一段（§6）不用做，所以一律照「牽連到的都要寫」。
 - 建立主體的寫法不對時（A 級或 B 級，semantics.md §5.4），`truth` 不往下查，回 `{ verdict: "invalid", problems: [{ operation: "<操作的 key>", outcome: "<結果的 key>", problem: "<下面的名稱>" }, ...] }`。整份規格的每一個操作都檢查，和主張有沒有關係都一樣；同時也該寫 `per` 而沒寫時，回這一種。
