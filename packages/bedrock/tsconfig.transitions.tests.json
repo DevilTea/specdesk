@@ -1,0 +1,9 @@
+{
+	"extends": "@deviltea/tsconfig/node-bundler",
+	"compilerOptions": {
+		"composite": true
+	},
+	"include": [
+		"./src/transitions/**/*.ts"
+	]
+}

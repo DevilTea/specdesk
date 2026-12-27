@@ -52,6 +52,7 @@
 		"packages:mutation:lifecycle": "pnpm --filter specdesk-packages run test:mutation:lifecycle",
 		"packages:mutation:decision": "pnpm --filter specdesk-packages run test:mutation:decision",
 		"packages:mutation:expression": "pnpm --filter specdesk-packages run test:mutation:expression",
+		"packages:mutation:transitions": "pnpm --filter specdesk-packages run test:mutation:transitions",
 		"prepack": "pnpm run build",
 		"preview": "node .output/server/index.mjs",
 		"smoke:package": "node ./scripts/smoke-package.mjs",
