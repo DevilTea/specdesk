@@ -9,7 +9,7 @@ export const M=[
  ['A1','別的主體做的事當成不會發生，也不說','',[["...(many||plainExists.has(S)?[]:['*'])]","]"]],[G,S]],
  ['A2','會留下紀錄的失敗，一律算做了','會記錄的失敗',[[COUNTS,"counts=d.outcome!==undefined?undefined:!real.length?'no':allReal?'yes':'maybe'"]],[G,D1]],
  ['A3','拿整份規格重放，對不上就不輸出（看漏報）','無關的保證',[["return{...r,cex:{...x,states:seen}}}catch(e)","if(live&&!off.includes('slice')){const f=new Set(D.duty.map((_,i)=>i));for(const d of duty)f.delete(d.i);if(f.size)throw 0}return{...r,cex:{...x,states:seen}}}catch(e)"]],[G]],
- ['A4','整數編號照數字處理，刪掉之後重複用','整數 fresh',[["return nameIds(D)}","D.named=new Set();D.ids=new Set();return D}"],["if(i>0&&'#@'.includes(u[0]))","if(i>0&&u[0]==='@')"]],[G,R]],
+ ['A4','整數編號照數字處理，刪掉之後重複用','整數 fresh',[["return nameIds(D)}","D.named=new Set();D.ids=new Set();return D}"],["else if(u[0]!=='*'){","else if(u[0]==='@'){"]],[G,R]],
  ['A4','消失過的名字還當成同一個','總有一次',[["gone:k=>k.split(SEP).slice(1).some(v=>pool.includes(v)&&!rig.includes(v)&&!inside.has(v))","gone:()=>false"]],[Q(81),G,R]],
  ['B1','碰不到門檻也說成立','',[["if(no)return unsure(no);farOps();","farOps();",3]],[G,C1]],
  ['B4','放不下時，每份清單都不加，也不當成問題','清單|失敗新增一筆|一對多的規格',[["{loose.add(z.k);if(cut)looseLists.add(cut);","{"]],[G,M1,S]],
@@ -68,7 +68,7 @@ export const M=[
  ['§1.1','主張說兩種主體，happens 的操作只看得出碰到一種，就不問沒寫屬於誰的','',[["[...about].every(S=>t.has(S))","[...t].some(S=>about.has(S))"]],[[100801,100]]],
  ['§3.1','保證的操作會建立主體，條件又讀到它的資料，each 沒寫是哪一個也拿來說成立','',[["S=>t.has(S)&&!(made.has(S)&&(S[0]!=='N'||","S=>t.has(S)&&!(made.has(S)&&(true||"]],[Q(94)]],
  // ---- 2026-12-27 第四輪定案；專門的規格是第二批編號的 295001 起（295001–296000 只拿來開發，不算沒看過的）
- ['§1.1','fresh 可以和已經建立的主體同名','',[["...(rig.includes(called)?[called]:","...(false?[called]:"]],[[295001,1000]]],
+ ['§1.1','fresh 可以和已經建立的主體同名','',[["...(rig.includes(called)||D.ids.has(called)&&known.has(called)?[called]:","...(false?[called]:"]],[[295001,1000]]],
  ['§5.1','數字參數被存入、和會變的數比、with 或 each 讀到，也不算限定','',[["!enough(o,p)","!(enough(o,p)||group.has(p))"]],[[295001,1000]]],
  ['§5.1','只要有一種主體的值全部放進來，別種主體也當成放完了','',[["types.filter(S=>!plainExists.has(S)).every(S=>finite(S)<=many)","types.filter(S=>!plainExists.has(S)).some(S=>finite(S)<=many)"]],[[295001,1000]]],
  ['§5.1','有保證的事超出範圍，當成之後都不知道','',[["if(t==='cut'){open=true;","if(t==='cut'){open=true;if(keys.length)lost({...label,note:'超出'},{});"]],[[295001,1000]],1],
@@ -78,7 +78,7 @@ export const M=[
  ['§5.1','只問數字參數有沒有值，也列成限定','',[["if(/* 只問有沒有值 */y.op==='isPresent'&&me(y.args[0]))return true;",""]],[[295001,1000]],1],
  ['§2','沒寫 when 時，主體還沒建立也判斷','',[["g.states[i].$lost||aboutHere(g.states[i])","true"]],[[295001,1000]]],
  ['§2','沒寫 when 當成不知道','',[["g.states[i].$lost||aboutHere(g.states[i])","TOP"]],[[295001,1000]],1],
- ['§1.5','試的值都不合挑值的限制，當成不能這樣呼叫','',[["if(q.choices.some(h=>h.fresh&&NUM.includes(T(h.noun).type)))continue}","continue}"]],[[295001,1000]]],
+ ['§1.5','試的值都不合挑值的限制，當成不能這樣呼叫','',[["if(q.choices.some(h=>h.fresh&&!runsOut(h.noun)&&(NUM.includes(freshT(h.noun).type)||isName(freshT(h.noun)))))continue}","continue}"]],[[295001,1000]]],
  ['§5.1','和設定加一這種算出來的數比，也不算限定','',[["if(v===undefined)ok=false;else K.push(v)","if(v===undefined)ok=ok&&y.args.some(z=>z.op==='add'&&!z.args.some(me));else K.push(v)"]],[[295001,1000]]],
  ['§1.2','沒有放進來的帳號，當成不存在','',[["rest=many&&duties.length?","rest=false?"]],[[295001,1000]]],
  ['§1.2','沒有放進來的帳號，當成不知道在什麼狀態','',[["w.onlyMay&&still(n)&&(w.untouched||!stirred(S))?","false?"]],[[1801,10]],1],
@@ -111,6 +111,9 @@ export const M=[
  ["§5.1","清單擋下來時，不看 fresh 有沒有用完過","",[["far()||thin();if(no)","far();if(no)",3]],[[98001,1000]]],
  ["§5.1","放幾個主體時，不看 fresh 有沒有用完過","",[["few=ok?arr(q.freshShort)","few=false?arr(q.freshShort)"]],[[98001,1000]]],
  ["§5.3","沒放進來的主體做了會走到不知道，照樣當成輪流做得到","",[["perOne(d,S))&&!copyable(S)))return","perOne(d,S))&&false))return"]],[[1,1500],[97001,1000]]],
+ ["§1.1","用不完的整數編號，照樣避開規格裡寫出來的數","",[[":u.type==='integer'?[]:written(",":written("],["...(idKey(ch.noun)!==undefined?knownOf","...(false?knownOf"]],[[1,1500],[98001,1000]]],
+ ["§5.1","超出 maxItems 也照超出筆數算","",[["!(t[n].length>(T(n).maxItems??Infinity))","true"]],[[98001,1000]]],
+ ["§1.1","文字有拿來比先後時，fresh 不管有沒有用過","",[["(v===TOP||!used.has(v))","(v===TOP||isName(u)||!used.has(v))"]],[[98001,1000]]],
 ]
 if(process.argv[1].endsWith('mutate.mjs')){const[which='all',mode]=process.argv.slice(2),pick=which==='all'?M.map((_,i)=>i):which.split(',').map(Number),made=pick.map(i=>{const[code,name,,reps]=M[i];let s=src;for(const[a,b,n=1]of reps){const c=s.split(a).length-1;if(c!==n)throw new Error(`${i} ${name}：字串出現 ${c} 次，應該 ${n} 次：${a.slice(0,90)}`);s=s.split(a).join(b)}return{i,s}});if(mode==='write'){for(const{i,s}of made)writeFileSync(join(here,`engine/.bug${i}.mjs`),s);console.log(made.map(m=>m.i).join());process.exit()}else if(mode==='check'){console.log(`${made.length} 種都對得上`);process.exit(0)}
  const box=mkdtempSync(join(process.env.TMP_DIR??tmpdir(),'mutate-')),rel=relative(root,here);mkdirSync(join(box,dirname(rel)),{recursive:true});cpSync(here,join(box,rel),{recursive:true});for(const l of['packages','src','node_modules'])symlinkSync(join(root,l),join(box,l));for(const{i,s}of made)writeFileSync(join(box,rel,`engine/model-bug${i}.mjs`),s)
