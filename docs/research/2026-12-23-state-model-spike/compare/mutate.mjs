@@ -64,7 +64,7 @@ export const M=[
  // ---- 2026-12-27 對照找到、已經修好的
  ['§3.2','不知道主體是不是都有了，還當成一定建立得了','',[["const canMake=(c,w,s,p,R,absent)=>{","const canMake=(c,w,s,p,R,absent)=>{return true;"]],[Q(94)]],
  ['§5.1','先少放資料時，建立的主體是不是已經有了當成知道','',[["w.inst[newS]==='*':!types.includes(newS))","w.inst[newS]==='*':false)"]],[[94001,500]]],
- ['§1.5','型別的值都建立過了，fresh 挑不到當成不能這樣呼叫','',[["{const k=s.$half?undefined:spent(c,s0);","{const k=undefined;"]],[Q(80)]],
+ ['§1.5','型別的值都建立過了，fresh 挑不到當成不能這樣呼叫','',[["{const k=spent(c,s0);","{const k=undefined;"]],[Q(80)]],
  ['§1.1','主張說兩種主體，happens 的操作只看得出碰到一種，就不問沒寫屬於誰的','',[["[...about].every(S=>t.has(S))","[...t].some(S=>about.has(S))"]],[[100801,100]]],
  ['§3.1','保證的操作會建立主體，條件又讀到它的資料，each 沒寫是哪一個也拿來說成立','',[["S=>t.has(S)&&!(made.has(S)&&(S[0]!=='N'||","S=>t.has(S)&&!(made.has(S)&&(true||"]],[Q(94)]],
  // ---- 2026-12-27 第四輪定案；專門的規格是第二批編號的 295001 起（295001–296000 只拿來開發，不算沒看過的）
@@ -98,6 +98,7 @@ export const M=[
  ['§5.1','同一種主體的保證沒列是哪一個、做了會不合型別，當成沒有人做','',[["duties.some(d=>live?!perOne(d,S):clock&&d.within)","false"]],[[96001,1000]]],
  ['§1.2','建立主體時只改到別種主體的資料，當成看不到效果','',[["made!==undefined&&inst[made]!=='*'||","false||"]],[[97001,1000]]],
  ['§1.1','別的主體把 fresh 能挑的值用完，當成看不到效果','',[["outs.some(q=>q.choices.some(h=>h.fresh&&runsOut(h.noun)))||","false||"]],[[97001,1000]]],
+ ['§3.2','fresh 挑不到值時，保證的事當成做不到','',[["for(const{d,k:z}of mine){","for(const{d,k:z}of []){"]],[[97001,1000]]],
 ]
 if(process.argv[1].endsWith('mutate.mjs')){const[which='all',mode]=process.argv.slice(2),pick=which==='all'?M.map((_,i)=>i):which.split(',').map(Number),made=pick.map(i=>{const[code,name,,reps]=M[i];let s=src;for(const[a,b,n=1]of reps){const c=s.split(a).length-1;if(c!==n)throw new Error(`${i} ${name}：字串出現 ${c} 次，應該 ${n} 次：${a.slice(0,90)}`);s=s.split(a).join(b)}return{i,s}});if(mode==='write'){for(const{i,s}of made)writeFileSync(join(here,`engine/.bug${i}.mjs`),s);console.log(made.map(m=>m.i).join());process.exit()}else if(mode==='check'){console.log(`${made.length} 種都對得上`);process.exit(0)}
  const box=mkdtempSync(join(process.env.TMP_DIR??tmpdir(),'mutate-')),rel=relative(root,here);mkdirSync(join(box,dirname(rel)),{recursive:true});cpSync(here,join(box,rel),{recursive:true});for(const l of['packages','src','node_modules'])symlinkSync(join(root,l),join(box,l));for(const{i,s}of made)writeFileSync(join(box,rel,`engine/model-bug${i}.mjs`),s)
