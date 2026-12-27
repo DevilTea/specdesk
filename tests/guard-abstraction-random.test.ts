@@ -285,7 +285,7 @@ function generate(r: Rng): Spec {
 }
 
 const DIRECTORIES: Readonly<Record<string, string>> = { noun: 'nouns', rule: 'rules', feature: 'features', lifecycle: 'lifecycles', operation: 'operations' }
-function indexOf(spec: Spec) {
+function indexOf(spec: Pick<Spec, 'resources'>) {
 	const files = new Map(spec.resources.map(item => [`semantic/${DIRECTORIES[item.kind]}/${item.id}.json`, Buffer.from(JSON.stringify({ id: item.id, ...item.data }))]))
 	const names = [...files.keys()].sort()
 	clearDerivedIndexCache()
@@ -455,5 +455,139 @@ describe('the guard abstraction of small random specs', () => {
 		}
 		expect(seen.wrong.slice(0, 10)).toEqual([])
 		if (process.env.GUARD_RANDOM_SEED === undefined) expect([seen.steps > CASES * 20, seen.mismatches > CASES * 5, seen.ruledOut > CASES * 5, seen.withoutAnswer > CASES]).toEqual([true, true, true, true])
+	}, Number(process.env.GUARD_RANDOM_TIMEOUT ?? 120_000))
+})
+
+/** 例子列的小規格裡，一個操作：條件和決定結果的表都讀 `sources` 的 key；表的 `then` 是觸發事件的成功（`true`）、另一個成功（`'other'`）或失敗（`false`）。 */
+type RowTable = Readonly<{ columns: readonly string[]; rules: readonly Readonly<{ when: readonly (boolean | undefined)[]; then: boolean | 'other' }>[] }>
+type RowOperation = Readonly<{ params: readonly string[]; other?: 'before' | 'after'; conditions: readonly string[]; tables: readonly RowTable[] }>
+type RowSource = Readonly<{ node: Node; reads: string; value: (value: Value) => boolean | undefined }>
+
+/**
+ * 一次呼叫會不會觸發事件（D565 (1)、(2)）：`of` 是每一欄的值，求不出是 undefined。求不出的條件和求不出的表補成每一種可能再合起來，都一樣才知道，不然是 undefined。
+ * 每一欄都求得出、沒有規則符合的表是什麼都沒給。
+ */
+function rowTriggers({ other, conditions, tables }: RowOperation, of: (source: string) => boolean | undefined): boolean | undefined {
+	const first = ({ rules }: RowTable, values: readonly boolean[]) => rules.find(rule => rule.when.every((cell, at) => cell === undefined || cell === values[at]))?.then
+	const parts: (readonly (boolean | 'other' | undefined)[])[] = conditions.map((condition) => {
+		const value = of(condition)
+		return value === undefined ? [undefined, false] : [value ? undefined : false]
+	})
+	for (const table of tables) {
+		const values = table.columns.map(of)
+		const filled = table.columns.reduce<readonly (readonly boolean[])[]>((all, _, at) => all.flatMap(item => (values.includes(undefined) ? [true, false] : [values[at]!]).map(value => [...item, value])), [[]])
+		parts.push([...new Set(filled.map(item => first(table, item)))])
+	}
+	const results = new Set(parts.reduce<readonly (readonly (boolean | 'other' | undefined)[])[]>((all, part) => all.flatMap(item => part.map(value => [...item, value])), [[]]).flatMap((given) => {
+		if (given.includes(false)) return [false]
+		if (given.includes(true)) return [!given.includes('other') || other === 'after']
+		if (given.includes('other')) return [false]
+		// 什麼都沒給：合成沒有定下來，每一個成功的結果都當成選中（11 §7.4），缺口另外報。
+		return [true]
+	}))
+	return results.size === 1 ? [...results][0] : undefined
+}
+
+describe('an example row whose operations read values it does not give, params and values that cannot be worked out', () => {
+	it('says neither that the event happens nor that it cannot without knowing it', async () => {
+		const r = rng(SEED + 2)
+		const seen = { passed: 0, mismatched: 0, unanswered: 0, both: 0, wrong: [] as string[] }
+		for (let at = 0; at < CASES * 4; at++) {
+			let count = 0
+			const uid = () => `01900000-0000-7000-8000-${String(++count).padStart(12, '0')}`
+			const resources: { kind: string; id: string; data: Record<string, unknown> }[] = []
+			const add = (kind: string, data: Record<string, unknown>, id = uid()) => {
+				resources.push({ kind, id, data })
+				return id
+			}
+			const text = [{ text: 'x' }]
+			const feature = add('feature', { title: 'F', summary: 'S', rank: 'a0' })
+			const rule = (data: Record<string, unknown>) => add('rule', { parent: feature, rank: 'a0', statement: text, ...data })
+			// 備註和便條可以不給；拿沒有給的去比就求不出。
+			const nouns = new Map<string, readonly Value[]>()
+			const noun = (key: string, type: unknown, values: readonly Value[]) => {
+				const id = add('noun', { key, title: key, definition: text, type })
+				nouns.set(id, values)
+				return id
+			}
+			const small = { type: 'integer', min: '0', max: '1', optional: true }
+			const [note, memo] = ['note', 'memo'].map(key => noun(key, small, [NONE, 0, 1])) as [string, string]
+			const [vip, gold] = ['vip', 'gold'].map(key => noun(key, { type: 'boolean' }, [false, true])) as [string, string]
+			const sources = new Map<string, RowSource>()
+			const predicate = (key: string, reads: string, node: Node, value: RowSource['value']) => {
+				const id = uid()
+				rule({ expression: { predicates: { [id]: { key, predicate: node } } } })
+				sources.set(key, { node: { predicate: id }, reads, value })
+			}
+			const atLeast = (id: string): Node => ({ op: 'gte', args: [{ noun: id }, { literal: { type: 'integer', value: '1' } }] })
+			for (const [key, id] of [['noted', note], ['memoed', memo]] as const) predicate(key, id, atLeast(id), value => value === NONE ? undefined : value === 1)
+			predicate('asked', note, { op: 'all', args: [{ op: 'isPresent', args: [{ noun: note }] }, atLeast(note)] }, value => value === 1)
+			for (const [key, id] of [['isVip', vip], ['isGold', gold]] as const) predicate(key, id, { op: 'eq', args: [{ noun: id }, { literal: { type: 'boolean', value: true } }] }, value => value === true)
+			for (const [key, id] of [['vip', vip], ['gold', gold]] as const) sources.set(key, { node: { noun: id }, reads: id, value: value => value === true })
+			const [lifecycle, machine, send, waiting, sent] = [uid(), uid(), uid(), uid(), uid()]
+			add('lifecycle', { subject: { title: 'L', summary: 's' }, root: machine, machines: { [machine]: { key: 'trip', kind: 'fsm', initial: waiting, states: { [waiting]: { key: 'waiting', on: { [send]: sent } }, [sent]: { key: 'sent' } }, events: { [send]: { key: 'send' } } } } }, lifecycle)
+
+			const operations = Array.from({ length: r.chance(.4) ? 2 : 1 }, (_, order): RowOperation => {
+				const made: RowOperation = {
+					params: [note, memo, vip].filter(() => r.chance(.12)),
+					...(r.chance(.3) ? { other: r.pick(['before', 'after'] as const) } : {}),
+					conditions: ['noted', 'memoed', 'isVip', 'isGold'].filter(() => r.chance(.15)),
+					tables: Array.from({ length: r.pick([1, 2, 2, 3]) }, () => {
+						const columns = [...new Set([r.pick(['noted', 'memoed', 'noted', 'memoed', 'asked']), r.pick(['vip', 'gold']), ...(r.chance(.2) ? [r.pick(['noted', 'memoed'])] : [])])]
+						return { columns, rules: [] }
+					}),
+				}
+				const then = () => made.other && r.chance(.4) ? 'other' as const : r.chance(.5)
+				const tables = made.tables.map(({ columns }) => ({ columns, rules: [...Array.from({ length: 1 + r.n(2) }, () => ({ when: columns.map((_column, column) => r.chance(column === 0 ? .7 : .3) ? undefined : r.chance(.5)), then: then() })), ...(r.chance(.7) ? [{ when: columns.map(() => undefined), then: then() }] : [])] }))
+				const [done, held, refused] = [uid(), uid(), uid()]
+				const extra = (where: 'before' | 'after') => made.other === where ? [{ id: held, key: 'held', code: 'HELD', title: 'held', kind: 'success', changes: [] }] : []
+				const id = add('operation', { key: `send${order}`, title: 'send', ...(made.params.length > 0 ? { params: made.params } : {}), outcomes: [...extra('before'), { id: done, key: 'done', code: 'DONE', title: 'done', kind: 'success', changes: [], events: [{ lifecycleId: lifecycle, event: send, whenUnavailable: refused }] }, ...extra('after'), { id: refused, key: 'refused', code: 'REFUSED', title: 'refused', kind: 'failure', changes: [] }] })
+				for (const condition of made.conditions) rule({ anchors: [{ operationId: id, kind: 'condition', outcome: refused, predicate: sources.get(condition)!.node.predicate }] })
+				for (const { columns, rules } of tables) {
+					const [inputs, result] = [columns.map(column => ({ id: uid(), source: sources.get(column)!.node })), uid()]
+					rule({ anchors: [{ operationId: id, kind: 'condition' }], decisionTable: { id: uid(), key: `t${count}`, inputs, outputs: [{ id: result, key: 'result', type: { outcome: true } }], hitPolicy: 'first', rules: rules.map((item, order) => ({ id: uid(), key: `r${order}`, when: Object.fromEntries(item.when.flatMap((cell, column) => cell === undefined ? [] : [[inputs[column]!.id, cell]])), then: { [result]: item.then === 'other' ? held : item.then ? done : refused } })) } })
+				}
+				return { ...made, tables }
+			})
+
+			const index = await indexOf({ resources })
+			const world = indexWorld(index)
+			for (let turn = 0; turn < 3; turn++) {
+				const given = [...nouns.keys()].filter(() => r.chance(.7))
+				const columns = given.map((id, order) => ({ id: `01900000-0000-7000-8001-${String(order).padStart(12, '0')}`, source: { noun: id } }))
+				const values = combinations(given, nouns)
+				const rows = values.map((row, order) => ({ id: `01900000-0000-7000-8002-${String(order).padStart(12, '0')}`, source: 'requirement', values: Object.fromEntries(columns.map(({ id, source }) => {
+					const value = row.get(source.noun)!
+					return [id, value === NONE ? null : typeof value === 'number' ? String(value) : value as boolean]
+				})), expect: {} }))
+				const result = await analyzeExamples({ title: 's', given: [], when: [], then: [], demonstrates: [], eventPath: { lifecycleId: lifecycle, events: [send] }, examples: { inputs: columns, expects: [], rows } } as never, false, { world, lifecycles: (id: string) => world.lifecycle(id), lifecycleDomains: indexLifecycleResolver(index), fixture: () => undefined } as never)
+				expect(result.usable).toBe(true)
+				const about = result.findings.filter(item => item.message.includes('at step 0'))
+				for (const [order, row] of values.entries()) {
+					const found = about.filter(item => `${item.path}/`.includes(`/rows/${order}/`) || item.example?.rows?.includes(rows[order]!.id)).map(item => item.code)
+					// 這一列沒有給的補成每一種值；參數每次呼叫各自取值，有一次會觸發就會發生。
+					const completed = combinations([...nouns.keys()].filter(id => !given.includes(id)), nouns).map(rest => new Map([...row, ...rest]))
+					const calls = (all: ReadonlyMap<string, Value>) => operations.flatMap(operation => combinations(operation.params, nouns).map(params => rowTriggers(operation, key => sources.get(key)!.value(params.get(sources.get(key)!.reads) ?? all.get(sources.get(key)!.reads)!))))
+					// 讀參數的欄不限，也不看幾欄合起來做不做得到（11 §7.4）：每一欄各自取值時有一種會觸發，就可以通過。
+					const loose = (all: ReadonlyMap<string, Value>) => operations.some((operation) => {
+						const free = [...sources].filter(([, source]) => operation.params.includes(source.reads)).map(([key]) => key)
+						return combinations(free, new Map(free.map(key => [key, [true, false]]))).some(chosen => rowTriggers(operation, key => (chosen.get(key) as boolean | undefined) ?? sources.get(key)!.value(all.get(sources.get(key)!.reads)!)) === true)
+					})
+					const where = `case ${at}, turn ${turn}, row ${order}`
+					if (found.includes('example.mismatch')) {
+						seen.mismatched++
+						if (completed.some(all => calls(all).some(value => value !== false))) seen.wrong.push(`contradicted without knowing it: ${where}`)
+					}
+					else if (found.length > 0) seen.unanswered++
+					else {
+						seen.passed++
+						if (!completed.every(loose)) seen.wrong.push(`passed without knowing it: ${where}`)
+					}
+					if (given.length < nouns.size && [...row.values()].includes(NONE)) seen.both++
+				}
+			}
+		}
+		expect(seen.wrong.slice(0, 10)).toEqual([])
+		if (process.env.GUARD_RANDOM_SEED === undefined) expect(Object.entries(seen).flatMap(([key, value]) => typeof value === 'number' && value < CASES * 3 ? [`${key}: ${value}`] : [])).toEqual([])
 	}, Number(process.env.GUARD_RANDOM_TIMEOUT ?? 120_000))
 })

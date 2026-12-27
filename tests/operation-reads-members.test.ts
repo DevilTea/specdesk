@@ -835,6 +835,22 @@ describe('the guard abstraction (D405, D463 (4))', () => {
 			const again = [VIP, IS_VIP, operation('resendParcel', [outcome('resent', 'success', { events: [event('send', 'refused')] }), outcome('refused', 'failure')]), rule('ok', { anchors: [{ operationId: 'resendParcel', kind: 'condition', outcome: 'refused', predicate: 'isVip' }] }), table('send', ['ready'], [[{ ready: true }, true], [{}, false]])]
 			expect(await codes(SEND, noted, { note: null, vip: true }, again)).toEqual([])
 			expect(await codes(SEND, noted, { note: null, vip: false }, again)).toEqual(unanswered)
+			// 兩張表各有自己的原因可能沒有答案（一欄求不出，一欄沒有給或讀參數）：要兩張都沒有答案才寄得出時也不知道。
+			const [MEMO, GOLD] = [noun('memo', { type: 'integer', min: '0', max: '9', optional: true }), noun('gold', { type: 'boolean' })]
+			const memoed = define('m', { memoed: { op: 'gte', args: [{ noun: 'memo' }, int('1')] } })
+			const golden = (on: string, success: string) => decide('golden', on, ['memoed', 'gold'], [[{ gold: true }, success], [{}, 'refused']])
+			const pair = [VIP, IS_VIP, MEMO, GOLD, memoed, decide('send', 'sendParcel', ['ready', 'vip'], [[{ vip: true }, 'sent'], [{}, 'refused']])]
+			const withMemo = operation('sendParcel', [outcome('sent', 'success', { events: [event('send', 'refused')] }), outcome('refused', 'failure')], { params: ['memo'] })
+			for (const op of [SEND, withMemo]) {
+				expect(await codes(op, noted, { note: null, vip: false, gold: false }, [...pair, golden('sendParcel', 'sent')])).toEqual(unanswered)
+				expect(await codes(op, noted, { note: '3', vip: false, gold: false }, [...pair, golden('sendParcel', 'sent')])).toEqual(mismatch)
+			}
+			// 沒有規則看的欄沒有給時，那張表也可能沒有答案，不能說它一定觸發：只有它，或另一個操作求不出時都一樣。
+			expect(await codes(SEND, noted, { gold: true }, [MEMO, GOLD, memoed, golden('sendParcel', 'sent')])).toEqual(unanswered)
+			expect(await codes(SEND, noted, { gold: true, memo: '0' }, [MEMO, GOLD, memoed, golden('sendParcel', 'sent')])).toEqual([])
+			const resend = [...pair, rule('ok', { anchors: [{ operationId: 'sendParcel', kind: 'condition', outcome: 'refused', predicate: 'isVip' }] }), operation('resendParcel', [outcome('resent', 'success', { events: [event('send', 'refused')] }), outcome('refused', 'failure')]), golden('resendParcel', 'resent')]
+			expect(await codes(SEND, noted, { note: null, vip: true, gold: true }, resend)).toEqual(unanswered)
+			expect(await codes(SEND, noted, { note: null, vip: true, gold: true, memo: '0' }, resend)).toEqual([])
 			// 有沒有答案都一樣的表不影響這一列。
 			expect(await codes(SEND, noted, { note: null, approvals: '6' }, [table('send', ['ready'], [[{ ready: true }, true], [{}, true]]), second(['approvals'], [[approvals({ gte: '5' }), true], [{}, false]])])).toEqual([])
 			// 參數每次呼叫各自取值，有的值讓表求不出答案；先問過有沒有給的照舊是矛盾。
@@ -843,7 +859,7 @@ describe('the guard abstraction (D405, D463 (4))', () => {
 				expect(await codes(withNote, through(asked), { approvals: '3' })).toEqual(mismatch)
 				expect(await codes(withNote, through(noted), { approvals: '6' })).toEqual([])
 			}
-		}, 120_000)
+		}, 240_000)
 	})
 })
 
