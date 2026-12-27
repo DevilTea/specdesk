@@ -75,6 +75,7 @@ GIVE=1 node compare/sweep.mjs /tmp/sweep 1:2000,80001:1000,91001:1000,92001:1000
 2026-12-23 從全新的 clone（沒有 `node_modules`）、Node 24.18.0 跑過：
 
 - `checks/` 全部，結果和下一節寫的相同；`oracle/oracle-check.mjs`，1,003 題全過。
+- `oracle/plain.mjs` 不用驗算的程式，逐一列舉小規格來比。它比不了這些，所以這些地方對不對要靠固定題：文字的 `pattern`、`maxLength`（`GEN=text` 另外算，只有約 3% 說得出結論）、決策表（`GEN=many` 另外算）、`choices` 的限制、寫死的日期。
 - `compare/fuzz.mjs 1 12`；`compare/wrong-owner.mjs 1 40`（改了 47 處，都沒有遇到結論反過來的，所以還說明不了什麼）。
 - `product/` 的 `claims38.mjs full`、`no-data.mjs 40`、`same-evaluator.mjs 1 20`、`example-rows.mjs`、`text-only.mjs`（跑到一半停掉）、`break-lifecycle.mjs`、`break-specs.mjs`。
 
