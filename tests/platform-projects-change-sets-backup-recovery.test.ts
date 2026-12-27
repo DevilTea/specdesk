@@ -520,5 +520,25 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		expect(JSON.parse(await readFile(join(h.layout.worktrees, opened.id, '.specdesk', 'workspace.json'), 'utf8'))).toMatchObject(settingsMarked('zh-TW'))
 	})
 
+	it('rebuilds a worktree that disappeared, and says the change set is unavailable while the whole clone is gone, instead of a Git failure that never ends (D544)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: 'missing worktree' }, h.admin)
+		await writeMarker(h, opened.id, 'zh-TW')
+		await backedUp(h, opened.id)
+		// 引擎還快取著，worktree 的目錄不見了：第一次說無法使用、丟掉引擎，下一次照 ref 重建。
+		await rm(join(h.layout.worktrees, opened.id), { recursive: true, force: true })
+		expect(await quietly(() => refusal(writeMarker(h, opened.id, 'ja-JP')))).toMatchObject({ code: 'change_set.unavailable' })
+		await quietly(() => writeMarker(h, opened.id, 'ja-JP'))
+		expect(JSON.parse(await readFile(join(h.layout.worktrees, opened.id, '.specdesk', 'workspace.json'), 'utf8'))).toMatchObject(settingsMarked('ja-JP'))
+		await backedUp(h, opened.id)
+		// 整個 clone 不見了：一樣說無法使用，下一次 fetch 重新 clone、照備份重建。
+		await rm(h.clone, { recursive: true, force: true })
+		await rm(h.layout.worktrees, { recursive: true, force: true })
+		expect(await quietly(() => refusal(writeMarker(h, opened.id, 'zh-TW')))).toMatchObject({ code: 'change_set.unavailable' })
+		await quietly(async () => expect(await h.fetcher.fetchNow(h.projectId)).toEqual({ fetched: true, recloned: true }))
+		await quietly(() => writeMarker(h, opened.id, 'zh-TW'))
+		expect(await h.service.get(h.projectId, opened.id, h.admin)).toMatchObject({ available: true, contentLostAt: null })
+	})
+
 	// ---- 第三輪 review（D209、23 §3 第 7 點「備份的來源」、§5 第 5 點的推得規則）----
 })

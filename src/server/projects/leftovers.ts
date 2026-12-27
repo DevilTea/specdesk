@@ -7,19 +7,23 @@ import { removeLeftoverGitSessions } from '../../platform/git/isolated-git'
 import { PROJECTS_DIRECTORY } from './layout'
 
 /**
- * 伺服器啟動時處理資料目錄裡留下來的東西（P0-09）。實例守衛完成之後才呼叫：這時沒有任何 git 操作在進行。
+ * 伺服器啟動時處理資料目錄裡留下來的東西（P0-09）。實例守衛完成之後才呼叫：這個程序還沒有開始任何 git 操作，也沒有
+ * 別的服務在用。上一個服務被 SIGKILL、馬上又啟動時（不是容器的部署），它開的 git 可能還沒結束；它正在用的鎖檔也會被當成留下來的刪掉。
  *
  * - {@link removeStartupLeftovers} 刪掉崩潰留下、一定沒有用的暫存：隔離 git 的 session 目錄（可能還有私鑰，
- *   `<SPECDESK_HOME>/tmp/specdesk-*`）和沒有完成的 clone（`projects/<id>/clone.partial-*`）。只刪名稱符合、而且在
- *   這個程序啟動之前建立的項目。
+ *   `<SPECDESK_HOME>/tmp/specdesk-*`）和沒有完成的 clone（`projects/<id>/clone.partial-*`），以及被強制結束的
+ *   git 在 clone 裡留下的鎖檔（`index.lock`、ref 的 `*.lock`；留著的話那個 worktree 的寫入和同步、那個 ref 的更新會一直失敗）。只刪名稱
+ *   符合、而且在這個程序啟動之前建立的項目。
  * - {@link transitionalLeftovers} 只列出、不刪：P0-08 過渡期留下的 `projects/local-*`，以及以前的檔案名冊
  *   （`workspaces/<雜湊>/access.json`）。名冊在 P0-18 拿掉了，伺服器不再讀寫它們；裡面可能有舊 token 的雜湊，
  *   由人決定什麼時候刪。
  */
-export async function removeStartupLeftovers(dataDirectory: string, before: number): Promise<Readonly<{ sessions: number; partialClones: number }>> {
+export async function removeStartupLeftovers(dataDirectory: string, before: number): Promise<Readonly<{ sessions: number; partialClones: number; gitLocks: number }>> {
 	const sessions = await removeLeftoverGitSessions(dataDirectory, before)
 	let partialClones = 0
+	let gitLocks = 0
 	for (const project of await entries(join(dataDirectory, PROJECTS_DIRECTORY))) {
+		gitLocks += await removeGitLocks(join(dataDirectory, PROJECTS_DIRECTORY, project, 'clone', '.git'), before)
 		for (const entry of await entries(join(dataDirectory, PROJECTS_DIRECTORY, project))) {
 			if (!entry.startsWith('clone.partial-')) continue
 			// 這個程序啟動之後才開始的 clone 不動。
@@ -29,7 +33,33 @@ export async function removeStartupLeftovers(dataDirectory: string, before: numb
 			partialClones += 1
 		}
 	}
-	return { sessions, partialClones }
+	return { sessions, partialClones, gitLocks }
+}
+
+/** clone 的 `.git` 裡會有鎖檔的地方：它自己、`refs/` 底下，和每個 worktree 的管理目錄。Git 的 ref 名稱不能以 `.lock` 結尾，不會刪到 ref。 */
+async function removeGitLocks(directory: string, before: number): Promise<number> {
+	let removed = 0
+	const visit = async (path: string, deep: boolean): Promise<void> => {
+		for (const entry of await readdir(path, { withFileTypes: true }).catch(() => [])) {
+			const child = join(path, entry.name)
+			if (entry.isDirectory()) {
+				if (deep) await visit(child, true)
+			}
+			else if (entry.isFile() && entry.name.endsWith('.lock')) {
+				// 刪不掉（例如擁有者不對，D215）時留著，git 的錯誤會說出是哪一個檔案。
+				try {
+					if ((await lstat(child)).mtimeMs >= before) continue
+					await rm(child, { force: true })
+					removed += 1
+				}
+				catch { continue }
+			}
+		}
+	}
+	await visit(directory, false)
+	await visit(join(directory, 'refs'), true)
+	await visit(join(directory, 'worktrees'), true)
+	return removed
 }
 
 /** 以前的版本留下、可以手動刪掉的路徑。 */

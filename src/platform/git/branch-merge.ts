@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { ASSET_CONTENT_FILENAME, ASSET_DIRECTORY, ASSET_METADATA_FILENAME, classifyAssetPath, resourceUnitOfPath } from '../../persistence/assets'
 import { isSignedSpecdeskCommit, type ProjectSigner } from '../change-sets/signature'
 import { MERGE_CHANGE_SET_KIND, specdeskKindOf } from '../change-sets/trailers'
-import { changedPaths, ChangeSetGitError, isCommitId, listRemoteRefsUnder, replayOnto, WRITE_CONFIG } from './change-sets'
+import { assertAnswered, changedPaths, ChangeSetGitError, isCommitId, listRemoteRefsUnder, replayOnto, WRITE_CONFIG } from './change-sets'
 import type { GitResult, GitSession } from './isolated-git'
 import { readCommits, type CommitIdentity } from './merge'
 import { failureOf, type GitFailure, type RemoteTarget } from './operations'
@@ -341,6 +341,7 @@ export async function fetchRemoteTag(session: GitSession, clone: string, target:
 	const fetched = await session.run([...WRITE_CONFIG, 'fetch', '--quiet', '--no-tags', '--no-write-fetch-head', ...(target.local ? ['--upload-pack=git-upload-pack --strict'] : []), '--', target.url, `+${ref}:${scratchRef}`], { cwd: clone })
 	if (!fetched.ok) return failureOf(fetched)
 	const peeled = await session.run(['rev-parse', '--verify', '--quiet', '--end-of-options', `${scratchRef}^{commit}`], { cwd: clone })
+	assertAnswered('read the tag', peeled)
 	const commit = peeled.ok ? peeled.stdout.trim() : ''
 	return { ok: true, commit: isCommitId(commit) ? commit : null }
 }

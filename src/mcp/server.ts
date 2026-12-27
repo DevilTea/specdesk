@@ -8,6 +8,7 @@ import { parseHttpPayload } from '../server/authoring-http'
 import { COUNTED_WRITE_TOOLS } from '../platform/rejections/counts'
 import { projectErrorReply } from '../server/project-error-body'
 import { countRefusal } from '../server/rejection-counts'
+import { isRuntimeClosedError, runtimeClosedResult } from '../server/runtime-closed'
 import { MCP_TOOLS, RENAMED_MCP_TOOLS, renamedToolRefusal, toolCallRefusal, toolListed, type McpCallContext, type McpServices, type McpTool } from './tools'
 
 /**
@@ -69,13 +70,14 @@ function jsonResult(body: unknown, isError: boolean): CallToolResult {
 }
 
 /**
- * 工具丟出的錯誤轉成 tool 結果：服務的錯誤和 HTTP 同一個 body，持久層忙是可以重試的 `persistence.busy`，其他錯誤只記 log，
- * 回傳不帶內部細節的 `request.internal_error`。
+ * 工具丟出的錯誤轉成 tool 結果：服務的錯誤和 HTTP 同一個 body，持久層忙是可以重試的 `persistence.busy`，讀取工具（`readOnly`）因為
+ * 伺服器關閉而中斷是可以重試的 `project.runtime_closed`（D544），其他錯誤只記 log，回傳不帶內部細節的 `request.internal_error`。
  */
-export function toolErrorResult(error: unknown): CallToolResult {
+export function toolErrorResult(error: unknown, readOnly = false): CallToolResult {
 	const reply = projectErrorReply(error)
 	if (reply) return jsonResult(reply.body, true)
 	if (isPersistenceBusyError(error)) return jsonResult(persistenceBusyResult(), true)
+	if (readOnly && isRuntimeClosedError(error)) return jsonResult(runtimeClosedResult(), true)
 	diagnostics.error(`specdesk: an MCP tool failed: ${error instanceof Error ? error.stack ?? error.message : String(error)}`)
 	const message = 'The tool failed unexpectedly; the server logged the details. Try again, or ask the server operator.'
 	return jsonResult({ status: 'error', code: 'request.internal_error', message, diagnostics: [{ code: 'request.internal_error', path: '/', message }] }, true)
@@ -108,7 +110,7 @@ function registerTool(server: McpServer, definition: McpTool, context: McpCallCo
 			// 寫入工具被服務拒絕時記進計數表（D283、D462）；HTTP 的寫入路由記同一個代碼（`runProjectRoute` 的 `countRejections`）。
 			const reply = COUNTED_WRITE_TOOLS.has(definition.name) ? projectErrorReply(error) : undefined
 			if (reply) countRefusal('write', { idOrSlug: context.projectId }, reply, services.rejections)
-			return toolErrorResult(error)
+			return toolErrorResult(error, definition.readOnly)
 		}
 	})
 }

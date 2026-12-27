@@ -5,6 +5,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { MergeError } from '../src/platform/change-sets/merge'
 import type { ChangeSetStore } from '../src/platform/change-sets/store'
+import { PersistenceError } from '../src/persistence/errors'
 import type { FileNativePersistence } from '../src/persistence/file-native'
 import type { ProjectService, ProjectActor } from '../src/platform/projects/service'
 import type { TokenService } from '../src/platform/projects/tokens'
@@ -80,12 +81,12 @@ describe.each(TEST_DATABASE_KINDS)('merging once the checks are done on %s', (ki
 	}
 	const makeWaits = (h: Harness, merges: MergeService = h.merges): MergeWaits => createMergeWaits({ projects: async () => projects, changeSets: async () => store, changeSetService: () => h.service, merges: () => merges, retryMs: [1, 1] })
 	/** 「算完後 merge」的那幾次（不算按的時候那一次）前 `times` 次先丟出 `code`。 */
-	const failing = (h: Harness, code: 'merge.fetch_failed' | 'merge.push_rejected', times: number) => {
+	const failing = (h: Harness, code: 'merge.fetch_failed' | 'merge.push_rejected' | 'persistence.lock_busy', times: number) => {
 		const tried: string[] = []
 		const merges: MergeService = { ...h.merges, merge: async (...args) => {
 			if (args[3]?.waitId === undefined) return h.merges.merge(...args)
 			tried.push(args[3].waitId)
-			if (tried.length <= times) throw new MergeError(code, 'not this time')
+			if (tried.length <= times) throw code === 'persistence.lock_busy' ? new PersistenceError(code, 'not this time') : new MergeError(code, 'not this time')
 			return h.merges.merge(...args)
 		} }
 		return { merges, tried }
@@ -171,7 +172,7 @@ describe.each(TEST_DATABASE_KINDS)('merging once the checks are done on %s', (ki
 		held = holdClaims()
 		const refusing = failing(h, 'merge.push_rejected', 1)
 		const always = failing(h, 'merge.fetch_failed', 99)
-		const twice = failing(h, 'merge.fetch_failed', 2)
+		const twice = failing(h, 'persistence.lock_busy', 2)
 		for (const [{ merges, tried }, times, code] of [[refusing, 1, 'merge.push_rejected'], [always, 3, 'merge.fetch_failed']] as const) {
 			const waits = makeWaits(h, merges)
 			await waits.start(h.projectId, id, seen, h.admin)

@@ -209,7 +209,7 @@ export function useChangeSetsSuite(kind: DatabaseKind) {
 			allowLocalRemotes: true,
 			gitLock,
 			...(options.git ? { git: options.git } : {}),
-			onFetched: id => holder.service!.afterFetch(id),
+			afterFetched: id => holder.service!.afterFetch(id),
 			onRecloned: async (id) => {
 				await registry.unload(id)
 				await holder.service!.afterReclone(id)
@@ -228,7 +228,7 @@ export function useChangeSetsSuite(kind: DatabaseKind) {
 			backupDelayMs: 20,
 			backupSigner: () => keyring.changeSetBackups,
 			backupRetryMs: 50,
-			fetchNow: id => fetcher.fetchNow(id),
+			fetchNow: id => fetcher.fetchFirst(id),
 			...(options.git ? { git: options.git } : {}),
 			...options.service,
 		})

@@ -1,4 +1,5 @@
 import { execFile, spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { chmod, lstat, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { devNull, tmpdir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join } from 'node:path'
@@ -52,7 +53,11 @@ export type GitCredentialMaterial =
  * `stdoutBytes` 只在呼叫時帶 `binary: true` 才有：標準輸出原樣的位元組，不經過遮蔽（只給讀本機 Git 物件用，例如
  * `cat-file --batch` 讀 Asset 的內容，P1-04；這類輸出不會有這次認證的機密）。
  */
-export type GitResult = Readonly<{ ok: true; stdout: string; stderr: string; stdoutBytes?: Buffer }> | Readonly<{ ok: false; stdout: string; stderr: string; exitCode: number | null; timedOut: boolean }>
+/**
+ * git 的結果。`exitCode` 是 null 時 git 沒有回答；`missingDirectory` 是其中的例外：執行 git 的目錄不存在（worktree 或整個 clone 不見了），所以
+ * 裡面什麼都沒有。
+ */
+export type GitResult = Readonly<{ ok: true; stdout: string; stderr: string; stdoutBytes?: Buffer }> | Readonly<{ ok: false; stdout: string; stderr: string; exitCode: number | null; timedOut: boolean; missingDirectory?: true }>
 
 /**
  * 失敗的分類：認證、主機金鑰、找不到 repo、連線、push 被拒（個別 ref）、認證通過但沒有寫入權限的 push 拒絕（`push_denied`，
@@ -365,11 +370,40 @@ function sshCommand(keyFile: string, knownHostsFile: string): string {
 	return ['ssh', '-F', devNull, '-i', shellQuote(keyFile), ...options.flatMap(option => ['-o', shellQuote(option)])].join(' ')
 }
 
+/** 執行中的 git：停掉它，和它結束的時候。 */
+const running = new Set<Readonly<{ stop: () => void; exited: Promise<void> }>>()
+let halted = false
+
+/** 停掉 git 時，SIGTERM 之後最多等多久才 SIGKILL（毫秒）。 */
+export const GIT_STOP_GRACE_MS = 500
+
 /**
- * 執行一次 git。git 在自己的程序群組裡執行（`detached`），逾時時整個群組一起砍掉：git 會再開 `git-remote-https`、`ssh`，本機遠端
+ * 伺服器關閉、等不到進行中的工作結束時：停掉執行中的 git（連同它開的程序），之後的 git 一律不執行、回報失敗。先 SIGTERM，git 會刪掉自己的
+ * 鎖檔（例如 worktree 的 `index.lock`，留著的話之後的寫入和同步都會失敗）；{@link GIT_STOP_GRACE_MS} 之後還在的才 SIGKILL。回傳的 promise
+ * 在它們都結束之後完成：釋放資料庫租約和資料目錄之後，這個程序的 git 就不會再改 clone 或推到遠端。push 被停掉和程序崩潰一樣是結果不明，
+ * 下次啟動照遠端確定（23 §5 第 5 點）。
+ */
+export async function haltGit(): Promise<void> {
+	halted = true
+	const stopping = [...running]
+	for (const git of stopping) git.stop()
+	await Promise.all(stopping.map(git => git.exited))
+}
+
+/** 恢復執行 git（同一個程序再啟動 runtime 的測試）。 */
+export function resumeGit(): void {
+	halted = false
+}
+
+/**
+ * 執行一次 git。git 在自己的程序群組裡執行（`detached`），逾時時整個群組一起停掉（先 SIGTERM，再 SIGKILL）：git 會再開 `git-remote-https`、`ssh`，本機遠端
  * 時還有 `git-receive-pack` 和它的 hook，只砍 git 本身的話它們會繼續跑，push 可能在回報失敗之後才落地（P0-13，23 §5 第 5 點）。
+ *
+ * 被停掉的（逾時、關閉）和沒有執行的，`exitCode` 一定是 null：git 沒有回答，不能當成「不存在」或「不是」
+ * （執行的目錄不存在時除外，見 {@link GitResult}）。
  */
 function execGit(args: readonly string[], options: Readonly<{ cwd: string; env: Record<string, string>; timeoutMs: number; redact: (text: string) => string; input?: string; binary?: boolean }>): Promise<GitResult> {
+	if (halted) return Promise.resolve({ ok: false, stdout: '', stderr: 'git was not run because the server is shutting down', exitCode: null, timedOut: false })
 	return new Promise((resolve) => {
 		let expired = false
 		let overflow = false
@@ -379,16 +413,26 @@ function execGit(args: readonly string[], options: Readonly<{ cwd: string; env: 
 		const stderr: Buffer[] = []
 		let size = 0
 		const child = spawn('git', [...args], { cwd: options.cwd, env: options.env, windowsHide: true, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] })
+		let stopped = false
+		let kill: NodeJS.Timeout | undefined
+		let ended!: () => void
+		const entry = { exited: new Promise<void>((done) => { ended = done }), stop: () => {
+			if (stopped || exitCode !== undefined) return
+			stopped = true
+			signalGroup(child.pid, 'SIGTERM')
+			kill = setTimeout(signalGroup, GIT_STOP_GRACE_MS, child.pid, 'SIGKILL')
+		} }
+		if (child.pid !== undefined) running.add(entry)
 		const timer = setTimeout(() => {
 			expired = true
-			killGroup(child.pid)
+			entry.stop()
 		}, options.timeoutMs)
 		let grace: NodeJS.Timeout | undefined
 		const collect = (into: Buffer[]) => (chunk: Buffer) => {
 			size += chunk.length
 			if (size > MAX_OUTPUT_BYTES) {
 				overflow = true
-				killGroup(child.pid)
+				signalGroup(child.pid, 'SIGKILL')
 				return
 			}
 			into.push(chunk)
@@ -398,11 +442,16 @@ function execGit(args: readonly string[], options: Readonly<{ cwd: string; env: 
 		const finish = (result: GitResult) => {
 			if (settled) return
 			settled = true
+			running.delete(entry)
+			clearTimeout(kill)
+			ended()
 			clearTimeout(timer)
 			clearTimeout(grace)
 			resolve(result)
 		}
-		const complete = (code: number | null) => {
+		const complete = async (code: number | null) => {
+			// 停掉時它開的程序也要結束了才回報：讓它們也刪掉自己的鎖檔，不理 SIGTERM 的到時間會被砍掉。
+			if (stopped) await groupGone(child.pid)
 			const bytes = Buffer.concat(stdout)
 			const err = options.redact(Buffer.concat(stderr).toString('utf8'))
 			if (code === 0 && !expired && !overflow) {
@@ -416,12 +465,14 @@ function execGit(args: readonly string[], options: Readonly<{ cwd: string; env: 
 				ok: false,
 				stdout: out,
 				stderr: expired ? `${err}\ngit timed out after ${Math.round(options.timeoutMs / 1000)} seconds` : overflow ? `${err}\ngit wrote more output than allowed` : err,
-				exitCode: code,
+				exitCode: stopped ? null : code,
 				timedOut: expired,
 			})
 		}
 		child.on('error', (error: NodeJS.ErrnoException) => {
-			finish({ ok: false, stdout: '', stderr: error.code === 'ENOENT' ? 'git could not be run (is it installed and on PATH?)' : options.redact(error.message), exitCode: null, timedOut: false })
+			// 目錄不存在和找不到 git 都是 ENOENT。
+			if (error.code === 'ENOENT' && !existsSync(options.cwd)) finish({ ok: false, stdout: '', stderr: 'git could not be run because its working directory does not exist', exitCode: null, timedOut: false, missingDirectory: true })
+			else finish({ ok: false, stdout: '', stderr: error.code === 'ENOENT' ? 'git could not be run (is it installed and on PATH?)' : options.redact(error.message), exitCode: null, timedOut: false })
 		})
 		// git 結束時逾時就不再算：之後才關掉的 stdio 不會變成逾時。輸出通常在 `close` 時讀完；git 開的子程序脫離了它的程序群組、
 		// 還握著 pipe 時，`close` 不會來，等一小段時間之後照 git 的結束碼回報（不等那個子程序）。
@@ -431,11 +482,11 @@ function execGit(args: readonly string[], options: Readonly<{ cwd: string; env: 
 			grace = setTimeout(() => {
 				child.stdout.destroy()
 				child.stderr.destroy()
-				complete(code)
+				void complete(code)
 			}, EXIT_GRACE_MS)
 		})
 		child.on('close', (code) => {
-			complete(exitCode !== undefined ? exitCode : code)
+			void complete(exitCode !== undefined ? exitCode : code)
 		})
 		// 程序已經結束（例如執行檔不存在）時寫入會失敗，結果由上面的事件回報。
 		child.stdin.on('error', () => {})
@@ -446,21 +497,32 @@ function execGit(args: readonly string[], options: Readonly<{ cwd: string; env: 
 /** git 結束之後，等它的 stdout、stderr 關閉的時間（毫秒）。 */
 const EXIT_GRACE_MS = 1000
 
-/** 砍掉 git 的整個程序群組（git 是群組的 leader）；群組已經不在時什麼都不做。 */
-function killGroup(pid: number | undefined): void {
+/** 送訊號給 git 的整個程序群組（git 是群組的 leader）；群組已經不在時什麼都不做。 */
+function signalGroup(pid: number | undefined, signal: 'SIGTERM' | 'SIGKILL'): void {
 	if (pid === undefined) return
 	try {
-		process.kill(process.platform === 'win32' ? pid : -pid, 'SIGKILL')
+		process.kill(process.platform === 'win32' ? pid : -pid, signal)
 	}
 	catch (error) {
 		// 群組已經不在（ESRCH）時什麼都不做；砍不了整個群組（EPERM，例如群組裡有不能砍的程序）時至少砍 git 本身。
 		if ((error as NodeJS.ErrnoException).code !== 'EPERM') return
 		try {
-			process.kill(pid, 'SIGKILL')
+			process.kill(pid, signal)
 		}
 		catch {
 			// 已經結束。
 		}
+	}
+}
+
+/** 等 git 的程序群組裡都沒有程序了；SIGKILL 之後最多再等一秒。 */
+async function groupGone(pid: number | undefined): Promise<void> {
+	if (pid === undefined || process.platform === 'win32') return
+	for (const until = performance.now() + GIT_STOP_GRACE_MS + 1000; performance.now() < until;) {
+		// 沒有這個群組（ESRCH），或只剩還沒回收的程序（macOS 回 EPERM）。
+		try { process.kill(-pid, 0) }
+		catch { return }
+		await new Promise(resolve => setTimeout(resolve, 10))
 	}
 }
 

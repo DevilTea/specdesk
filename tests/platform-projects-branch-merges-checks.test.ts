@@ -17,10 +17,13 @@ import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
 import { PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../src/product/workspace-schema'
 import type { BranchMergeService } from '../src/server/projects/branch-merges'
+import { createProjectGitLock } from '../src/server/projects/git-lock'
 import { TEST_DATABASE_KINDS } from './support/database'
 import type { BareRepository } from './support/g0'
 import { indexOf, write } from './support/expressions'
 import { git, makeDirectoryOutsideGit } from './support/git'
+import { deferred } from './support/storage-project'
+import { stopGitWhen } from './support/stopped-git'
 import { CLI, GIT_HEAVY_MS, RELEASE, setModules, renameNote, editNote, editJson, pushTo, remoteHead, parentsOf, installHook, type Opened, type Harness, useBranchMergesSuite } from './support/branch-merges-suite'
 
 // 分支合併的合併前限制、不會 merge 兩次、non-fast-forward 的重試、fetch 失敗和結果不明。
@@ -372,6 +375,45 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 		expect(remoteHead(h.remote, 'main')).toBe(before)
 		h.http!.setUnavailable(false)
 		expect(await h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin)).toMatchObject({ kind: 'merged' })
+	}, GIT_HEAVY_MS)
+
+	it('keeps an unknown branch merge when git is stopped while it is being settled, and answers branch_merge.result_unknown when a lock is held too long (D183, D244)', async () => {
+		const crash = { before: true }
+		const h = await harness({ branchMerges: { afterRecordPending: async () => { if (crash.before) throw new Error('crash before the push') } } })
+		await changeOn(h, RELEASE, engine => setModules(engine, ['ui']))
+		await expect(h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin)).rejects.toThrow('crash before the push')
+		crash.before = false
+		const [pending] = await branchStore.pending(h.projectId)
+		const kept = async () => expect((await branchStore.pending(h.projectId)).map(item => item.id)).toEqual([pending!.id])
+		const again = (branches = h.branches) => quietly(() => refusal(branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin)))
+		// 目的分支還是 base；讀它的 git 被砍掉，不能當成「分支不見了」。
+		const tip = await stopGitWhen('refs/remotes/origin/main^{commit}')
+		try {
+			await quietly(() => h.branches.afterFetch(h.projectId))
+			expect(tip.hits()).toBeGreaterThan(0)
+			await kept()
+			expect(await again()).toMatchObject({ code: 'branch_merge.result_unknown', recordedSourceCommit: pending!.sourceCommit })
+			await kept()
+		}
+		finally { await tip.restore() }
+		const gitLock = createProjectGitLock({ waitMs: 200 })
+		const release = deferred()
+		const held = gitLock.exclusive(h.projectId, () => release.promise)
+		expect(await again(h.makeBranches({ gitLock }))).toMatchObject({ code: 'branch_merge.result_unknown', recordedSourceCommit: pending!.sourceCommit })
+		release.resolve()
+		await held
+		await kept()
+		// 已經落地；比對祖先的 git 被砍掉，不能當成「不在目的分支上」。
+		git(h.clone, 'push', '-q', h.remote.path, `${pending!.mergeCommit}:refs/heads/main`)
+		const ancestor = await stopGitWhen(`--is-ancestor ${pending!.mergeCommit}`)
+		try {
+			await quietly(() => h.fetcher.fetchNow(h.projectId))
+			expect(ancestor.hits()).toBeGreaterThan(0)
+			await kept()
+		}
+		finally { await ancestor.restore() }
+		await h.fetcher.fetchNow(h.projectId)
+		expect(await branchStore.get(h.projectId, pending!.id)).toMatchObject({ state: 'merged' })
 	}, GIT_HEAVY_MS)
 
 	it('keeps an unknown branch merge and answers branch_merge.result_unknown when the fetch before merging again fails, also in the round after a non-fast-forward push (〔推得：D244〕, D183)', async () => {

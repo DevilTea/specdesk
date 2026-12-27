@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto'
 import { generateUuidV7 } from '../../domain/uuid-v7'
 import type { Diagnostic } from '../../domain/validation'
 import { diagnostics as log } from '../../logging/diagnostics'
+import { isPersistenceBusyError } from '../../persistence/busy'
 import type { AuditActor } from '../../platform/accounts/audit'
 import { BranchMergeError, type BranchMergeRecord, type BranchMergeStore } from '../../platform/change-sets/branch-merges'
 import { MERGE_PUSH_ATTEMPTS, pushDeniedGuidance, pushRejectedGuidance } from '../../platform/change-sets/merge'
@@ -28,7 +29,7 @@ import { PRODUCT_WORKSPACE_INDEX } from '../../product/workspace-index'
 import { checksPendingText, checksUnavailableText, openCheckDiagnostics, contradictionNodes, waivedContradictions, workspaceValidationDiagnostics, type OpenChecks } from './workspace-validation'
 import { releaseClaims } from '../../platform/semantic/claim-runner'
 import type { ChangeSetService, ChangeSetView } from './change-sets'
-import { CREDENTIAL_FAILURES, fetchFailureCategory, type FetchOutcome } from './fetcher'
+import { CREDENTIAL_FAILURES, fetchFailureCategory, fetchFailureText, type FetchOutcome } from './fetcher'
 import type { ProjectGitLock } from './git-lock'
 import { projectDataLayout } from './layout'
 import { explicitRejection, type MergeService } from './merge'
@@ -96,7 +97,7 @@ export type BranchMergeServiceOptions = Readonly<{
 	git?: GitSessionOptions
 	/** 影響到的主張還沒算完時，放掉鎖之後最多等多久再試（和 `MergeServiceOptions.checksGraceMs` 相同）。 */
 	checksGraceMs?: number
-	/** merge 前的 fetch（`fetcher.fetchNow`；之後會呼叫 {@link BranchMergeService.afterFetch}）。 */
+	/** merge 前的 fetch（`fetcher.fetchFirst`；之後會呼叫 {@link BranchMergeService.afterFetch}）。 */
 	fetchNow: (projectId: string) => Promise<FetchOutcome>
 	/** 驗證來源分支上 commit 的簽章（D216，23 §5.1〔推得：D180、D216〕）。 */
 	mergeSigner: () => BackupSigner
@@ -271,6 +272,23 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 
 	// ---- 分支合併 ----
 
+	/** 這一組來源和目的結果不明的分支合併。 */
+	async function pendingMerge(projectId: string, source: string, target: string): Promise<BranchMergeRecord | undefined> {
+		return (await (await options.branchMerges()).pending(projectId)).find(record => record.sourceBranch === source && record.targetBranch === target)
+	}
+
+	/** 等不到鎖或本機的 git 失敗，而這一組來源和目的結果不明時，回結果不明，不說「沒有開始」「沒有 merge」（和 `merge.ts` 相同，D244）。 */
+	async function unknownWhenPending<T>(projectId: string, source: string, target: string, run: () => Promise<T>): Promise<T> {
+		try { return await run() }
+		catch (error) {
+			const busy = isPersistenceBusyError(error)
+			if (!busy && !(error instanceof ChangeSetError && error.code === 'change_set.git_failed')) throw error
+			const pending = await pendingMerge(projectId, source, target)
+			if (!pending) throw error
+			throw new BranchMergeError('branch_merge.result_unknown', `${busy ? 'Another operation kept this one waiting for too long' : 'A local Git operation failed'}, and a branch merge of ${source} into ${target} has an unknown result, so whether it lands is still not known (D244); a later fetch settles it, and merging again pushes the same commit.`, { recordedSourceCommit: pending.sourceCommit })
+		}
+	}
+
 	async function overview(idOrSlug: string, actor: ProjectActor): Promise<BranchOverview> {
 		const project = await (await options.projects()).findProject(idOrSlug)
 		if (!project) throw notFound()
@@ -309,7 +327,7 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 		await assertState(projectId, 'branch.merge')
 		const key = activeKey(projectId, target)
 		const stopError = () => new BranchMergeError('branch_merge.stopped', 'The project is being archived or the server is shutting down, so it accepts no new merges (D185).')
-		return options.merges().whenChecked(projectId, stopError, () => options.merges().runTracked(projectId, target, stopError, async () => {
+		return options.merges().whenChecked(projectId, stopError, () => unknownWhenPending(projectId, source, target, () => options.merges().runTracked(projectId, target, stopError, async () => {
 			active.set(key, (active.get(key) ?? 0) + 1)
 			try {
 				for (let attempt = 1; ; attempt++) {
@@ -318,10 +336,10 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 					if (!fetched.fetched) {
 						await assertState(projectId, 'branch.merge')
 						// 這一組來源和目的已經有結果不明的紀錄：紀錄留著，回應結果不明，不說「沒有 merge」（〔推得：D244〕）。
-						const pending = (await (await options.branchMerges()).pending(projectId)).find(record => record.sourceBranch === source && record.targetBranch === target)
+						const pending = await pendingMerge(projectId, source, target)
 						if (pending)
-							throw new BranchMergeError('branch_merge.result_unknown', `Fetching the repository before the branch merge failed, and an earlier branch merge of ${source} into ${target} has an unknown result, so whether it lands is still not known (D244); a later fetch settles it, and merging again pushes the same commit.`, { failure: fetchFailureCategory(fetched), recordedSourceCommit: pending.sourceCommit })
-						throw new BranchMergeError('branch_merge.fetch_failed', 'Fetching the repository before the branch merge failed, so nothing was merged (23 §2); try again later.', { failure: fetchFailureCategory(fetched) })
+							throw new BranchMergeError('branch_merge.result_unknown', `Fetching the repository before the branch merge ${fetchFailureText(fetched)}, and an earlier branch merge of ${source} into ${target} has an unknown result, so whether it lands is still not known (D244); a later fetch settles it, and merging again pushes the same commit.`, { failure: fetchFailureCategory(fetched), recordedSourceCommit: pending.sourceCommit })
+						throw new BranchMergeError('branch_merge.fetch_failed', `Fetching the repository before the branch merge ${fetchFailureText(fetched)}, so nothing was merged (23 §2); try again later.`, { failure: fetchFailureCategory(fetched) })
 					}
 					const outcome = await options.writeGate.shared(projectId, () => attemptOnce(projectId, { source, target, expected }, actor, attempt))
 					if (outcome.kind === 'retry') continue
@@ -354,7 +372,7 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 				if (count > 0) active.set(key, count)
 				else active.delete(key)
 			}
-		}), error => error instanceof BranchMergeError ? error.waitFor : [], options.checksGraceMs)
+		})), error => error instanceof BranchMergeError ? error.waitFor : [], options.checksGraceMs)
 	}
 
 	async function attemptOnce(projectId: string, request: Readonly<{ source: string; target: string; expected: string | undefined }>, actor: ProjectActor, attempt: number): Promise<Attempt> {
@@ -501,7 +519,11 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 			if (result.ok) return { landed: true as const }
 			if ((CREDENTIAL_FAILURES as readonly string[]).includes(result.failure)) return { landed: false as const, failure: result, remote: undefined }
 			return { landed: false as const, failure: result, remote: await remoteBranchCommit(s, clone, remote, target) }
-		}))
+		})).catch((error: unknown) => {
+			// 等不到 git 鎖：這次沒有 push，但 commit 已經記下，照結果不明處理（和 `merge.ts` 相同）。
+			if (!isPersistenceBusyError(error)) throw error
+			throw new BranchMergeError('branch_merge.result_unknown', 'The local clone was busy for too long, so the recorded branch merge commit was not pushed this time (D244); a later fetch settles it, and merging again pushes the same commit.')
+		})
 		const details = { attempt, ...(repushed ? { repushed: true, pressedBy: who.identity.accountId } : {}) }
 		if (pushed.landed || (pushed.remote?.ok === true && pushed.remote.commit === pending.mergeCommit)) {
 			await moveTrackingRef(projectId, target, pending.baseCommit, pending.mergeCommit)

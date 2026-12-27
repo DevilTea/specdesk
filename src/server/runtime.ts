@@ -4,7 +4,8 @@ import { join } from 'node:path'
 import type { ApprovalRulesSource, ApprovalStore } from '../platform/change-sets/approvals'
 import { deleteProjectChangeSetRows, type ChangeSetStore } from '../platform/change-sets/store'
 import { getPlatformConfig, resolveSpecdeskHome } from '../platform/config'
-import type { GitSessionOptions } from '../platform/git/isolated-git'
+import { interruptLongWork } from '../platform/semantic/breather'
+import { haltGit, resumeGit, type GitSessionOptions } from '../platform/git/isolated-git'
 import type { ProjectService } from '../platform/projects/service'
 import { deleteProjectTokens, type TokenService } from '../platform/projects/tokens'
 import { deleteProjectRepositoryRows, type ProjectRepositoryStore } from '../platform/repositories/store'
@@ -23,14 +24,14 @@ import { createClaimTracker, type ClaimTracker } from './projects/claim-tracker'
 import { createProjectGitLock } from './projects/git-lock'
 import type { ProjectContextExtension } from './projects/context'
 import { createDatabaseProjectLookup } from './projects/database-lookup'
-import { createProjectFetcher, type ProjectFetcher } from './projects/fetcher'
+import { createProjectFetcher, type FetchLimits, type ProjectFetcher } from './projects/fetcher'
 import { removeLegacyRoster } from './projects/leftovers'
 import { projectDataLayout } from './projects/layout'
 import { createProjectLifecycle, type ProjectLifecycle, type ProjectLifecycleHooks } from './projects/lifecycle'
 import { createMergeService, type MergeService } from './projects/merge'
 import { createMergeWaits, type MergeWaits } from './projects/merge-waits'
 import { NO_PROJECTS } from './projects/lookup'
-import { createProjectRuntimeRegistry, type ProjectRuntimeRegistry } from './projects/registry'
+import { closedError, createProjectRuntimeRegistry, type ProjectRuntimeRegistry } from './projects/registry'
 import { createHandoffService, type HandoffService } from './projects/handoff'
 import { createSemanticViewService, type SemanticViewService } from './projects/semantic-views'
 import { createBranchContentReader, type BranchContentReader } from './projects/branch-reader'
@@ -123,8 +124,10 @@ export type ServerRuntimeOptions = Readonly<{
 	git?: GitSessionOptions
 	/** 定期 fetch 的排程多久看一次到期的專案（測試用；間隔本身是各專案的設定，D204）。 */
 	fetchTickMs?: number
-	/** fetch 成功之後（P0-11、P0-13 的擴充點）。 */
+	/** 測試用：在 fetch 佇列裡、內建的步驟之後執行。 */
 	onFetched?: (projectId: string) => void | Promise<void>
+	/** 測試用：各個等待的上限（預設見 `keyed-queue.ts`、`fetcher.ts`）。 */
+	waitLimits?: Readonly<{ lockMs?: number; fetch?: Partial<FetchLimits> }>
 	/** 接受本機路徑當遠端（`SPECDESK_ALLOW_LOCAL_REMOTES`）；沒給時讀平台設定，沒有平台設定時關閉。 */
 	allowLocalRemotes?: boolean
 	/** 測試用：G0 clone 之前（`setup.ts` 的 `beforeClone`）。 */
@@ -155,12 +158,16 @@ let current: ServerRuntime | undefined
 
 export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRuntime {
 	if (current) throw new Error('The server runtime has already been started.')
+	interruptLongWork(undefined)
+	resumeGit()
 	const dataDirectory = options.dataDirectory ?? resolveSpecdeskHome()
 	const serverInstanceId = randomUUID()
 	const projectService = options.projects ?? getProjectService
 	const repositories = options.repositories ?? getProjectRepositoryStore
-	const writeGate = createProjectWriteGate()
-	const gitLock = createProjectGitLock()
+	const lockWait = options.waitLimits?.lockMs === undefined ? {} : { lockWaitMs: options.waitLimits.lockMs }
+	const gateWait = options.waitLimits?.lockMs === undefined ? {} : { waitMs: options.waitLimits.lockMs }
+	const writeGate = createProjectWriteGate(gateWait)
+	const gitLock = createProjectGitLock(gateWait)
 	const lookup = options.projects
 		? createDatabaseProjectLookup({ projects: options.projects, repositories, dataDirectory })
 		: NO_PROJECTS
@@ -176,7 +183,7 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		writeGate,
 		gitLock,
 		allowLocalRemotes,
-		fetchNow: projectId => fetcher.fetchNow(projectId),
+		fetchNow: projectId => fetcher.fetchFirst(projectId),
 		// 新變更集的預設目標分支照專案預設分支上的 Workspace 設定（D83、D166，P0-15）。
 		defaultTargetBranch: projectId => workspaceSettings.defaultTargetBranch(projectId),
 		// 變更集的目標分支要是長期分支（23 §5.1〔推得：D83〕），清單照專案預設分支上的設定（D166）。
@@ -197,6 +204,7 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 			await reviews.reconcileImpact(projectId, changeSetId, actor)
 		},
 		afterRemoved: changeSetId => claims.closed(changeSetId),
+		...lockWait,
 		...(options.git ? { git: options.git } : {}),
 		...(options.changeSetBackupDelayMs !== undefined ? { backupDelayMs: options.changeSetBackupDelayMs } : {}),
 	})
@@ -304,7 +312,8 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		writeGate,
 		gitLock,
 		allowLocalRemotes,
-		fetchNow: projectId => fetcher.fetchNow(projectId),
+		fetchNow: projectId => fetcher.fetchFirst(projectId),
+		...lockWait,
 		// merge commit 的簽章（D216）用平台設定的 `SPECDESK_SECRET_KEY` 導出的另一把子金鑰；簽或驗證時才讀。
 		mergeSigner: () => getPlatformConfig().secretKey.changeSetMerges,
 		// 合併前的限制「沒有開著的阻擋性留言串」（P1-10，22 §3、D126）。
@@ -331,7 +340,7 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		writeGate,
 		gitLock,
 		allowLocalRemotes,
-		fetchNow: projectId => fetcher.fetchNow(projectId),
+		fetchNow: projectId => fetcher.fetchFirst(projectId),
 		mergeSigner: () => getPlatformConfig().secretKey.changeSetMerges,
 		contradictionWaivers: (projectId, changeSetId, anchorIds, contains) => reviews.mergeWaivers(projectId, changeSetId, anchorIds, contains),
 		...(options.git ? { git: options.git } : {}),
@@ -347,7 +356,7 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		writeGate,
 		gitLock,
 		allowLocalRemotes,
-		fetchNow: projectId => fetcher.fetchNow(projectId),
+		fetchNow: projectId => fetcher.fetchFirst(projectId),
 		mergeSigner: () => getPlatformConfig().secretKey.changeSetMerges,
 		...(options.git ? { git: options.git } : {}),
 	})
@@ -369,15 +378,17 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 			await changeSets.afterReclone(projectId)
 		},
 		// fetch 之後：先照遠端 Git 確定結果不明的 merge（P0-13，23 §5 第 5 點；同步之前，目標分支上已經有它的 merge 時不會被當成
-		// 衝突），再看專案預設分支上有沒有出現 Workspace（未初始化 → 正常，P0-15），最後同步目標分支前進的變更集（D133）。
-		// 失敗只記 log，不擋後面的步驟。
+		// 衝突），再看專案預設分支上有沒有出現 Workspace（未初始化 → 正常，P0-15）。先 fetch 的呼叫端等到這裡。
+		// 失敗只記 log，不擋後面的步驟。這裡不能等變更集的鎖（`git-lock.ts` 的順序）。
 		onFetched: async (projectId) => {
 			await merges.afterFetch(projectId).catch((error: unknown) => diagnostics.warn(`specdesk: settling the merges of project ${projectId} after a fetch failed: ${error instanceof Error ? error.message : String(error)}`))
 			await branchMerges.afterFetch(projectId).catch((error: unknown) => diagnostics.warn(`specdesk: settling the branch merges of project ${projectId} after a fetch failed: ${error instanceof Error ? error.message : String(error)}`))
 			await workspaceSettings.afterFetch(projectId).catch((error: unknown) => diagnostics.warn(`specdesk: checking the Workspace of project ${projectId} after a fetch failed: ${error instanceof Error ? error.message : String(error)}`))
-			await changeSets.afterFetch(projectId)
 			await options.onFetched?.(projectId)
 		},
+		// 放掉 fetch 佇列之後同步目標分支前進的變更集（D133）：同步之後的影響確認串要等變更集的鎖，merge 可能正拿著那把鎖等 fetch。
+		afterFetched: projectId => changeSets.afterFetch(projectId),
+		...(options.waitLimits?.fetch ? { limits: options.waitLimits.fetch } : {}),
 		...(options.fetchTickMs !== undefined ? { tickMs: options.fetchTickMs } : {}),
 		...(options.git ? { git: options.git } : {}),
 	})
@@ -500,24 +511,80 @@ export function onServerRuntimeClose(runtime: ServerRuntime, close: () => Promis
 	closeHooks.set(runtime, [...(closeHooks.get(runtime) ?? []), close])
 }
 
-/** 停止定期 fetch，關掉所有專案的 context。 */
-export async function closeServerRuntime(): Promise<void> {
+/**
+ * 開始關閉（同步，收到停止訊號的當下）：不再接新的工作，叫醒正在等 fetch 和檢查的，中斷建索引和驗證。runtime 還在，進行中的請求照樣
+ * 做完或回錯誤；之後 {@link closeServerRuntime} 等它們結束。
+ */
+export function beginCloseServerRuntime(): void {
+	const runtime = current
+	if (!runtime) return
+	runtime.claims.close()
+	// 還在等檢查算完的 merge 留在資料庫，重啟之後接著等（D506）：要在中斷檢查和 merge 之前，才不會記成「停下來了」。
+	runtime.mergeWaits.close()
+	runtime.reviewArchiver.beginClose()
+	runtime.merges.beginClose()
+	runtime.fetcher.beginClose()
+	runtime.changeSets.beginClose()
+	interruptLongWork(closedError)
+}
+
+/** 停掉 git 之後，等進行中的工作收到失敗、結束的時間（毫秒）；包括 git 自己收尾的 `GIT_STOP_GRACE_MS`。 */
+const HALT_GRACE_MS = 1000
+
+/**
+ * 停止定期 fetch，關掉所有專案的 context。
+ *
+ * `limitMs`（伺服器關閉時）：最多等進行中的工作這麼久，之後寫一筆 log、停掉它們的 git，不再等。push 被停掉和程序崩潰一樣是結果不明，
+ * 下次啟動照遠端確定（23 §5 第 5 點），寫到一半的檔案由交易日誌復原；換來的是資料庫的租約一定釋放得了，下一個實例馬上可以啟動。沒給時
+ * （測試）等到全部結束。
+ */
+export async function closeServerRuntime(options: Readonly<{ limitMs?: number }> = {}): Promise<void> {
+	beginCloseServerRuntime()
 	const runtime = current
 	current = undefined
-	for (const close of (runtime ? closeHooks.get(runtime) : undefined) ?? []) {
+	if (!runtime) return
+	const settled = settleRuntime(runtime)
+	if (options.limitMs === undefined) {
+		await settled
+		// 同一個程序裡之後的測試照常計算。伺服器關閉時不恢復：連線已經斷了的請求可能還在算。
+		interruptLongWork(undefined)
+		return
+	}
+	const within = (work: Promise<unknown>, ms: number) => new Promise<boolean>((resolve, reject) => {
+		const timer = setTimeout(() => resolve(false), ms)
+		work.then(() => resolve(true), reject).finally(() => clearTimeout(timer))
+	})
+	const finished = await within(settled, options.limitMs).catch(async (error: unknown) => {
+		await haltGit()
+		throw error
+	})
+	// 都結束了也要停：釋放租約之後，沒有連線在等的請求也不能再改 clone。
+	const halting = haltGit()
+	if (finished) {
+		await halting
+		return
+	}
+	diagnostics.warn(`specdesk: work was still running ${options.limitMs} ms after the server began to shut down; its git processes were stopped, and an unfinished merge is settled from the remote at the next start.`)
+	if (!await within(Promise.all([settled, halting]), HALT_GRACE_MS)) {
+		settled.catch(() => {})
+		// 前面的步驟還沒走到這裡：關掉儲存引擎，之後的寫入都會被拒絕。
+		await within(runtime.projects.close(), HALT_GRACE_MS / 2)
+	}
+}
+
+/** 依序等 runtime 裡進行中的工作結束，關掉所有專案的 context。 */
+async function settleRuntime(runtime: ServerRuntime): Promise<void> {
+	for (const close of closeHooks.get(runtime) ?? []) {
 		await close().catch((error: unknown) => diagnostics.warn(`specdesk: closing ${close.name || 'a runtime hook'} failed: ${error instanceof Error ? error.message : String(error)}`))
 	}
 	// 進行中的 merge 先結束（push 到一半不中斷，結果才確定），之後才停 fetch 和變更集。merge 檢查個人 token 的權限時要用
 	// Workspace 的個人 token 政策，所以政策在 merge 結束之後才拿掉。
 	// 定期歸檔先停（進行中的那一次結束），再等 merge（歸檔也排在 merge 的佇列裡）。
-	runtime?.claims.close()
-	// 還在等檢查算完的 merge 留在資料庫，重啟之後接著等（D506）；merge 服務關閉時叫醒它們。
-	runtime?.mergeWaits.close()
-	await runtime?.reviewArchiver.close()
-	await runtime?.merges.close()
-	await runtime?.mergeWaits.settled()
-	if (runtime) setWorkspacePersonalTokenPolicy(undefined)
-	await runtime?.fetcher.close()
-	await runtime?.changeSets.close()
-	await runtime?.projects.close()
+	await runtime.reviewArchiver.close()
+	await runtime.merges.close()
+	await runtime.mergeWaits.settled()
+	setWorkspacePersonalTokenPolicy(undefined)
+	await runtime.fetcher.close()
+	await runtime.changeSets.close()
+	await runtime.projects.close()
 }

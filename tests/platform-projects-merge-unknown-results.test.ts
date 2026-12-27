@@ -12,9 +12,11 @@ import { ChangeSetStore } from '../src/platform/change-sets/store'
 import type { PlatformDatabase } from '../src/platform/database/connection'
 import { ProjectService } from '../src/platform/projects/service'
 import { SecretKeyring } from '../src/platform/secret-key'
+import { createProjectGitLock } from '../src/server/projects/git-lock'
 import { createProjectLifecycle } from '../src/server/projects/lifecycle'
 import { TEST_DATABASE_KINDS } from './support/database'
 import { git } from './support/git'
+import { stopGitWhen } from './support/stopped-git'
 import { deferred } from './support/storage-project'
 import { CLI, GIT_HEAVY_MS, setModules, renameNote, pushToRemote, remoteHead, mergesOf, installHook, type Harness, useMergeSuite } from './support/merge-suite'
 
@@ -314,6 +316,110 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		h.http!.setUnavailable(false)
 		expect(await quietly(() => h.merges.merge(h.projectId, changeSet.id, h.admin))).toMatchObject({ commit: pending.commit, changeSet: { state: 'merged' } })
 		expect(mergesOf(h.remote, changeSet.id)).toEqual([pending.commit])
+	}, GIT_HEAVY_MS)
+
+	/** 記下 commit 之後、push 之前中斷：結果不明（目標分支還是 base）。 */
+	async function unknownMerge() {
+		const crash = { before: true }
+		const h = await harness({ merge: { afterRecordPending: async () => {
+			if (crash.before) throw new Error('simulated crash before the push')
+		} } })
+		await h.setup.configure(h.projectId, { changeSetBackups: false }, CLI)
+		const { id } = await approvedChangeSet(h)
+		await expect(h.merges.merge(h.projectId, id, h.admin)).rejects.toThrow('simulated crash')
+		crash.before = false
+		const pending = (await store.get(h.projectId, id))!.mergePending!
+		return { h, id, pending }
+	}
+
+	it('keeps an unknown merge when git is stopped while it is being settled, whatever it was asked (D183, D244)', async () => {
+		const { h, id, pending } = await unknownMerge()
+		// 目標分支還是 base；讀它的 git 被砍掉，不能當成「分支不見了」而清掉紀錄。
+		const tip = await stopGitWhen('refs/remotes/origin/main^{commit}')
+		try {
+			await quietly(() => h.merges.afterFetch(h.projectId))
+			expect(tip.hits()).toBeGreaterThan(0)
+			expect((await store.get(h.projectId, id))!.mergePending).toMatchObject({ commit: pending.commit })
+			// 再按一次也一樣：說結果不明，不說沒有 merge。
+			expect(await quietly(() => refusal(h.merges.merge(h.projectId, id, h.admin)))).toMatchObject({ code: 'merge.result_unknown' })
+		}
+		finally { await tip.restore() }
+		// 已經落地；比對祖先的 git 被砍掉，不能當成「不在目標分支上」。
+		git(h.clone, 'push', '-q', h.remote.path, `${pending.commit}:refs/heads/main`)
+		const ancestor = await stopGitWhen(`--is-ancestor ${pending.commit}`)
+		try {
+			await quietly(() => h.fetcher.fetchNow(h.projectId))
+			expect(ancestor.hits()).toBeGreaterThan(0)
+			expect(await store.get(h.projectId, id)).toMatchObject({ state: 'open', mergePending: { commit: pending.commit } })
+		}
+		finally { await ancestor.restore() }
+		await quietly(() => h.fetcher.fetchNow(h.projectId))
+		expect(await store.get(h.projectId, id)).toMatchObject({ state: 'merged', mergedCommit: pending.commit })
+	}, GIT_HEAVY_MS)
+
+	it('answers merge.result_unknown, not that nothing was done, when a lock is held too long or the server is closing while a merge is unknown (D244)', async () => {
+		const { h, id, pending } = await unknownMerge()
+		const gitLock = createProjectGitLock({ waitMs: 200 })
+		const release = deferred()
+		const held = gitLock.exclusive(h.projectId, () => release.promise)
+		const busy = await quietly(() => refusal(h.makeMerges({ gitLock }).merge(h.projectId, id, h.admin)))
+		release.resolve()
+		await held
+		expect(busy).toMatchObject({ code: 'merge.result_unknown' })
+		// 等 fetch 的時候開始關閉。
+		const closing: { merges?: ReturnType<Harness['makeMerges']> } = {}
+		closing.merges = h.makeMerges({ fetchNow: async () => {
+			closing.merges!.beginClose()
+			return { fetched: false, reason: 'closed' }
+		} })
+		expect(await refusal(closing.merges.merge(h.projectId, id, h.admin))).toMatchObject({ code: 'merge.result_unknown' })
+		expect((await store.get(h.projectId, id))!.mergePending).toMatchObject({ commit: pending.commit })
+		expect(await quietly(() => h.merges.merge(h.projectId, id, h.admin))).toMatchObject({ commit: pending.commit, recovered: true })
+		expect(mergesOf(h.remote, id)).toEqual([pending.commit])
+	}, GIT_HEAVY_MS)
+
+	it('answers merge.result_unknown when the git lock is held too long after the commit was recorded, and pushes that commit later (D244)', async () => {
+		const h = await harness()
+		const { id } = await approvedChangeSet(h)
+		const gitLock = createProjectGitLock({ waitMs: 200 })
+		const release = deferred()
+		let held: Promise<void> | undefined
+		const hook = await installHook(h.remote)
+		const error = await quietly(() => refusal(h.makeMerges({ gitLock, beforePush: async () => { held = gitLock.exclusive(h.projectId, () => release.promise) } }).merge(h.projectId, id, h.admin)))
+		release.resolve()
+		await held
+		expect(error).toMatchObject({ code: 'merge.result_unknown' })
+		expect(hook.attempts()).toBe(0)
+		const pending = (await store.get(h.projectId, id))!.mergePending!
+		expect(await quietly(() => h.merges.merge(h.projectId, id, h.admin))).toMatchObject({ commit: pending.commit, recovered: true })
+		expect(mergesOf(h.remote, id)).toEqual([pending.commit])
+	}, GIT_HEAVY_MS)
+
+	it('stops a merge that has not recorded its commit when the server begins to close, without recording a refusal', async () => {
+		const h = await harness()
+		const { id } = await approvedChangeSet(h)
+		const hook = await installHook(h.remote)
+		const stopped = async (extra: (close: () => void) => Parameters<Harness['makeMerges']>[0]) => {
+			const holder: { merges?: ReturnType<Harness['makeMerges']> } = {}
+			holder.merges = h.makeMerges(extra(() => holder.merges!.beginClose()))
+			return quietly(() => refusal(holder.merges!.merge(h.projectId, id, h.admin)))
+		}
+		// 檢查到一半：檢查出來的限制可能是因為 worker 已經停了，不記成「退回」。
+		expect(await stopped(close => ({ impactBlockers: async () => {
+			close()
+			return [{ code: 'merge.impact_threads', path: '/', message: 'not reliable any more' }]
+		} }))).toMatchObject({ code: 'merge.stopped' })
+		// 檢查都過了，正要記下 commit（第二次拿簽章；第一次是掃描目標分支）。
+		const { changeSetMerges } = SecretKeyring.fromKeys(randomBytes(32))
+		let signers = 0
+		expect(await stopped(close => ({ mergeSigner: () => {
+			if (++signers === 2) close()
+			return changeSetMerges
+		} }))).toMatchObject({ code: 'merge.stopped' })
+		expect(signers).toBe(2)
+		expect(await store.get(h.projectId, id)).toMatchObject({ state: 'open', mergePending: null })
+		expect((await auditOf(h.projectId, id)).filter(event => event.action === 'change_set.merge_refused')).toEqual([])
+		expect(hook.attempts()).toBe(0)
 	}, GIT_HEAVY_MS)
 
 	it('answers merge.result_unknown and keeps the record when the fetch of the round after a non-fast-forward push fails (D244, D183)', async () => {
