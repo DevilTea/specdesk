@@ -9,7 +9,7 @@ import type { WorkspaceManifest } from '../src/domain/workspace/schema'
 import { listAudit } from '../src/platform/accounts/audit'
 import { AccountService } from '../src/platform/accounts/service'
 import { ChangeSetStore } from '../src/platform/change-sets/store'
-import { parseBackupMessage } from '../src/platform/change-sets/trailers'
+import { parseBackupMessage, parseWriteAuthors } from '../src/platform/change-sets/trailers'
 import type { PlatformDatabase } from '../src/platform/database/connection'
 import { ProjectService, type ProjectActor } from '../src/platform/projects/service'
 import { ProjectRepositoryStore } from '../src/platform/repositories/store'
@@ -26,6 +26,9 @@ import { currentManifest, settingsMarked, settingsMarkerOf } from './support/wor
 import { NOTE, eventually, setMarker, renameNote, pushToRemote, editJson, remoteRefs, useChangeSetsSuite } from './support/change-sets-suite'
 
 // 中斷的寫入和同步的修復、資料目錄遺失或重新 clone 之後從備份重建，以及 worktree 的處理。
+
+/** 變更集的 head 這個內部 commit 寫的寫入者（D543）。 */
+const writersIn = (clone: string, id: string) => parseWriteAuthors(git(clone, 'show', '-s', '--format=%B', `refs/specdesk/change-sets/${id}`), id)
 
 // 第二個不衝突的資源（tests/support/test-resource.ts）：第 0 階段的產品只有 manifest 一個資源。
 vi.mock('../src/platform/change-sets/categories', async importOriginal => (await import('./support/test-resource')).withTestNoteCategory(await importOriginal()))
@@ -137,6 +140,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		expect(allowedDetail.writeSequence).toBe(1)
 		expect(allowedDetail.authors).toEqual([expect.objectContaining({ accountId: h.admin.accountId, categories: ['config'] })])
 		expect(manifestAt(h2.layout.clone, allowedDetail.headCommit)).toMatchObject(settingsMarked('ja-JP'))
+		expect(writersIn(h2.layout.clone, allowed.id)).toEqual([{ accountId: h.admin.accountId, via: '', category: 'config' }])
 		const discarded = (await listAudit(database.db, { scope: 'project', projectId: h.projectId })).find(item => item.action === 'change_set.recovered' && item.target?.id === denied.id)
 		expect(discarded?.details).toMatchObject({ discarded: true, reason: 'permission' })
 	})
@@ -432,6 +436,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		expect(manifestAt(h.layout.clone, after.headCommit)).toMatchObject(settingsMarked('zh-TW'))
 		expect(after.salvagedPath).toMatch(/^salvage\//u)
 		expect(JSON.parse(await readFile(join(h.layout.root, after.salvagedPath!, '.specdesk', 'workspace.json'), 'utf8'))).toMatchObject(settingsMarked('zh-TW'))
+		expect(writersIn(h.layout.clone, opened.id)).toEqual([{ accountId: h.admin.accountId, via: '', category: 'config' }])
 		const event = (await listAudit(database.db, { scope: 'project', projectId: h.projectId })).find(item => item.action === 'change_set.restored')
 		expect(event?.details).toMatchObject({ source: 'salvage', salvaged: true })
 		expect((await store.get(h.projectId, opened.id))?.contentResetAt).toBeNull()
@@ -475,6 +480,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		expect((await h.service.markReady(h.projectId, id, h.admin)).draft).toBe(false)
 		const detail = await h.service.get(h.projectId, id, h.admin)
 		expect(detail.authors).toEqual([expect.objectContaining({ accountId: 'nobody-here', categories: ['*'] })])
+		expect(writersIn(h.clone, id)).toEqual([{ accountId: 'nobody-here', via: 'agent-token:t1', category: '*' }])
 		const event = (await listAudit(database.db, { scope: 'project', projectId: h.projectId })).find(item => item.action === 'change_set.restored')
 		expect(event?.details).toMatchObject({ ignoredPaths: ['evil.yml'], creatorFallback: true })
 	})

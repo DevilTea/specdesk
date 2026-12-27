@@ -17,7 +17,7 @@ import type { ClaimSubject } from './claim-slice'
 import { checkClaimResult, mayDivideByZero, mayLackValue, mayTie, proveClaim } from './expression-check'
 import { closureOf, compileDefinitions, declaredInputs, inputsAgain, inputsBack, show, shownMessage, type Closure } from './expression-compile'
 import { ruleEffects, walkProperty, type ExpressionReference, type RuleEffect } from './expression-format'
-import { ABSENT_READ, absentAt, absentFix, absentText, DIVISION_FIX, missingOf, NOT_REACHED, reachesHolds, readsOptional, reportsFailure, TIED_FIX, TIED_READ, settledIf, tooFew, neverReached, undefinedText, type UndefinedParts, unfinishedOf, unfinishedText, unsettledBy, type FailureKind, type MissingValue, type SampledInputs, type SamplingDetail } from './expression-sampling'
+import { ABSENT_READ, absentAt, absentFix, absentText, DIVISION_FIX, missingOf, NOT_REACHED, OTHER_THAN_DIVISION, reachesHolds, readsOptional, reportsFailure, TIED_FIX, TIED_READ, settledIf, tooFew, neverReached, undefinedText, type UndefinedParts, unfinishedOf, unfinishedText, unsettledBy, type FailureKind, type MissingValue, type SampledInputs, type SamplingDetail } from './expression-sampling'
 import { formulaValueType, type ExpressionWorld, type WorldOperation } from './expression-world'
 import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
 import { onlyIfOf, type StoredField, type StoredNounType } from './noun-type'
@@ -880,7 +880,7 @@ function checkOnce(world: ExpressionWorld, premises: readonly unknown[], propert
 		return { closure, verdict: checkClaimResult(compiled.result.data, asked).status === 'proved' ? { status: 'proved' } : { status: 'incomplete', reason: unfinishedText({ reason: 'no-samples', ...(sampled.counts ? { counts: sampled.counts } : {}) }) }, cost: cost + 1 }
 	}
 	const result = checkClaimResult(compiled.result.data, asked ?? (definedness ? { ...definedness, predicate: PROPERTY_NAME, assume: ASSUME_NAME } : valued ? { kind: 'defined', property: PROPERTY_NAME } : { kind: 'property', property: PROPERTY_NAME }), limits)
-	const absent: AbsentPlace & InvalidPlace & UndefinedPlace = valued ? result.status === 'counterexample' ? { undefinedBy: undefinedText(world, result.diagnostic, claim.parts ?? AFTER_PARTS) } : {} : asked ? result.status === 'counterexample' ? invalidAt(world, result.diagnostic) : {} : !definedness ? {} : result.status === 'counterexample' ? absentAt(world, result.diagnostic) : unsettledBy(result)
+	const absent: AbsentPlace & InvalidPlace & UndefinedPlace = valued ? result.status === 'counterexample' ? { undefinedBy: undefinedText(world, result.diagnostic, claim.parts ?? AFTER_PARTS) } : {} : asked ? result.status === 'counterexample' ? invalidAt(world, result.diagnostic) : {} : !definedness ? {} : result.status === 'counterexample' ? absentAt(world, result.diagnostic) : unsettledBy(result, definedness.kind === 'divided' ? OTHER_THAN_DIVISION : undefined)
 	let cost = 1 + ('counts' in result && result.counts ? result.counts.samples : 0)
 	// 前提是不是證明了永遠不成立，另外問一次（和 `expression-sampling.ts` 的性質相同）：bedrock 的「檢查不到任何輸入」不分原因，`holds` 是非線性時也不會回報檢查不到。
 	// 有反例、或有樣本檢查到 `holds` 時前提成立過，不必問。
@@ -1470,7 +1470,7 @@ export function mergedEffects(world: ExpressionWorld, effects: readonly EffectRe
  * list 名詞的 `edit`（設計 docs/rfc/research/logic-extension.md §4.2）照求值的順序問：`remove` 的 `where` 每一筆都要求得出；沒有被移除的，`change` 的 `where` 求得出，成立時 `set` 求得出、有值；`add` 的每一筆
  * 每個欄位求得出、必填的有值。整份換掉的問那個清單公式求不求得出。
  */
-function setIsGiven(world: ExpressionWorld, set: Readonly<Record<string, unknown>>, joint: Readonly<Record<string, unknown>>, others: Readonly<Record<string, readonly ListChange[]>>, all: typeof allOf = allOf): unknown {
+function setIsGiven(world: ExpressionWorld, set: Readonly<Record<string, unknown>>, joint: Readonly<Record<string, unknown>>, others: Readonly<Record<string, readonly ListChange[]>>): unknown {
 	const parts = Object.keys(set).sort().flatMap((noun): readonly unknown[] => {
 		const type = world.noun(noun)?.type
 		if (!type) return []
@@ -1497,24 +1497,22 @@ function setIsGiven(world: ExpressionWorld, set: Readonly<Record<string, unknown
 			const asked = conditionalGiven(field.type, type.fields, Object.hasOwn(own, field.id) ? own[field.id] : { field: field.id }, read, known.holds).map(part => anyOf([...elsewhere.flatMap(({ where, holds }) => [notOf(holds), where]), part]))
 			const outside = allOf([known.outside, ...elsewhere.map(item => item.outside)])
 			if (outside === TRUE) items.push(...asked)
-			else if (asked.length > 0) apart.push(anyOf([notOf(outside), everyItem(noun, whenChanged(all(asked)))]))
+			else if (asked.length > 0) apart.push(anyOf([notOf(outside), everyItem(noun, whenChanged(allOf(asked)))]))
 		}
 		const each = [
 			...(change.remove === undefined ? [] : [answered(change.remove)]),
 			...(change.change?.where === undefined ? [] : [anyOf([change.remove ?? FALSE, answered(change.change.where)])]),
-			...(items.length === 0 ? [] : [whenChanged(all(items))]),
+			...(items.length === 0 ? [] : [whenChanged(allOf(items))]),
 		]
 		// 新增的一筆是一筆 `record`，沒有「這一筆」可以讀。
 		const added = change.add.flatMap(item => type.fields.flatMap((field) => {
 			const inside = readField(item, field.id)
 			return field.type.optional && neverGiven(inside) ? [] : conditionalGiven(field.type, type.fields, inside, other => readField(item, other))
 		}))
-		return [...(each.length === 0 ? [] : [everyItem(noun, all(each))]), ...apart, ...added]
+		return [...(each.length === 0 ? [] : [everyItem(noun, allOf(each))]), ...apart, ...added]
 	})
-	return parts.length === 0 ? undefined : all(parts)
+	return parts.length === 0 ? undefined : allOf(parts)
 }
-/** 每一個都求值，前面的不成立也不停：問自己寫的除法時（D540），前面的沒有值不能讓後面的看不到。 */
-const allAsked: typeof allOf = parts => allOf(parts.map(part => part === TRUE ? TRUE : { op: 'any', args: [part, TRUE] }))
 
 /** 一條 Rule 的一筆 `effect`（`index` 是它在 `expression.effects` 的位置）和它的結果、所在的操作。 */
 export type EffectValueSubject = Readonly<{ rule: string; effect: RuleEffect; operation: string; outcome: string }>
@@ -1556,7 +1554,7 @@ export function checkEffectValues(world: ExpressionWorld, subject: EffectValueSu
 }
 
 /** {@link setIsGiven}：一個 `effect` 和同一個結果的全部 `effect`（`effects`，包括自己）一起看。`nouns` 是只問哪些名詞；沒有給時全部問。 */
-function effectGiven(world: ExpressionWorld, { rule, effect }: EffectRef, effects: readonly EffectRef[], nouns = Object.keys(effect.set), all: typeof allOf = allOf): unknown {
+function effectGiven(world: ExpressionWorld, { rule, effect }: EffectRef, effects: readonly EffectRef[], nouns = Object.keys(effect.set)): unknown {
 	const joint = { ...jointEffect(world, effect, effects.map(item => item.effect)).effect.set }
 	const others: Record<string, readonly ListChange[]> = {}
 	// 有 `effect` 用 `edit` 時，`onlyIf` 看的欄位在合起來的那一筆上（D509）；合不起來時（B 級）只看這個 `effect` 自己的。
@@ -1568,7 +1566,7 @@ function effectGiven(world: ExpressionWorld, { rule, effect }: EffectRef, effect
 		if ([own, ...entries].some(resizes)) joint[noun] = merged === undefined ? own : listMap(fieldsAfter(type, [own, ...entries]))
 		if (merged !== undefined) others[noun] = entries.flatMap(entry => listChange(entry) ?? [])
 	}
-	return setIsGiven(world, Object.fromEntries(Object.entries(effect.set).filter(([noun]) => nouns.includes(noun))), joint, others, all)
+	return setIsGiven(world, Object.fromEntries(Object.entries(effect.set).filter(([noun]) => nouns.includes(noun))), joint, others)
 }
 
 async function computeEffectValues(world: ExpressionWorld, subject: EffectValueSubject, lifecycles: LifecycleDomainResolver): Promise<EffectValueCheck> {
@@ -1606,7 +1604,7 @@ async function computeEffectValues(world: ExpressionWorld, subject: EffectValueS
 	 * 前提整個算不出來時，證明了每一組合法的輸入都不會除以 0 才算查完。
 	 */
 	async function effectFails(): Promise<ConclusionCheck & AbsentPlace> {
-		const asked = effectGiven(world, subject, effects, undefined, allAsked)!
+		const asked = effectGiven(world, subject, effects)!
 		const under = (given: unknown): Promise<ConclusionCheck & AbsentPlace> => checkClaim(world, given, { holds: asked }, lifecycles, [], { kind: 'divided' })
 		if (premise.status !== 'complete') {
 			const all = await under(TRUE)

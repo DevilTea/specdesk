@@ -2,10 +2,11 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { chmod, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { ApprovalError, type ApprovalStore } from '../src/platform/change-sets/approvals'
 import type { ChangeSetStore } from '../src/platform/change-sets/store'
+import { formatWriteMessage, specdeskTrailerLines } from '../src/platform/change-sets/trailers'
 import type { PlatformDatabase } from '../src/platform/database/connection'
 import type { ProjectService } from '../src/platform/projects/service'
 import { applySemanticBatch } from '../src/platform/semantic/batch'
@@ -14,15 +15,24 @@ import { TEST_DATABASE_KINDS } from './support/database'
 import { git } from './support/git'
 import { CLI, GIT_HEAVY_MS, mergesOf, pushToRemote, remoteHead, renameNote, setModules, useMergeSuite, WORKSPACE, type Account, type Harness } from './support/merge-suite'
 
-// 從遠端備份重建變更集之後的寫入者和 merge（D541；23 §3 第 7 點、§5 第 5 點，22 §2）。驗收：
+// 從遠端備份重建變更集之後的寫入者和 merge，以及資料庫照 Git 補齊時的寫入者（D541、D543；23 §3 第 7 點、§5 第 5 點，22 §2）。驗收：
 // - 採用的備份裡有資料庫不知道的寫入時，寫入者加進寫入紀錄，不知道寫過哪些分類；設定成「核准人必須不是作者」時，重建之後他不能
 //   核准這個變更集改到的任何分類。資料庫已經認得的人也一樣。
 // - 只有資料庫從比較舊的備份還原、資料目錄或 worktree 還在時也一樣；一般的中斷不會多標。
+// - 內部的 commit 帶寫入者和分類（D543）：資料庫照 Git 補齊時照它記，不靠備份，分類是真正的分類；同步、改目標、解衝突、重建之後也一樣。
+//   以前的版本留下的 commit 沒有寫：有備份照 D541，沒有就在操作紀錄標明。merge 進目標分支的 commit 不變。
 // - 備份就是資料庫記下的那一份時，已經有的寫入紀錄不變。
 // - merge 結果不明時資料目錄遺失：結果確定之前不重建，內容、寫入序號和核准都不動，也不能寫入；確定沒有 merge 才重建，已經 merge
 //   就直接標成已 merge。服務重新啟動之後也一樣。
 
 vi.mock('../src/platform/change-sets/categories', async importOriginal => (await import('./support/test-resource')).withTestNoteCategory(await importOriginal()))
+
+/** `true` 時內部的 commit 照以前的版本寫，不帶寫入者（D543）。 */
+const legacyCommits = vi.hoisted(() => ({ on: false }))
+vi.mock('../src/platform/change-sets/trailers', async (importOriginal) => {
+	const original = await importOriginal<typeof import('../src/platform/change-sets/trailers')>()
+	return { ...original, formatWriteMessage: (...input: Parameters<typeof original.formatWriteMessage>) => legacyCommits.on ? input[0] : original.formatWriteMessage(...input) }
+})
 
 /** 目標分支的設定：每個分類一位核准，核准人必須不是作者。 */
 const NO_SELF_APPROVAL = async (workTree: string) => {
@@ -39,6 +49,9 @@ describe.each(TEST_DATABASE_KINDS)('rebuilding change sets from their backups on
 	let projects: ProjectService
 	let store: ChangeSetStore
 	let approvalStore: ApprovalStore
+	afterEach(() => {
+		legacyCommits.on = false
+	})
 	beforeAll(() => {
 		({ database, projects, store, approvalStore } = state())
 	})
@@ -195,10 +208,161 @@ describe.each(TEST_DATABASE_KINDS)('rebuilding change sets from their backups on
 		await quietly(() => h.fetcher.fetchNow(h.projectId))
 	}
 
+	/** 補齊的操作紀錄有沒有標明「有寫入查不出是誰寫的」（D543）。 */
+	async function unknownWritersOf(h: Harness, id: string) {
+		return (await auditOf(h.projectId, id)).some(event => event.action === 'change_set.recovered' && event.details?.unknownWriters === true)
+	}
+
+	const disableBackups = (h: Harness) => h.setup.configure(h.projectId, { changeSetBackups: false }, CLI)
+
+	it('takes the writers and categories of writes that were never backed up from the commits (D543, D23, D178)', async () => {
+		const { h, member } = await strict()
+		const settings = await member()
+		const features = await member()
+		const base = remoteHead(h.remote)
+		await disableBackups(h)
+		const { id } = await h.service.open(h.projectId, { title: '沒有備份' }, h.admin)
+		const restoreDatabase = await databaseBackup(id)
+		await writeSettings(h, id, settings)
+		await writeFeature(h, id, features)
+		await restoreDatabase()
+		// 有 push 權限的人推的備份 ref 不能用來記寫入者。
+		const forged = git(h.remote.path, 'commit-tree', `${base}^{tree}`, '-p', base, '-m', formatWriteMessage('x', id, [{ accountId: h.admin.accountId, via: '', category: 'config' }])).trim()
+		git(h.remote.path, 'update-ref', refOf(id), forged)
+		await catchUp(h)
+		expect(await authorsOf(h, id)).toEqual({ [settings.accountId]: ['config'], [features.accountId]: ['semantic'] })
+		expect((await store.authors(id)).map(author => author.displayName)).toEqual([expect.stringMatching(/^Person /u), expect.stringMatching(/^Person /u)])
+		expect(await unknownWritersOf(h, id)).toBe(false)
+
+		await h.service.markReady(h.projectId, id, h.admin)
+		// 每個人只算自己寫的分類的作者：兩個人各自核准對方寫的，才通過。
+		expect((await approveAs(h, id, settings)).evaluation.satisfied).toBe(false)
+		expect((await approveAs(h, id, features)).evaluation.satisfied).toBe(true)
+
+		// 內部的 commit 不會進目標分支，merge commit 的格式不變（22 §4.1、D86）。
+		git(h.remote.path, 'update-ref', '-d', refOf(id))
+		const { commit } = await quietly(() => h.merges.merge(h.projectId, id, h.admin))
+		expect(git(h.remote.path, 'rev-list', `${base}..refs/heads/main`).trim().split('\n')).toEqual([commit])
+		const lines = specdeskTrailerLines(git(h.remote.path, 'show', '-s', '--format=%B', commit))
+		expect(lines.map(line => line.key)).toEqual(['Specdesk-Format', 'Specdesk-Kind', 'Specdesk-Change-Set', 'Specdesk-Target', 'Specdesk-Author', 'Specdesk-Author', 'Specdesk-Approved-By', 'Specdesk-Approved-By', 'Specdesk-Merged-By', 'Specdesk-Signature'])
+		expect(lines[1]!.value).toBe('change-set')
+		expect(lines.filter(line => line.key === 'Specdesk-Author').map(line => line.value)).toEqual([expect.stringMatching(/^Person \S+ <account:[^>]+>$/u), expect.stringMatching(/^Person \S+ <account:[^>]+>$/u)])
+	}, GIT_HEAVY_MS)
+
+	const setUpstreamModules = (workTree: string) => {
+		const path = join(workTree, '.specdesk', 'workspace.json')
+		writeFileSync(path, `${JSON.stringify({ ...JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>, modules: ['api'] }, null, '\t')}\n`)
+	}
+
+	it.each(['sync', 'retarget', 'conflict', 'rebuild'] as const)('still knows every writer after the content was put into one new commit (%s; D543, D176, D178)', async (step) => {
+		const { h, member } = await strict()
+		const writer = await member()
+		const features = await member()
+		if (step !== 'rebuild') await disableBackups(h)
+		const { id } = await h.service.open(h.projectId, { title: '重做成一個 commit' }, h.admin)
+		await writeNote(h, id, h.admin)
+		const restoreDatabase = await databaseBackup(id)
+		await writeSettings(h, id, writer)
+		await writeFeature(h, id, features)
+		const before = (await store.get(h.projectId, id))!.headCommit
+		const expected: Record<string, readonly string[]> = { [h.admin.accountId]: ['config'], [writer.accountId]: ['config'], [features.accountId]: ['semantic'] }
+		if (step === 'sync') {
+			pushToRemote(h.remote, workTree => writeFileSync(join(workTree, 'code.txt'), 'code\n'))
+			await quietly(() => h.service.sync(h.projectId, id, h.admin))
+		}
+		else if (step === 'retarget') {
+			git(h.remote.workTree, 'push', '-q', 'origin', 'main:release/2.0')
+			git(h.remote.workTree, 'fetch', '-q', 'origin')
+			pushToRemote(h.remote, workTree => writeFileSync(join(workTree, 'code.txt'), 'code\n'), { branch: 'release/2.0' })
+			await quietly(() => h.service.retarget(h.projectId, id, { targetBranch: 'release/2.0' }, h.admin))
+		}
+		else if (step === 'conflict') {
+			const resolver = await member()
+			pushToRemote(h.remote, setUpstreamModules)
+			expect((await quietly(() => h.service.sync(h.projectId, id, h.admin))).conflicts.map(conflict => conflict.path)).toEqual(['workspace.json'])
+			await writeSettings(h, id, resolver)
+			expected[resolver.accountId] = ['config']
+		}
+		else {
+			await backedUp(h, id)
+			await loseDataDirectory(h)
+		}
+		expect(git(h.clone, 'rev-list', refOf(id)).split('\n')).not.toContain(before)
+		expect(await authorsOf(h, id)).toEqual(expected)
+		await restoreDatabase()
+		expect(await authorsOf(h, id)).toEqual({ [h.admin.accountId]: ['config'] })
+		await catchUp(h)
+		expect(await authorsOf(h, id)).toEqual(expected)
+		expect(await unknownWritersOf(h, id)).toBe(false)
+	}, GIT_HEAVY_MS)
+
+	it('finds the writer although the sequence was used twice, after the database was restored twice without any backup (D543)', async () => {
+		const { h, member } = await strict()
+		const writer = await member()
+		await disableBackups(h)
+		const { id } = await h.service.open(h.projectId, { title: '沒有備份，還原兩次' }, h.admin)
+		await writeNote(h, id, h.admin)
+		const restoreFirst = await databaseBackup(id)
+		for (const name of ['第二次', '第三次']) await h.service.write(h.projectId, id, h.admin, { categories: ['config'], run: engine => renameNote(engine, name) })
+		const restoreSecond = await databaseBackup(id)
+		const known = (await store.get(h.projectId, id))!.writeSequence
+		await restoreFirst()
+		await catchUp(h)
+		await writeSettings(h, id, writer)
+		expect((await store.get(h.projectId, id))!.writeSequence).toBe(known)
+		await restoreSecond()
+		expect(await authorsOf(h, id)).toEqual({ [h.admin.accountId]: ['config'] })
+		await catchUp(h)
+		expect(await authorsOf(h, id)).toEqual({ [h.admin.accountId]: ['config'], [writer.accountId]: ['config'] })
+		await h.service.markReady(h.projectId, id, h.admin)
+		await expectSelfApprovalRefused(h, id, writer)
+	}, GIT_HEAVY_MS)
+
+	it('says in the operation log that writers are unknown when commits of an earlier version do not name them (D543)', async () => {
+		legacyCommits.on = true
+		const { h, member } = await strict()
+		const writer = await member()
+		const later = await member()
+		const { id } = await h.service.open(h.projectId, { title: '以前的版本寫的' }, h.admin)
+		await writeNote(h, id, h.admin)
+		const restoreDatabase = await databaseBackup(id)
+		await writeSettings(h, id, writer)
+		await backedUp(h, id)
+		await disableBackups(h)
+		// 最後一個備份之後的寫入：備份沒有列出，commit 也沒有寫。
+		await writeFeature(h, id, later)
+		await restoreDatabase()
+		await quietly(() => catchUp(h))
+		expect(await authorsOf(h, id)).toEqual({ [h.admin.accountId]: ['*', 'config'], [writer.accountId]: ['*'] })
+		expect(await unknownWritersOf(h, id)).toBe(true)
+	}, GIT_HEAVY_MS)
+
+	it.each([{ legacy: false }, { legacy: true }])('neither marks more categories nor reports unknown writers for one ordinary interruption after an upgrade (the interrupted commit is from an earlier version: $legacy; D543, D178)', async ({ legacy }) => {
+		legacyCommits.on = true
+		const { h, member } = await strict()
+		const writer = await member()
+		const next = await member()
+		const { id } = await h.service.open(h.projectId, { title: '升級之後的一般中斷' }, h.admin)
+		await writeNote(h, id, h.admin)
+		await writeSettings(h, id, writer)
+		await backedUp(h, id)
+		await disableBackups(h)
+		// 寫入已經進 Git，資料庫只記到「正在寫」就中斷。
+		legacyCommits.on = legacy
+		const before = await database.db.selectFrom('change_sets').selectAll().where('id', '=', id).executeTakeFirstOrThrow()
+		await writeFeature(h, id, next)
+		await database.db.updateTable('change_sets').set({ ...before, pending_writer: JSON.stringify({ accountId: next.accountId, via: '', displayName: '寫的人', inserted: ['semantic'] }) }).where('id', '=', id).execute()
+		await catchUp(h)
+		expect(await authorsOf(h, id)).toEqual({ [h.admin.accountId]: ['config'], [writer.accountId]: ['config'], [next.accountId]: ['semantic'] })
+		expect(await unknownWritersOf(h, id)).toBe(false)
+	}, GIT_HEAVY_MS)
+
 	it.each([
-		{ kept: 'data directory', recover: catchUp, action: 'change_set.recovered' },
-		{ kept: 'worktree (not the clone)', recover: breakClone, action: 'change_set.restored' },
-	])('refuses the approval of a writer an older database does not know (still there: $kept; D541, D178)', async ({ recover, action }) => {
+		{ kept: 'data directory', recover: catchUp, action: 'change_set.recovered', legacy: true, repeated: false },
+		{ kept: 'data directory, repeated sequence', recover: catchUp, action: 'change_set.recovered', legacy: true, repeated: true },
+		{ kept: 'worktree (not the clone)', recover: breakClone, action: 'change_set.restored', legacy: false, repeated: false },
+	])('refuses the approval of a writer an older database does not know (still there: $kept; D541, D178)', async ({ recover, action, legacy, repeated }) => {
+		legacyCommits.on = legacy
 		const { h, member } = await strict()
 		const writer = await member()
 		const { id } = await h.service.open(h.projectId, { title: '只有資料庫還原' }, h.admin)
@@ -207,9 +371,13 @@ describe.each(TEST_DATABASE_KINDS)('rebuilding change sets from their backups on
 		const restoreDatabase = await databaseBackup(id)
 		await writeSettings(h, id, writer)
 		await backedUp(h, id)
+		const { writeSequence } = (await store.get(h.projectId, id))!
 		await restoreDatabase()
+		// 資料庫還原過不只一次時，它記的寫入序號可能和備份一樣，寫入卻不同（D543）。
+		if (repeated) await database.db.updateTable('change_sets').set({ write_sequence: writeSequence }).where('id', '=', id).execute()
 		await recover(h)
 		expect((await auditOf(h.projectId, id)).map(event => event.action)).toContain(action)
+		expect(await unknownWritersOf(h, id)).toBe(false)
 		expect((await h.service.get(h.projectId, id, h.admin)).changedPaths).toContain('workspace.json')
 		await h.service.markReady(h.projectId, id, h.admin)
 		await expectSelfApprovalRefused(h, id, writer)
@@ -218,6 +386,7 @@ describe.each(TEST_DATABASE_KINDS)('rebuilding change sets from their backups on
 	}, GIT_HEAVY_MS)
 
 	it('continues from the sequence of the local backup, so a writer is still known after the database is restored twice (D541, D210)', async () => {
+		legacyCommits.on = true
 		const { h, member } = await strict()
 		const { id } = await h.service.open(h.projectId, { title: '資料庫還原兩次' }, h.admin)
 		await writeNote(h, id, h.admin)

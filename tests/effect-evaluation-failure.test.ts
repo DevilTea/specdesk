@@ -38,6 +38,9 @@ const LINES = noun('lines', { type: 'list', identity: 'line', maxItems: 2, field
 
 /** 兩個運算元的兩種順序。 */
 const BOTH_WAYS = (a: unknown, b: unknown) => [[a, b], [b, a]]
+/** 超過一個字時公式沒有值，那些輸入看不出來；其他的 `count` 都大於 0。 */
+const TEXTS = [noun('words', { type: 'text', maxLength: 3 }), rule('short', { expression: { formulas: { short: { type: { type: 'text', maxLength: 1 }, expression: n('words') } } } })]
+const SHORT = op('all', op('eq', { formula: 'short' }, n('words')), op('gte', COUNT, int(1)))
 /** 十個公式，各自有一組輸入除以 0。 */
 const MANY = Array.from({ length: 10 }, (_, at) => rule(`many${at}`, { expression: { formulas: { [`many${at}`]: { type: range(0, 6), expression: over(int(6), op('sub', n('last'), int(at % 6))) } } } }))
 /** 在 `tmp:<alias>` 上的建議性診斷。 */
@@ -126,6 +129,24 @@ describe('a division written directly in an effect (D540)', () => {
 		const two = [SPARE, noun('other', range(0, 6)), operation(['last', 'other']), requires(op('not', op('isPresent', n('spare'))))]
 		for (const set of [{ last: SHARE, other: n('spare') }, { other: SHARE, last: n('spare') }])
 			expect(codes((await found('effect', ...two, effect(set))).own).sort()).toEqual(['effect.evaluation_failure', 'effect.value_absent'])
+	})
+
+	it('is not settled where a text that it reads is too long', async () => {
+		const { own } = await found('effect', ...TEXTS, operation(['last']), effect({ last: { op: 'if', condition: SHORT, then: SHARE, else: int(0) } }))
+		expect(own.map(item => [item.code, item.kind])).toEqual([['effect.value_check_incomplete', 'checkIncomplete']])
+		expect(own[0]!.message).toContain('a list or text that it reads is longer than its type allows')
+	})
+
+	it.each(['record', 'list'])('is reported behind a field that is missing for the same inputs: %s', async (type) => {
+		// `count` 是 0 時 `kind` 是 PAID，`price` 一定要有卻沒有給；後面的除法照樣要看。
+		const fields = [{ key: 'line', title: 'line', type: range(1, 9) }, { key: 'kind', title: 'kind', type: { type: 'enum', values: ['FREE', 'PAID'] } }, { key: 'price', title: 'price', type: range(0, 6, { onlyIf: { kind: ['PAID'] } }) }, { key: 'share', title: 'share', type: range(0, 6) }]
+		const word = (value: string) => ({ literal: { type: 'enum', value } })
+		const item = { line: int(1), kind: { op: 'if', condition: some, then: word('FREE'), else: word('PAID') }, share: SHARE }
+		const bill = noun('bill', type === 'record' ? { type, fields } : { type, identity: 'line', maxItems: 2, fields })
+		const set = type === 'record' ? { record: item } : { edit: { add: [{ record: item }] } }
+		const { list, own } = await checked('effect', bill, operation(['bill']), effect({ bill: set }))
+		expect(list.filter(entry => entry.level === 'error').map(entry => entry.message)).toEqual([])
+		expect(codes(own)).toContain('effect.evaluation_failure')
 	})
 
 	it('is reported for a divisor that is written as 0', async () => {
@@ -248,6 +269,12 @@ describe('an assume next to something else that fails (D540)', () => {
 		expect(own.map(item => [item.code, item.kind])).toEqual([['property.sampling_incomplete', 'checkIncomplete']])
 	})
 
+	it('is not settled where a text that it reads is too long', async () => {
+		const { own } = await found('p', ...TEXTS, property(op('all', SHORT, enough)))
+		expect(own.map(item => [item.code, item.kind, item.sampling?.claim])).toEqual([['property.sampling_incomplete', 'checkIncomplete', 'defined']])
+		expect(own[0]!.message).toContain('a list or text that it reads is longer than its type allows')
+	})
+
 	it('takes the outputs of a decision table from the table (D542)', async () => {
 		// 表給的 `by` 一定不是 0；改成會給 0 時，附的是表的輸入。
 		const table = (zero: number) => [
@@ -256,6 +283,11 @@ describe('an assume next to something else that fails (D540)', () => {
 		]
 		const assume = op('gte', over(int(6), { output: 'pick.by' }), int(3))
 		expect(codes((await found('p', ...table(1), property(assume))).own)).not.toContain('property.evaluation_failure')
+		// 表說不會發生、沒有答案的輸入不算，雖然除數就是 0。
+		const leaving = (more: Json) => rule('pick', { decisionTable: { key: 'pick', inputs: ['count'], outputs: [{ key: 'by', type: range(0, 6) }], hitPolicy: 'unique', rules: [{ key: 'some', when: { count: { gte: '1' } }, then: { by: '2' } }], ...more } })
+		const direct = op('gte', SHARE, { output: 'pick.by' })
+		expect(codes((await found('p', leaving({ infeasible: [{ when: { count: '0' }, why: '不會發生。' }] }), property(direct))).own)).not.toContain('property.evaluation_failure')
+		expect(codes((await found('p', leaving({}), property(direct))).own)).not.toContain('property.evaluation_failure')
 		const { own, ids } = await found('p', ...table(0), property(assume))
 		expect(codes(own)).toContain('property.evaluation_failure')
 		expect(own.find(item => item.code === 'property.evaluation_failure')!.sampling!.inputs).toMatchObject({ [ids['tmp:count']!]: '0' })

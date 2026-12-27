@@ -523,6 +523,33 @@ describe('a property or an assume that reads the output of a decision table (D54
 		expect((await merged(before)).contradictions).toEqual([])
 	}, 60_000)
 
+	it.each<readonly [string, string, (most: string) => Data, readonly SemanticOperation[]]>([
+		['a property', 'property.counterexample', most => ({ expression: { properties: { never: { holds: op('lt', { output: 'both.n' }, int(most)) } } } }), []],
+		['an anchor with an assume', 'anchor.assume_counterexample', most => ({ anchors: [{ lifecycleId: 'tmp:lamp', state: 'on', kind: 'invariant', predicate: 'low', assume: op('gte', { output: 'both.n' }, int('0')) }], expression: { predicates: { low: { predicate: op('lt', { output: 'both.n' }, int(most)) } } } }), [lamp]],
+	])('blocks a real one behind states that are never reached together (D355): %s', async (_, code, claim, more) => {
+		// 兩個開關只能一起切換；5 走不到，一起開的時候是 2。
+		const pair = { op: 'create', kind: 'lifecycle', alias: 'tmp:pair', data: keyViewOf({ subject: { title: '一對開關', summary: '一起切換。' }, model: { kind: 'composition', id: 'pair', defs: { toggle: { kind: 'fsm', id: 'toggle', initial: 'off', states: { off: { on: { flip: 'on' } }, on: { on: { flip: 'off' } } } } }, members: { left: 'toggle', right: 'toggle' }, events: { flipBoth: [{ member: 'left', event: 'flip' }, { member: 'right', event: 'flip' }] } } } as never) } as unknown as SemanticOperation
+		const both = rule('tmp:both', { decisionTable: { key: 'both', inputs: ['left', 'right'].map(member => ({ lifecycleId: 'tmp:pair', member: [member] })), outputs: [{ key: 'n', type: range('9') }], hitPolicy: 'first', rules: [{ key: 'odd', when: { left: 'on', right: 'off' }, then: { n: '5' } }, { key: 'on', when: { left: 'on' }, then: { n: '2' } }, { key: 'rest', when: {}, then: { n: '0' } }] } })
+		const change = (most: string): Change => ({ kind: 'rule', alias: 'tmp:p', data: (data, ids) => {
+			const { anchors, ...rest } = claim(most)
+			return { ...data, ...rest, ...(anchors ? { anchors: (anchors as Data[]).map(item => ({ ...item, lifecycleId: ids['tmp:lamp'] })) } : {}) }
+		} })
+		const broken = await sides([pair, both, ...more, rule('tmp:p', claim('9'))], [change('2')])
+		expect((await merged(broken)).contradictions.map(item => item.code)).toEqual([code])
+		const fine = await sides([pair, both, ...more, rule('tmp:p', claim('9'))], [change('5')])
+		expect(await contradictions(fine.result)).toEqual([])
+		expect((await merged(fine)).contradictions).toEqual([])
+	}, 60_000)
+
+	it('replays on a table too large to write out', async () => {
+		const large = (first: string) => rule('tmp:large', { decisionTable: { key: 'large', inputs: ['wide'], outputs: [{ key: 'n', type: range('999') }], hitPolicy: 'unique', rules: Array.from({ length: 700 }, (_, at) => ({ key: `r${at}`, when: { wide: String(at) }, then: { n: at === 0 ? first : String(at) } })) } })
+		const claim = rule('tmp:p', { expression: { properties: { never: { holds: op('gte', { output: 'large.n' }, int('1')) } } } })
+		const wide = noun('wide', range('699'))
+		const said = { kind: 'rule', alias: 'tmp:large', data: (data: Data) => ({ ...data, statement: '換過。' }) } as const
+		expect(await origins(await sides([wide, large('0'), claim], [said]))).toEqual([['property.counterexample', 'before']])
+		expect(await origins(await sides([wide, large('1'), claim], [{ kind: 'rule', alias: 'tmp:large', data: data => ({ ...data, decisionTable: (large('0') as unknown as { data: Data }).data.decisionTable }) }]))).toEqual([['property.counterexample', 'new']])
+	}, 60_000)
+
 	it.each(CLAIMS)('blocks when a gap of the table is filled with them: the rest was checked there: %s', async (_, code, claim) => {
 		const indexes = await sides([pick('gap'), ...claim], [to('both')])
 		const before = (await validateDerivedIndex(indexes.base)).filter(item => item.kind === 'checkIncomplete' && item.sampling)

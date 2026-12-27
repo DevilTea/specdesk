@@ -12,7 +12,8 @@ import type { SamplingDetail } from './expression-sampling'
 import type { ExpressionWorld } from './expression-world'
 import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
 import { effectConflictSubjects, invariantSubject, replayEffectConflict, replayOperationInvariant, type ReplayOutcome } from './operation-conclusions'
-import { doubtful, tableOutputs, type AskedProperty, type TableOutputs } from './table-outputs'
+import { unreachableStates } from './output-facts'
+import { tableOutputs, type AskedProperty, type TableOutputs } from './table-outputs'
 
 /**
  * 反例拿到另一份內容重放（D472、D499、D505；設計 research/logic-extension.md §1.5）：一邊找到的反例，同一組輸入在另一邊是不是也讓同一個主張不成立。只求值一次，不證明也不抽樣（系統自己挑的值挑不到的例外：要在那一組輸入上找符合限制的值，證明只看那一組，`choice-checks.ts`），
@@ -142,8 +143,11 @@ async function replayProperty(world: ExpressionWorld, id: string, inputs: Expres
 }
 
 /** 讀到決策表輸出的性質（錨點的 `assume` 也寫成性質）：輸出不照給的值，由這份內容的表決定（D542）。在求不出的輸入上不知道；不會發生的輸入上算成立。 */
-function replayTables(world: ExpressionWorld, tables: TableOutputs, inputs: ExpressionInputs): ReplayOutcome {
+function replayTables(world: ExpressionWorld, given: TableOutputs, inputs: ExpressionInputs): ReplayOutcome {
+	// 照表寫的式子太大時，照表算這一組輸入。
+	const tables = given.compile({}).result.valid ? given : given.loosened?.() ?? given
 	const evaluate = (asked: AskedProperty) => {
+		if (tables.judge) return tables.judge(asked, inputs)?.outcome ?? 'failed'
 		const { result, definition } = tables.compile({ properties: { [REPLAYED]: asked } })
 		const found = result.valid ? evaluateExpressionProperty(result.data, REPLAYED, declaredInputs(definition, inputs)) : undefined
 		return found?.success ? found.outcome : 'failed'
@@ -152,7 +156,9 @@ function replayTables(world: ExpressionWorld, tables: TableOutputs, inputs: Expr
 	if (tables.open.some(({ asks }) => !['holds', 'unmet'].includes(evaluate(asks[0]!)))) return 'unknown'
 	const outcome = evaluate(tables.property)
 	if (outcome === 'holds' || outcome === 'unmet') return 'holds'
-	return outcome === 'violated' && doubtful(world, tables, declaredInputs(tables.compile({}).definition, inputs)) === undefined ? 'broken' : 'unknown'
+	if (outcome !== 'violated') return 'unknown'
+	const unreachable = unreachableStates(world, tables.closure, declaredInputs(tables.compile({}).definition, inputs))
+	return unreachable === undefined ? 'broken' : unreachable.unlisted ? 'unknown' : 'holds'
 }
 
 const REPLAYED = 'replayed'

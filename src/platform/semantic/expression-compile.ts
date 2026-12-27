@@ -353,7 +353,7 @@ function compileContext(closure: Closure, definition: string, hidden: Map<string
 		references: [],
 		substitute: (noun, run, inItem) => {
 			const output = computed.nouns.get(noun)
-			if (output !== undefined) return { formula: lifecycleCompiledName(output), ...(run === undefined ? {} : { run }) }
+			if (output !== undefined) return { [computed.outputs.has(output) ? 'formula' : 'noun']: lifecycleCompiledName(output), ...(run === undefined ? {} : { run }) }
 			const substitution = closure.substituted.get(noun)
 			return substitution ? substitutedNode(substitution, run, noun, inItem, hidden) : undefined
 		},
@@ -368,9 +368,12 @@ function compileContext(closure: Closure, definition: string, hidden: Map<string
 
 /**
  * 由表的輸入算出的決策表輸出（D542）：`outputs` 是輸出 → 它的運算式（存放的格式，`output-facts.ts` 的 `expression`），編譯成以輸出 ID 衍生名稱的公式，不再是輸入；性質的 `run: "followUp"` 也就
- * 照第二組輸入重算。`nouns` 是由那個輸出算出的名詞 → 輸出，讀它就是讀那個公式。
+ * 照第二組輸入重算。`nouns` 是由輸出算出的名詞 → 輸出，讀它就是讀那個輸出（公式，或不在 `outputs` 裡、當成任何值的名詞）。`again` 是當成任何值的輸出裡，第二組輸入可能不同的：性質的
+ * `followUp` 把它改成另一個任何值（{@link secondOutput}）。
  */
-export type ComputedOutputs = Readonly<{ outputs: ReadonlyMap<string, unknown>; nouns: ReadonlyMap<string, string> }>
+export type ComputedOutputs = Readonly<{ outputs: ReadonlyMap<string, unknown>; nouns: ReadonlyMap<string, string>; again?: readonly string[] }>
+/** 第二組輸入的輸出在編譯後的定義裡的名稱；不是 ID 衍生的名稱，所以不會撞名。 */
+export const secondOutput = (output: string): string => `${lifecycleCompiledName(output)}Second`
 const NONE_COMPUTED: ComputedOutputs = { outputs: new Map(), nouns: new Map() }
 
 /** 編譯的結果：bedrock 的定義、`defineExpression` 的結果，以及把 bedrock 的位置對回存放格式的函式。 */
@@ -406,6 +409,7 @@ export function compileDefinitions(world: ExpressionWorld, closure: Closure, lim
 	for (const id of [...closure.outputs].sort()) {
 		const type = worldOutputs(world).get(id)?.type
 		if (type && !computed.outputs.has(id)) nouns[lifecycleCompiledName(id)] = { type: toBedrockScalar(type, 'id', world.universe) }
+		if (type && computed.again?.includes(id)) nouns[secondOutput(id)] = { type: toBedrockScalar(type, 'id', world.universe) }
 	}
 	// Lifecycle 的狀態（D463 (2)）：enum 名詞，值域是那台 FSM 的全部狀態。
 	for (const variable of [...closure.states.values()].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) nouns[variable.name] = { type: { type: 'enum', values: variable.states.map(lifecycleCompiledName) } }
@@ -433,7 +437,9 @@ export function compileDefinitions(world: ExpressionWorld, closure: Closure, lim
 	for (const id of [...closure.properties].sort()) properties[lifecycleCompiledName(id)] = walkProperty(world.property(id)!.element.property, '', compileContext(closure, id, hidden, computed)) as ExpressionProperty
 	// 不在 Rule 的 `properties` 裡的性質（效果的 `set` 包成的性質，D463），以呼叫端給的名稱加進去。
 	for (const [name, property] of Object.entries(extra.properties ?? {})) {
-		const walked = walkProperty(property, '', compileContext(closure, name, hidden, computed)) as ExpressionProperty
+		const written = walkProperty(property, '', compileContext(closure, name, hidden, computed)) as ExpressionProperty
+		const again = Object.fromEntries((computed.again ?? []).map(id => [lifecycleCompiledName(id), { noun: secondOutput(id) }]))
+		const walked: ExpressionProperty = written.followUp === undefined ? written : { ...written, followUp: { ...written.followUp, ...again } }
 		const sourceOnly = isRecord(property) ? sourceOnlyNames(property.sourceOnly, walked.followUp, nouns) : []
 		properties[name] = { ...walked, ...(sourceOnly.length === 0 ? {} : { sourceOnly }) }
 	}
