@@ -1,0 +1,179 @@
+[
+ {
+  "kind": "lifecycle",
+  "data": {
+   "key": "car",
+   "initial": "idle",
+   "states": {
+    "idle": {
+     "on": {
+      "go": "busy"
+     }
+    },
+    "busy": {
+     "on": {}
+    }
+   }
+  }
+ },
+ {
+  "kind": "noun",
+  "data": {
+   "key": "out",
+   "type": {
+    "type": "integer",
+    "min": "0"
+   },
+   "initial": "0",
+   "per": "system"
+  }
+ },
+ {
+  "kind": "operation",
+  "data": {
+   "key": "make",
+   "params": [],
+   "outcomes": [
+    {
+     "key": "ok",
+     "kind": "success",
+     "changes": [],
+     "creates": "car"
+    }
+   ]
+  }
+ },
+ {
+  "kind": "operation",
+  "data": {
+   "key": "run",
+   "params": [],
+   "outcomes": [
+    {
+     "key": "no",
+     "kind": "failure",
+     "changes": []
+    },
+    {
+     "key": "ok",
+     "kind": "success",
+     "changes": [
+      "out"
+     ],
+     "events": [
+      {
+       "lifecycleId": "car",
+       "event": "go",
+       "whenUnavailable": "no"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "kind": "rule",
+  "data": {
+   "anchors": [
+    {
+     "operationId": "run",
+     "kind": "effect",
+     "outcome": "ok"
+    }
+   ],
+   "expression": {
+    "effects": [
+     {
+      "outcome": "ok",
+      "set": {
+       "out": {
+        "op": "add",
+        "args": [
+         {
+          "noun": "out"
+         },
+         {
+          "literal": {
+           "type": "integer",
+           "value": "1"
+          }
+         }
+        ]
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "kind": "rule",
+  "data": {
+   "anchors": [
+    {
+     "operationId": "run",
+     "kind": "mustRun",
+     "each": [
+      {
+       "lifecycleId": "car"
+      }
+     ]
+    }
+   ],
+   "expression": {
+    "effects": []
+   }
+  }
+ },
+ {
+  "kind": "rule",
+  "data": {
+   "anchors": [
+    {
+     "operationId": "make",
+     "kind": "mustRun",
+     "each": [
+      {
+       "lifecycleId": "car"
+      }
+     ]
+    }
+   ],
+   "expression": {
+    "effects": []
+   }
+  }
+ },
+ {
+  "kind": "rule",
+  "data": {
+   "expression": {
+    "claims": {
+     "c": {
+      "kind": "eventually",
+      "when": {
+       "literal": {
+        "type": "boolean",
+        "value": true
+       }
+      },
+      "assert": {
+       "op": "gt",
+       "args": [
+        {
+         "noun": "out"
+        },
+        {
+         "literal": {
+          "type": "integer",
+          "value": "0"
+         }
+        }
+       ]
+      }
+     }
+    }
+   }
+  }
+ }
+]

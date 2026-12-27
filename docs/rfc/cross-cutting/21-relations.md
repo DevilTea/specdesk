@@ -69,7 +69,7 @@ Review 的錨點（[27](27-review.md) §3）兩者都不算，由審查機制自
 
     - 下表的內嵌元素照上面「帶 ID 的內嵌元素」的規則判斷不存在和已刪除；例子列拿掉就是刪除，不留刪除標記〔推得：D110、D356〕。
 
-- **建模擴充新增的結構性引用**〔共識：D463、D464、D466、D467、D468、D469、D470〕：照 [research/modeling-extension](../research/modeling-extension.md) §0.4，上面兩張表之外加上這些。它們都用內部 ID，解析照一般規則（D110）；目標不存在、種類不對是 B 級（§4）；引用同一個資源裡的元素（`whenUnavailable` → 同一個操作的結果、Flow 的轉場依結果分流的 `next`）不存在是 A 級〔推得：D472〕。
+- **建模擴充新增的結構性引用**〔共識：D463、D464、D466、D467、D468、D469、D470〕：照 [research/modeling-extension](../research/modeling-extension.md) §0.4，上面兩張表之外加上這些。它們都用內部 ID，解析照一般規則（D110）；目標不存在、種類不對是 B 級（§4）；引用同一個資源裡的元素（`whenUnavailable`、`whenExists` → 同一個操作的結果、Flow 的轉場依結果分流的 `next`）不存在是 A 級〔推得：D472〕。
 
   | 來源 → 目標 | 存放位置 |
   | --- | --- |
@@ -83,6 +83,11 @@ Review 的錨點（[27](27-review.md) §3）兩者都不算，由審查機制自
   | Variant 的 `represents` → Lifecycle 的狀態、操作的結果、Predicate；Flow 的轉場和 View 的動作的 `operation` → 操作，`next` 依結果（D469） | View、Flow |
   | API operation 的 `operation` → 操作，結果 → response（D463） | OpenAPI 文件 |
   | 字典的 key 的 `params` → 名詞（D470） | 字典 |
+  | 名詞的 `per` → Lifecycle、名詞；`initial` 的值 → enum 值、清單的一筆（D560，**還沒實作**） | 名詞 |
+  | Lifecycle 的 `per` → 名詞、另一份 Lifecycle（D560，**還沒實作**） | Lifecycle |
+  | 結果的 `whenExists` → 同一個操作的結果（D557，**還沒實作**） | 操作 |
+  | `expression.claims` 的運算式、`for`、`with` → 名詞、公式、Predicate；`{ state }` → Lifecycle 和裡面的元素；`{ happens }` → 操作和它的結果（D560，**還沒實作**） | Rule |
+  | 錨點 `mustRun` 的 `each` → 名詞、Lifecycle（D560，**還沒實作**） | Rule |
 
   - 操作的現況〔實作：#292〕：衍生索引的關係名稱是 `operation.params`、`operation.changes`、`operation.events`（指到 Lifecycle，事件在同一個位置的 `event` 由 validate 對那份 Lifecycle 檢查）、`operation.creates`，Rule 的錨點是 `anchor.operation`，運算式讀 Lifecycle 狀態是 `expression.state`；結果是元素（種類 `outcome`），錨點和效果的 `outcome` 指到同一個操作的結果，由 validate 檢查。錨點清單是集合，只換順序不算修改；結果的順序有意義（合成的優先順序）〔推得：D147、D254、D463〕。`params`、`changes`、`returns`、`events` 的順序見 §5〔共識：D516〕。結果的 `choices` 是 `operation.choices`，也是集合〔推得：D516、D524〕。`whenUnavailable` 是同一個資源裡的引用，寫入時檢查（A 級，D489 (3)）。
     - `returns`〔推得：D515〕：關係名稱是 `operation.returns`。

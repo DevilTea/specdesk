@@ -1,0 +1,155 @@
+[
+ {
+  "kind": "noun",
+  "data": {
+   "key": "acc",
+   "type": {
+    "type": "enum",
+    "values": [
+     "A",
+     "B"
+    ]
+   }
+  }
+ },
+ {
+  "kind": "lifecycle",
+  "data": {
+   "key": "account",
+   "initial": "active",
+   "states": {
+    "active": {
+     "on": {}
+    },
+    "closed": {
+     "on": {}
+    }
+   },
+   "per": {
+    "noun": "acc"
+   }
+  }
+ },
+ {
+  "kind": "noun",
+  "data": {
+   "key": "cnt",
+   "type": {
+    "type": "integer",
+    "min": "0"
+   },
+   "initial": "0",
+   "per": "system"
+  }
+ },
+ {
+  "kind": "operation",
+  "data": {
+   "key": "register",
+   "params": [
+    "acc"
+   ],
+   "outcomes": [
+    {
+     "key": "no",
+     "kind": "failure",
+     "changes": []
+    },
+    {
+     "key": "ok",
+     "kind": "success",
+     "changes": [
+      "cnt"
+     ],
+     "events": [],
+     "creates": "account"
+    }
+   ]
+  }
+ },
+ {
+  "kind": "rule",
+  "data": {
+   "anchors": [
+    {
+     "operationId": "register",
+     "kind": "condition",
+     "outcome": "no",
+     "predicate": "p0"
+    },
+    {
+     "operationId": "register",
+     "kind": "effect",
+     "outcome": "ok"
+    }
+   ],
+   "expression": {
+    "effects": [
+     {
+      "outcome": "ok",
+      "set": {
+       "cnt": {
+        "op": "add",
+        "args": [
+         {
+          "noun": "cnt"
+         },
+         {
+          "literal": {
+           "type": "integer",
+           "value": "1"
+          }
+         }
+        ]
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "kind": "rule",
+  "data": {
+   "expression": {
+    "predicates": {
+     "p0": {
+      "predicate": {
+       "op": "lt",
+       "args": [
+        {
+         "noun": "cnt"
+        },
+        {
+         "literal": {
+          "type": "integer",
+          "value": "1"
+         }
+        }
+       ]
+      }
+     }
+    },
+    "claims": {
+     "c": {
+      "kind": "reachability",
+      "assert": {
+       "op": "gte",
+       "args": [
+        {
+         "noun": "cnt"
+        },
+        {
+         "literal": {
+          "type": "integer",
+          "value": "3"
+         }
+        }
+       ]
+      }
+     }
+    }
+   }
+  }
+ }
+]

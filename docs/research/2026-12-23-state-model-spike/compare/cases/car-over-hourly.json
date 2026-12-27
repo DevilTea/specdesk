@@ -1,0 +1,380 @@
+[
+ {
+  "kind": "noun",
+  "data": {
+   "key": "now",
+   "type": {
+    "type": "instant"
+   },
+   "outside": "increasing"
+  }
+ },
+ {
+  "kind": "lifecycle",
+  "data": {
+   "key": "car",
+   "initial": "idle",
+   "states": {
+    "idle": {
+     "on": {
+      "drive": "idle",
+      "park": "off"
+     }
+    },
+    "off": {
+     "on": {}
+    }
+   }
+  }
+ },
+ {
+  "kind": "noun",
+  "data": {
+   "key": "km",
+   "type": {
+    "type": "integer",
+    "min": "0",
+    "max": "1"
+   },
+   "initial": "0",
+   "per": {
+    "lifecycleId": "car"
+   }
+  }
+ },
+ {
+  "kind": "noun",
+  "data": {
+   "key": "since",
+   "type": {
+    "type": "instant",
+    "optional": true
+   },
+   "initial": null,
+   "per": {
+    "lifecycleId": "car"
+   }
+  }
+ },
+ {
+  "kind": "noun",
+  "data": {
+   "key": "late",
+   "type": {
+    "type": "boolean"
+   },
+   "initial": false,
+   "per": {
+    "lifecycleId": "car"
+   }
+  }
+ },
+ {
+  "kind": "operation",
+  "data": {
+   "key": "drive",
+   "params": [],
+   "outcomes": [
+    {
+     "key": "no",
+     "kind": "failure",
+     "changes": []
+    },
+    {
+     "key": "ok",
+     "kind": "success",
+     "changes": [
+      "km"
+     ],
+     "events": [
+      {
+       "lifecycleId": "car",
+       "event": "drive",
+       "whenUnavailable": "no"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "kind": "operation",
+  "data": {
+   "key": "park",
+   "params": [],
+   "outcomes": [
+    {
+     "key": "no",
+     "kind": "failure",
+     "changes": []
+    },
+    {
+     "key": "ok",
+     "kind": "success",
+     "changes": [],
+     "events": [
+      {
+       "lifecycleId": "car",
+       "event": "park",
+       "whenUnavailable": "no"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "kind": "operation",
+  "data": {
+   "key": "begin",
+   "params": [
+    "now"
+   ],
+   "outcomes": [
+    {
+     "key": "no",
+     "kind": "failure",
+     "changes": []
+    },
+    {
+     "key": "ok",
+     "kind": "success",
+     "changes": [
+      "since"
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "kind": "operation",
+  "data": {
+   "key": "mark",
+   "params": [
+    "now"
+   ],
+   "outcomes": [
+    {
+     "key": "no",
+     "kind": "failure",
+     "changes": []
+    },
+    {
+     "key": "ok",
+     "kind": "success",
+     "changes": [
+      "late"
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "kind": "rule",
+  "data": {
+   "anchors": [
+    {
+     "operationId": "drive",
+     "kind": "effect",
+     "outcome": "ok"
+    }
+   ],
+   "expression": {
+    "effects": [
+     {
+      "outcome": "ok",
+      "set": {
+       "km": {
+        "op": "add",
+        "args": [
+         {
+          "noun": "km"
+         },
+         {
+          "literal": {
+           "type": "integer",
+           "value": "1"
+          }
+         }
+        ]
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "kind": "rule",
+  "data": {
+   "anchors": [
+    {
+     "operationId": "drive",
+     "kind": "mustRun",
+     "each": [
+      {
+       "lifecycleId": "car"
+      }
+     ],
+     "within": "PT1H"
+    }
+   ]
+  }
+ },
+ {
+  "kind": "rule",
+  "data": {
+   "anchors": [
+    {
+     "operationId": "begin",
+     "kind": "condition",
+     "outcome": "no",
+     "predicate": "fresh"
+    },
+    {
+     "operationId": "begin",
+     "kind": "effect",
+     "outcome": "ok"
+    }
+   ],
+   "expression": {
+    "predicates": {
+     "fresh": {
+      "predicate": {
+       "op": "not",
+       "args": [
+        {
+         "op": "isPresent",
+         "args": [
+          {
+           "noun": "since"
+          }
+         ]
+        }
+       ]
+      }
+     }
+    },
+    "effects": [
+     {
+      "outcome": "ok",
+      "set": {
+       "since": {
+        "noun": "now"
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "kind": "rule",
+  "data": {
+   "anchors": [
+    {
+     "operationId": "mark",
+     "kind": "condition",
+     "outcome": "no",
+     "predicate": "old"
+    }
+   ],
+   "expression": {
+    "predicates": {
+     "old": {
+      "predicate": {
+       "op": "all",
+       "args": [
+        {
+         "op": "isPresent",
+         "args": [
+          {
+           "noun": "since"
+          }
+         ]
+        },
+        {
+         "op": "gte",
+         "args": [
+          {
+           "noun": "now"
+          },
+          {
+           "op": "add",
+           "args": [
+            {
+             "noun": "since"
+            },
+            {
+             "literal": {
+              "type": "duration",
+              "value": "PT3H"
+             }
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "rule",
+  "data": {
+   "anchors": [
+    {
+     "operationId": "mark",
+     "kind": "effect",
+     "outcome": "ok"
+    }
+   ],
+   "expression": {
+    "effects": [
+     {
+      "outcome": "ok",
+      "set": {
+       "late": {
+        "literal": {
+         "type": "boolean",
+         "value": true
+        }
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "kind": "rule",
+  "data": {
+   "expression": {
+    "claims": {
+     "c": {
+      "kind": "reachability",
+      "assert": {
+       "op": "all",
+       "args": [
+        {
+         "state": {
+          "lifecycleId": "car"
+         },
+         "in": [
+          "off"
+         ]
+        },
+        {
+         "noun": "late"
+        }
+       ]
+      }
+     }
+    }
+   }
+  }
+ }
+]

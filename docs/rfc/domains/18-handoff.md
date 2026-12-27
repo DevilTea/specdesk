@@ -183,6 +183,7 @@ ImplementationContext
     - `pinned`：名詞列節點的 digest。公式、Predicate、決策表各列一筆，帶 `holder`（持有它的 Rule）、沒有 revision，digest 取整個元素，`key`、標題改了也算變，不改成只算值〔共識：D428〕。範圍內 Rule 自己的定義也各有一筆，過期時指得出是哪一個定義。
     - 展開的公式、Predicate、決策表所在的 Rule 不在範圍內時，那條 Rule 列參照，不展開它的其他內容；這樣走到的範圍外決策表引用的 Lifecycle 只列參照（Lifecycle 不遞迴）。展開的名詞不再列參照。
 - **假設說明**〔共識：D263〕：每一項 Lifecycle 分析結果都附上固定的假設說明：條件事件是環境的自由選擇；不含資料；~~不算次數，也沒有時間~~。
+  - 2026-12-27 修訂，**還沒實作**〔共識：D562〕：這幾句只附在不含資料的分析。[狀態模型](17-state-model.md)的結果改列這一次真的用到的保證、外面決定的值和限定（17 章 §8.4）。
   - 2026-12-15 由 D418 修訂〔共識：D418〕：第三句改成「不算次數，除非作者把次數寫成模型裡的狀態；沒有時間」。系統分不出哪一台 member 是計數器（[11](11-semantic-spec.md) §7.5），所以每一份 Lifecycle 都附同一句；產品的常數 `LIFECYCLE_ANALYSIS_ASSUMPTIONS` 的第三句是 "The model does not count how many times something happened, unless the author wrote the count as states of the model; it has no time."，條數不變〔推得：D418〕。
   - 決策表的條件引用兩份不同的 Lifecycle 時，假設說明另外寫明：兩份 Lifecycle 的可達狀態直接相乘，不推論兩者的關聯（可能多報，不會漏報）〔共識：D282〕。
     - 2026-12-14（W-03h3）：這一句等跨模型的檢查（P1-33）做了才輸出；在那之前沒有這項分析，交接不寫這一句〔推得：D263、D282〕。

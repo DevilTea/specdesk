@@ -1,0 +1,163 @@
+[
+ {
+  "kind": "lifecycle",
+  "data": {
+   "key": "car",
+   "initial": "idle",
+   "states": {
+    "idle": {
+     "on": {
+      "drive": "idle",
+      "park": "off"
+     }
+    },
+    "off": {
+     "on": {}
+    }
+   }
+  }
+ },
+ {
+  "kind": "noun",
+  "data": {
+   "key": "km",
+   "type": {
+    "type": "integer",
+    "min": "0",
+    "max": "2"
+   },
+   "initial": "2",
+   "per": {
+    "lifecycleId": "car"
+   }
+  }
+ },
+ {
+  "kind": "operation",
+  "data": {
+   "key": "drive",
+   "params": [],
+   "outcomes": [
+    {
+     "key": "no",
+     "kind": "failure",
+     "changes": []
+    },
+    {
+     "key": "ok",
+     "kind": "success",
+     "changes": [
+      "km"
+     ],
+     "events": [
+      {
+       "lifecycleId": "car",
+       "event": "drive",
+       "whenUnavailable": "no"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "kind": "operation",
+  "data": {
+   "key": "park",
+   "params": [],
+   "outcomes": [
+    {
+     "key": "no",
+     "kind": "failure",
+     "changes": []
+    },
+    {
+     "key": "ok",
+     "kind": "success",
+     "changes": [],
+     "events": [
+      {
+       "lifecycleId": "car",
+       "event": "park",
+       "whenUnavailable": "no"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "kind": "rule",
+  "data": {
+   "anchors": [
+    {
+     "operationId": "drive",
+     "kind": "effect",
+     "outcome": "ok"
+    }
+   ],
+   "expression": {
+    "effects": [
+     {
+      "outcome": "ok",
+      "set": {
+       "km": {
+        "op": "add",
+        "args": [
+         {
+          "noun": "km"
+         },
+         {
+          "literal": {
+           "type": "integer",
+           "value": "1"
+          }
+         }
+        ]
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "kind": "rule",
+  "data": {
+   "anchors": [
+    {
+     "operationId": "drive",
+     "kind": "mustRun"
+    }
+   ]
+  }
+ },
+ {
+  "kind": "rule",
+  "data": {
+   "expression": {
+    "claims": {
+     "c": {
+      "kind": "eventually",
+      "when": {
+       "state": {
+        "lifecycleId": "car"
+       },
+       "in": [
+        "off"
+       ]
+      },
+      "assert": {
+       "state": {
+        "lifecycleId": "car"
+       },
+       "in": [
+        "idle"
+       ]
+      }
+     }
+    }
+   }
+  }
+ }
+]
