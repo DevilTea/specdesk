@@ -20,6 +20,8 @@ import SpecSegments from './SpecSegments.vue'
 import SpecThreadPin from './SpecThreadPin.vue'
 import SpecModeSwitch from './SpecModeSwitch.vue'
 import SpecSection from './SpecSection.vue'
+import SpecClaims from './SpecClaims.vue'
+import SpecState from './SpecState.vue'
 import WbLoadError from '../workbench/WbLoadError.vue'
 import { useProject } from '../../composables/useProject'
 import { useResource } from '../../composables/useResource'
@@ -28,6 +30,7 @@ import { useSpecCommit } from '../../composables/useSpecCommit'
 import { useSpecMode } from '../../composables/useSpecMode'
 import { useSpecThreadPins } from '../../composables/useSpecThreadPins'
 import { diagnosticText } from '../../utils/diagnostic-copy'
+import { specStateLayout } from '../../utils/spec-state'
 import { exampleTableLayout } from '../../utils/spec-structured'
 import { cellText, decisionTableLayout, outlineNames, specNodeKind, specStepGroups, SPEC_KIND_ICONS, type SpecSource } from '../../utils/spec-view'
 
@@ -35,7 +38,8 @@ import { cellText, decisionTableLayout, outlineNames, specNodeKind, specStepGrou
  * 一個語意規格節點的檢視（P1-26；11 §6）：唯讀（D9：規格內容由 Agent 透過 MCP 撰寫）。Rule 看得到 statement、錨點（連到哪份 Lifecycle 的
  * 哪個事件或狀態）和決策表；其他種類是它自己的欄位和關係。結構化的內文各有自己的元件（W-03i2）：Lifecycle 的模型檢查、狀態圖、折疊圖和
  * 可用事件表（`SpecLifecycleViews`），決策表的檢查結果和區域（`SpecDecisionCheck`），公式和 Predicate（`SpecDefinitions`）和它們在例子上的
- * 值（`SpecRuleExamples`），名詞的型別和被誰引用（`SpecNounType`），例子表（`SpecExamplesTable`）。
+ * 值（`SpecRuleExamples`），名詞的型別和被誰引用（`SpecNounType`），名詞和 Lifecycle 屬於誰、一開始和自己怎麼變（`SpecState`），Rule 的主張（`SpecClaims`），例子表
+ * （`SpecExamplesTable`）。
  *
  * 節點讀到之後，頁面可以放這個節點的 Review 留言串（`threads` slot，D422），slot 帶節點的種類和例子表的列；頁面另外提供留言 pin
  * （`useSpecThreadPins`，D435 (7)），標題旁和例子表每一列上的 pin 由它決定顯示和打開什麼。
@@ -157,7 +161,7 @@ type KeyedRef = Readonly<{ id: string; key: string }>
 const keyedRef = (value: unknown): KeyedRef => isJson(value) ? { id: str(value.id), key: str(value.key) } : { id: str(value), key: '' }
 /** 操作（D463）：`params` 和每個結果（照順序，順序是合成時的優先順序）。 */
 const operationParams = computed(() => kind.value === 'operation' && Array.isArray(data.value.params) ? data.value.params.map(keyedRef) : [])
-type OutcomeRow = Readonly<{ id: string; key: string; code: string; title: string; kind: string; environment: boolean; changes: readonly KeyedRef[]; returns: readonly KeyedRef[]; choices: readonly Readonly<KeyedRef & { fresh: boolean }>[]; events: readonly Readonly<{ lifecycle: Linked; event: KeyedRef; whenUnavailable: string }>[]; creates?: Linked }>
+type OutcomeRow = Readonly<{ id: string; key: string; code: string; title: string; kind: string; environment: boolean; changes: readonly KeyedRef[]; returns: readonly KeyedRef[]; choices: readonly Readonly<KeyedRef & { fresh: boolean }>[]; events: readonly Readonly<{ lifecycle: Linked; event: KeyedRef; whenUnavailable: string }>[]; creates?: Linked; whenExists: string }>
 const operationOutcomes = computed<readonly OutcomeRow[]>(() => {
 	if (kind.value !== 'operation' || !Array.isArray(data.value.outcomes)) return []
 	return data.value.outcomes.filter(isJson).map(outcome => ({
@@ -172,8 +176,11 @@ const operationOutcomes = computed<readonly OutcomeRow[]>(() => {
 		choices: Array.isArray(outcome.choices) ? outcome.choices.filter(isJson).map(choice => ({ ...keyedRef(choice.noun), fresh: choice.fresh === true })) : [],
 		events: Array.isArray(outcome.events) ? outcome.events.filter(isJson).map(event => ({ lifecycle: linked(str(event.lifecycleId)), event: keyedRef(event.event), whenUnavailable: str(event.whenUnavailable) })) : [],
 		...(typeof outcome.creates === 'string' ? { creates: linked(outcome.creates) } : {}),
+		whenExists: str(outcome.whenExists),
 	}))
 })
+/** 名詞和 Lifecycle 的「屬於誰」「一開始」「自己怎麼變」（17 §9.4）；都沒有時不顯示。 */
+const stateLayout = computed(() => kind.value === 'noun' || kind.value === 'lifecycle' ? specStateLayout(data.value, view.value?.initialUnknown === true) : undefined)
 const lifecycleSummary = computed(() => kind.value === 'lifecycle' && isJson(data.value.subject) ? str(data.value.subject.summary) : '')
 
 /** 錨點的一列：錨在 Lifecycle 上時 `target` 是 Lifecycle，錨在操作上（D463）時 `target` 是操作、`where` 是 `outcome`，`display` 是結果的 `key`；錨在名詞上（形狀）時 `target` 是名詞、`display` 是欄位。 */
@@ -648,6 +655,13 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
 
 
 
+        <!-- 名詞、Lifecycle：屬於誰、一開始、自己怎麼變（17 §9.4） -->
+        <SpecState
+          v-if="stateLayout"
+          :state="stateLayout"
+          :link-to="props.linkTo"
+          :title-of="id => names.get(id)?.title"
+        />
         <SpecNounType
           v-if="kind === 'noun'"
           :type="data.type"
@@ -849,6 +863,11 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
                 >
                   <bdi>{{ outcome.creates.title || outcome.creates.id }}</bdi>
                 </ULink>
+                <span
+                  v-if="outcome.whenExists"
+                  class="ms-2 text-muted"
+                  data-spec-outcome-when-exists
+                >{{ t('spec.node.operation.whenExists', { key: outcome.whenExists }) }}</span>
               </p>
             </li>
           </ol>
@@ -1039,6 +1058,17 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
           :link-to="props.linkTo"
           :reading="reading"
         />
+        <!-- Rule：主張，和性質排在一起（17 §9.4） -->
+        <SpecSection
+          v-if="kind === 'rule' && view.claims?.length && !folded"
+          name="rule-claims"
+          :title="t('spec.claims.title')"
+        >
+          <SpecClaims
+            :claims="view.claims"
+            :link-to="props.linkTo"
+          />
+        </SpecSection>
         <!-- Rule：效果把名詞改成什麼（D463） -->
         <SpecSection
           v-if="kind === 'rule' && view.effects?.length && !folded"

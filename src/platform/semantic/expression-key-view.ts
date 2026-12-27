@@ -2,6 +2,7 @@ import { formatExpressionUnit, normalizeExpressionUnit, type ExpressionUnit } fr
 
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, jsonValueNestingExceeds, type Diagnostic, type JsonObject, type JsonValue } from '../../domain/validation'
+import { CLAIM_CONDITIONS, CLAIM_INVALID, claimConditions, happensWith, isHappens, ruleClaims } from './claim-format'
 import { formulaValueType, listSourceText } from './expression-compile'
 import { EFFECT_INVALID, expressionTooDeep, isListEdit, isListMap, MAX_EXPRESSION_JSON_DEPTH, PROPERTY_INVALID, ruleDefinitions, ruleProperties, walkNode, walkPredicate, type DefinitionKind, type ExpressionReference, type StoredFormula } from './expression-format'
 import { droppedTypeNote, type ExpressionWorld, worldOutputs } from './expression-world'
@@ -26,6 +27,8 @@ import { NOUN_TYPE_INVALID, readableType, setElementType, asciiLower, enterItem,
  *   `set` 裡的 `{ field }` 讀的是同一個 list 名詞的欄位。性質不在名稱空間裡，`key` 只在這條 Rule 的性質之間唯一；`id` 沒寫時沿用這條 Rule
  *   裡同 `key` 的既有性質的 ID（ASCII 小寫比對），找不到時工具配發；性質的 ID 只和同一條 Rule 的元素對照（持有者範圍）。
  *
+ * - **主張**（`claims`，17 §2、§9.1；還沒有開放，{@link convertExpressions} 的 `claims`）：以 `key` 為 key，`id` 的規則和性質相同。`for` 寫名詞的名稱，條件照 Predicate 的寫法；
+ *   `{ happens }` 的 `operationId` 寫操作的 `key`、`with` 的 key 寫名詞的名稱、`outcome` 寫結果的 `key`（由 `batch.ts` 換），都可以寫 ID；讀取時 `outcome` 寫 ID，和效果的一樣。
  * - **錨點的 `assume`**（W-03g2，D368：寫法和性質的 `assume` 相同）：存在 Rule 的 `anchors` 裡，不在 `expression` 裡。寫入照下面引用和 enum 字面值的
  *   寫法（{@link convertAnchorAssume}，名稱看整批套用之後的 Workspace，先找這條 Rule 自己的定義），讀取照下面讀取的 key 檢視（{@link anchorAssumeKeyView}）。
  *
@@ -252,6 +255,11 @@ function typedParts(root: unknown, kind: DefinitionKind, base: string, declared:
 		if (Array.isArray(value.args)) value.args.forEach((item, index) => node(item, `${at}/args/${index}`, items, undefined))
 	}
 	const predicate = (value: unknown, at: string, items: ReachedItem | undefined): void => {
+		// 主張的 `{ happens }`（17 §2）：`with` 的每一項和那個參數比較。
+		if (isHappens(value)) {
+			for (const [noun, item] of happensWith(value)) node(item, jsonPointer(`${at}/happens/with`, noun), items, staticType({ noun }, items))
+			return
+		}
 		if (isRecord(value) && readsList(value)) {
 			predicate(value.holds, `${at}/holds`, enterItem(value, items))
 			return
@@ -281,7 +289,7 @@ const SET_OPS: ReadonlySet<string> = new Set(['union', 'intersect', 'difference'
 /** 看不出比較的另一邊時，「這個定義用到的 enum」：宣告的型別、引用的名詞（含 list 名詞的 enum 欄位）、引用的公式宣告的型別。 */
 function fallbackEnumValues(root: unknown, kind: DefinitionKind, declared: StoredNounType | undefined, lookup: TypeLookup): readonly EnumValue[] {
 	const references: ExpressionReference[] = []
-	const context = { definition: '', references, name: (_: ExpressionReference['kind'], id: string) => id }
+	const context = { definition: '', references, happens: true as const, name: (_: ExpressionReference['kind'], id: string) => id }
 	if (kind === 'formula') walkNode(root, '', context)
 	else walkPredicate(root, '', context)
 	const found: EnumValue[] = []
@@ -336,6 +344,17 @@ function pickCandidate(candidates: readonly Readonly<{ kind: string; id: string 
 	return candidates[0]!.id
 }
 
+/** 用這個名稱（ASCII 小寫比對，D341）的沒刪除的操作。 */
+const operationsNamed = (world: ExpressionWorld, name: string): readonly string[] => world.operations().filter(item => !item.deleted && typeof item.data.key === 'string' && nameMatch(item.data.key) === nameMatch(name)).map(item => item.id)
+
+/** 操作顯示的寫法：名稱寫回會解析回同一個操作時是名稱，否則是 ID。 */
+function operationShown(world: ExpressionWorld, id: string): string {
+	const key = world.operation(id)?.data.key
+	if (typeof key !== 'string') return id
+	const matches = operationsNamed(world, key)
+	return matches.length === 1 && matches[0] === id ? key : id
+}
+
 /** 名稱換成 ID 的函式：`kinds` 是接受的種類，換不到時記一筆診斷、回傳 undefined。 */
 type ResolveName = (kinds: readonly string[], name: string, at: string, what: string) => string | undefined
 
@@ -361,6 +380,8 @@ function writers(world: ExpressionWorld, lookup: TypeLookup, resolve: ResolveNam
 		const source = issues.length > reported ? undefined : listSourceOf(list, items)
 		return { list, ...(source ? { source } : {}) }
 	}
+	/** 存放的 ID → 寫的名稱：`{ record }` 的欄位（D498 (3)）和 `{ happens }` 的 `with`（17 §2），診斷的位置要換回寫的名稱。 */
+	const recordNames = new Map<string, string>()
 	const node = (value: unknown, at: string, items?: ReachedItem): unknown => {
 		if (!isRecord(value)) return value
 		if (Object.hasOwn(value, 'literal') && isRecord(value.literal)) {
@@ -447,6 +468,30 @@ function writers(world: ExpressionWorld, lookup: TypeLookup, resolve: ResolveNam
 	}
 	const predicate = (value: unknown, at: string, items?: ReachedItem): unknown => {
 		if (!isRecord(value)) return value
+		// 主張的 `{ happens }`（17 §2）：`operationId` 寫操作的名稱，`with` 的 key 寫名詞的名稱；`outcome` 寫 `key` 時由批次寫入換（`batch.ts`）。
+		if (isHappens(value) && isRecord(value.happens)) {
+			const { happens } = value
+			const written: Record<string, unknown> = { ...happens }
+			if (typeof happens.operationId === 'string' && !isUuidV7(happens.operationId)) {
+				const matches = operationsNamed(world, happens.operationId)
+				if (matches.length === 1) written.operationId = matches[0]
+				else issues.push(matches.length === 0
+					? { code: 'semantic.expression_ref_unresolved', path: `${at}/happens/operationId`, message: `operationId: ${JSON.stringify(happens.operationId)} is not the key of a live operation in this change set after this batch; write the key, tmp: alias or ID of the operation that was just called (17 §2).` }
+					: { code: 'semantic.expression_ref_ambiguous', path: `${at}/happens/operationId`, message: `operationId: ${JSON.stringify(happens.operationId)} is the key of more than one live operation (${matches.join(', ')}); write the ID (17 §2).` })
+			}
+			if (isRecord(happens.with)) {
+				const given: Record<string, unknown> = {}
+				for (const [name, item] of Object.entries(happens.with)) {
+					const itemAt = jsonPointer(`${at}/happens/with`, name)
+					const target = resolve(['noun'], name, itemAt, 'The param or choice in with') ?? name
+					if (Object.hasOwn(given, target)) issues.push({ code: CLAIM_INVALID, path: itemAt, message: `with names the noun ${target} more than once; each param or choice equals one value (17 §2).` })
+					if (target !== name) recordNames.set(target, name)
+					given[target] = node(item, itemAt, items)
+				}
+				written.with = given
+			}
+			return { ...value, happens: written }
+		}
 		if (referenceOnly(value) && typeof value.predicate === 'string') return { predicate: resolve(['predicate'], value.predicate, `${at}/predicate`, 'The predicate reference') ?? value.predicate, ...runOf(value) }
 		// `forall`、`exists`（D467 (3)）。
 		if (readsList(value)) {
@@ -461,8 +506,7 @@ function writers(world: ExpressionWorld, lookup: TypeLookup, resolve: ResolveNam
 		return copy
 	}
 	// enum 字面值的傳輸值：先看比較的另一邊是哪個 enum（引用已經換成 ID），看不出來時才在這個定義用到的 enum 裡找。
-	// `{ record }`（D498 (3)）的 key 看它放進去的 `record` 換成欄位 ID；換過的名稱記在 `recordNames`，診斷的位置要換回寫的名稱。
-	const recordNames = new Map<string, string>()
+	// `{ record }`（D498 (3)）的 key 看它放進去的 `record` 換成欄位 ID；換過的名稱記在 `recordNames`。
 	const resolveByType = (converted: unknown, kind: DefinitionKind, bodyAt: string, declared: StoredNounType | undefined, what: string, items?: ReachedItem): void => {
 		let fallback: readonly EnumValue[] | undefined
 		const { literals, records } = typedParts(converted, kind, bodyAt, declared, lookup, items)
@@ -540,12 +584,13 @@ function typeNames(type: unknown, path: string, nounByName: (name: string) => st
 
 /**
  * 把這一批的 key 檢視換成存放的形式。`world` 是整批套用之後的 Workspace（這些 Rule 的 `expression` 已經拿掉）；`newId` 配發元素 ID；`taken`
- * 回答明寫的 `id` 是不是別的資源或元素正在用。
+ * 回答明寫的 `id` 是不是別的資源或元素正在用。`claims` 是主張開放了沒有（17 §9.1）：沒有時照原樣留著，由內容檢查整個拒絕。
  */
-export function convertExpressions(pending: readonly PendingExpression[], world: ExpressionWorld, newId: () => string, taken: TakenIds = () => undefined): readonly ExpressionConversion[] {
+export function convertExpressions(pending: readonly PendingExpression[], world: ExpressionWorld, newId: () => string, taken: TakenIds = () => undefined, claims = false): readonly ExpressionConversion[] {
 	// 第一輪：每條 Rule 的定義配發 ID，登記這一批的名稱。
 	const assigned = new Map<string, Assigned[]>()
 	const assignedProperties = new Map<string, AssignedProperty[]>()
+	const assignedClaims = new Map<string, AssignedProperty[]>()
 	const batchNames = new Map<string, Assigned[]>()
 	const issuesOf = new Map<string, Diagnostic[]>()
 	const takenInBatch = new Map<string, string>()
@@ -556,26 +601,29 @@ export function convertExpressions(pending: readonly PendingExpression[], world:
 		assigned.set(item.rule, list)
 		const propertyList: AssignedProperty[] = []
 		assignedProperties.set(item.rule, propertyList)
+		const claimList: AssignedProperty[] = []
+		assignedClaims.set(item.rule, claimList)
 		if (!isRecord(item.input)) continue
 		const existing = ruleDefinitions(item.existing)
 		const owned = Object.hasOwn(item, 'owned') ? ruleDefinitions(item.owned) : existing
-		// 性質（W-03g2，D361）：不在名稱空間裡，ID 是持有者範圍（只和同一條 Rule 的元素對照，由內容檢查做）。
-		if (isRecord(item.input.properties)) {
-			const before = ruleProperties(item.existing)
-			for (const [key, value] of Object.entries(item.input.properties)) {
-				const at = jsonPointer(jsonPointer(item.path, 'properties'), key)
+		// 性質（W-03g2，D361）和主張（17 §9.1）：不在名稱空間裡，ID 是持有者範圍（只和同一條 Rule 的元素對照，由內容檢查做）。
+		for (const [section, code, before, assignedList] of [['properties', PROPERTY_INVALID, ruleProperties(item.existing), propertyList], ['claims', CLAIM_INVALID, ruleClaims(item.existing), claimList]] as const) {
+			const map = item.input[section]
+			if (!isRecord(map) || (section === 'claims' && !claims)) continue
+			for (const [key, value] of Object.entries(map)) {
+				const at = jsonPointer(jsonPointer(item.path, section), key)
 				if (!isRecord(value)) {
-					propertyList.push({ id: newId(), key, at, value: {} })
+					assignedList.push({ id: newId(), key, at, value: {} })
 					continue
 				}
 				let id: string
-				if (value.id === undefined) id = before.find(element => asciiLower(element.key) === asciiLower(key) && !propertyList.some(other => other.id === element.id))?.id ?? newId()
+				if (value.id === undefined) id = before.find(element => asciiLower(element.key) === asciiLower(key) && !assignedList.some(other => other.id === element.id))?.id ?? newId()
 				else if (typeof value.id === 'string' && isUuidV7(value.id)) id = value.id
 				else {
-					issues.push({ code: PROPERTY_INVALID, path: jsonPointer(at, 'id'), message: `${JSON.stringify(value.id)} is not an element ID: element IDs are lowercase UUIDv7 (D57); leave id out to have the tool assign one (D134).` })
+					issues.push({ code, path: jsonPointer(at, 'id'), message: `${JSON.stringify(value.id)} is not an element ID: element IDs are lowercase UUIDv7 (D57); leave id out to have the tool assign one (D134).` })
 					id = newId()
 				}
-				propertyList.push({ id, key, at, value })
+				assignedList.push({ id, key, at, value })
 			}
 		}
 		for (const [section, kind] of SECTIONS) {
@@ -681,7 +729,8 @@ export function convertExpressions(pending: readonly PendingExpression[], world:
 		const issues = issuesOf.get(item.rule)!
 		const list = assigned.get(item.rule)!
 		const propertyList = assignedProperties.get(item.rule)!
-		const keyOfId = new Map([...list, ...propertyList].map(entry => [entry.id, entry.key]))
+		const claimList = assignedClaims.get(item.rule)!
+		const keyOfId = new Map([...list, ...propertyList, ...claimList].map(entry => [entry.id, entry.key]))
 		// 性質的 `followUp`：存放的 key 是名詞和欄位的 ID，診斷的位置換回寫的名稱。
 		const followUpNames = new Map<string, Map<string, Readonly<{ name: string; fields: Map<string, string> }>>>()
 		const keyPath = (pointer: string): string => {
@@ -698,7 +747,7 @@ export function convertExpressions(pending: readonly PendingExpression[], world:
 					segments[3] = written(noun.name)
 				}
 			}
-			for (let index = 2; index < segments.length - 1; index++) if (segments[index] === 'record' && recordNames.has(segments[index + 1]!)) segments[index + 1] = written(recordNames.get(segments[index + 1]!)!)
+			for (let index = 2; index < segments.length - 1; index++) if ((segments[index] === 'record' || segments[index] === 'with') && recordNames.has(segments[index + 1]!)) segments[index + 1] = written(recordNames.get(segments[index + 1]!)!)
 			if (segments.length >= 2 && keyOfId.has(segments[1]!)) segments[1] = written(keyOfId.get(segments[1]!)!)
 			return `${prefix}${segments.join('/')}`
 		}
@@ -842,6 +891,28 @@ export function convertExpressions(pending: readonly PendingExpression[], world:
 			}
 			properties[entry.id] = element as JsonObject
 		}
+		// 主張（17 §2、§9.1）：`for` 的名詞寫名稱，條件是 Predicate。
+		const stated: Record<string, JsonObject> = {}
+		for (const entry of claimList) {
+			const { id: _id, ...rest } = entry.value
+			void _id
+			const element: Record<string, unknown> = { key: entry.key, ...rest }
+			if (Array.isArray(rest.for)) element.for = rest.for.map((noun, index) => typeof noun === 'string' ? resolve(['noun'], noun, `${entry.at}/for/${index}`, 'The noun in for') ?? noun : noun)
+			for (const field of claimConditions(rest)) {
+				const at = `${entry.at}/${field}`
+				// 太深的條件先拒絕：下面的轉換是遞迴的（N1）。
+				if (jsonValueNestingExceeds(rest[field], MAX_EXPRESSION_JSON_DEPTH)) {
+					issues.push({ ...expressionTooDeep(at), code: CLAIM_INVALID })
+					continue
+				}
+				element[field] = predicate(rest[field], at)
+				const found = issues.length
+				resolveByType(element[field], 'predicate', at, undefined, 'claim')
+				// `with` 的 key 已經換成 ID，位置換回寫的名稱。
+				issues.push(...issues.splice(found).map(issue => ({ ...issue, path: keyPath(issue.path) })))
+			}
+			stated[entry.id] = element as JsonObject
+		}
 		// 效果（D463）：`set` 照性質的 `followUp` 換；`outcome` 寫結果的 `key` 時由批次寫入照這條 Rule 的 `effect` 錨點換（`batch.ts`）。
 		const effects = Array.isArray(item.input.effects)
 			? item.input.effects.map((effect, position) => {
@@ -858,6 +929,7 @@ export function convertExpressions(pending: readonly PendingExpression[], world:
 		for (const key of Object.keys(item.input)) {
 			if (key === 'effects') expression.effects = (effects ?? item.input.effects) as JsonValue
 			else if (key === 'properties') expression.properties = isRecord(item.input.properties) ? properties : item.input.properties as JsonValue
+			else if (key === 'claims') expression.claims = isRecord(item.input.claims) && claims ? stated : item.input.claims as JsonValue
 			else if (key === 'formulas') expression.formulas = isRecord(item.input.formulas) ? formulas : item.input.formulas as JsonValue
 			else if (key === 'predicates') expression.predicates = isRecord(item.input.predicates) ? predicates : item.input.predicates as JsonValue
 			else expression[key] = item.input[key] as JsonValue
@@ -895,6 +967,15 @@ function readers(expression: unknown, world: ExpressionWorld) {
 			const literal: Record<string, unknown> = { ...value.literal }
 			if (isRecord(literal.unit)) literal.unit = formatExpressionUnit(literal.unit as ExpressionUnit)
 			return { ...value, literal }
+		}
+		// 主張的 `{ happens }`（17 §2）：操作和 `with` 的名詞寫名稱；`outcome` 寫 ID（和效果的一樣，寫入也收 ID）。
+		if (isHappens(value) && isRecord(value.happens)) {
+			const { happens } = value
+			return { ...value, happens: {
+				...happens,
+				...(typeof happens.operationId === 'string' ? { operationId: operationShown(world, happens.operationId) } : {}),
+				...(isRecord(happens.with) ? { with: Object.fromEntries(Object.entries(happens.with).map(([noun, item]) => [name(noun, ['noun']), node(item, items)])) } : {}),
+			} }
 		}
 		if (referenceOnly(value)) {
 			for (const kind of ['noun', 'formula', 'predicate'] as const) if (typeof value[kind] === 'string') return { [kind]: name(value[kind] as string, [kind]), ...runOf(value) }
@@ -1021,6 +1102,25 @@ export function ruleExpressionKeyView(expression: unknown, world: ExpressionWorl
 				map[Object.hasOwn(map, property.key) ? property.id : property.key] = view as JsonObject
 			}
 			out.properties = map
+		}
+	}
+	// 主張（17 §2、§9.1）：`for` 的名詞和條件照引用的規則寫名稱或 ID。
+	if (Object.hasOwn(expression, 'claims')) {
+		if (!isRecord(expression.claims)) out.claims = expression.claims as JsonValue
+		else {
+			const map: JsonObject = {}
+			for (const { id, key, claim } of ruleClaims(expression)) {
+				const { key: _key, ...rest } = claim as Record<string, unknown>
+				void _key
+				const view: Record<string, unknown> = { id }
+				for (const [field, item] of Object.entries(rest)) {
+					if ((CLAIM_CONDITIONS as readonly string[]).includes(field)) view[field] = jsonValueNestingExceeds(item, MAX_EXPRESSION_JSON_DEPTH) ? item : shown(item, 'predicate', undefined)
+					else if (field === 'for' && Array.isArray(item)) view.for = item.map(noun => typeof noun === 'string' ? name(noun, ['noun']) : noun)
+					else view[field] = item
+				}
+				map[Object.hasOwn(map, key) ? id : key] = view as JsonObject
+			}
+			out.claims = map
 		}
 	}
 	return out
