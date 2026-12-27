@@ -376,7 +376,7 @@ async function absentReported(world: ExpressionWorld, subject: EffectResultSubje
 		const asked = effectValueSubjects(world, rule).find(item => item.effect.index === effect.index && item.outcome === subject.outcome)
 		if (!asked) continue
 		const { verdict, tied, failed } = await checkEffectValues(world, asked, lifecycles)
-		if (verdict.status === 'counterexample' || tied?.verdict.status === 'counterexample' || (failed?.verdict.status === 'counterexample' && !failed.elsewhere)) return true
+		if (verdict.status === 'counterexample' || tied?.verdict.status === 'counterexample' || failed?.verdict.status === 'counterexample') return true
 	}
 	return false
 }

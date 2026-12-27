@@ -31,8 +31,15 @@ const operation = (changes: readonly string[]): SemanticOperation => ({ op: 'cre
 const effect = (set: Json) => rule('effect', { anchors: [{ operationId: 'go', kind: 'effect', outcome: 'done' }], expression: { effects: [{ outcome: 'done', set }] } })
 const requires = (predicate: unknown) => rule('requires', { anchors: [{ operationId: 'go', kind: 'condition', outcome: 'refused', predicate: 'requires' }], expression: { predicates: { requires: { predicate } } } })
 const shareFormula = rule('shareRule', { expression: { formulas: { share: { type: range(0, 6), expression: SHARE } } } })
+const SPARE = noun('spare', range(0, 2, { optional: true }))
+/** 兩個成功結果，沒有決策表決定是哪一個：不知道選到的是不是 done。 */
+const UNDECIDED = { op: 'create', kind: 'operation', alias: 'tmp:go', data: { key: 'go', title: 'go', outcomes: [{ key: 'done', code: 'DONE', title: 'done', kind: 'success', changes: ['last'] }, { key: 'other', code: 'OTHER', title: 'other', kind: 'success' }] } } as SemanticOperation
 const LINES = noun('lines', { type: 'list', identity: 'line', maxItems: 2, fields: [{ key: 'line', title: 'line', type: range(1, 9) }, { key: 'amount', title: 'amount', type: range(0, 6) }, { key: 'parts', title: 'parts', type: range(0, 2) }] })
 
+/** 兩個運算元的兩種順序。 */
+const BOTH_WAYS = (a: unknown, b: unknown) => [[a, b], [b, a]]
+/** 十個公式，各自有一組輸入除以 0。 */
+const MANY = Array.from({ length: 10 }, (_, at) => rule(`many${at}`, { expression: { formulas: { [`many${at}`]: { type: range(0, 6), expression: over(int(6), op('sub', n('last'), int(at % 6))) } } } }))
 /** 在 `tmp:<alias>` 上的建議性診斷。 */
 async function found(alias: string, ...operations: readonly SemanticOperation[]) {
 	const { list, ...rest } = await checked(alias, ...operations)
@@ -77,6 +84,7 @@ describe('a division written directly in an effect (D540)', () => {
 	it.each([
 		['a condition refuses those inputs', [operation(['last']), requires(some), effect({ last: SHARE })]],
 		['the effect tests the divisor first', [operation(['last']), effect({ last: guarded(SHARE) })]],
+		['a value that may be missing is tested before it is the divisor', [SPARE, operation(['last']), effect({ last: { op: 'if', condition: op('isPresent', n('spare')), then: { op: 'if', condition: op('gt', n('spare'), int(0)), then: over(int(6), n('spare')), else: int(0) }, else: int(0) } })]],
 		['the divisor is a fixed number', [operation(['last']), effect({ last: over(COUNT, int(2)) })]],
 		['the divisor is never zero', [noun('groups', range(1, 3)), operation(['last']), effect({ last: over(int(6), n('groups')) })]],
 	])('is not reported when %s', async (_, operations) => {
@@ -84,13 +92,58 @@ describe('a division written directly in an effect (D540)', () => {
 	})
 
 	it('is not settled when only inputs that may select the outcome fail', async () => {
-		// 兩個成功結果，沒有決策表決定是哪一個：不知道選到的是不是 done。
-		const undecided = { op: 'create', kind: 'operation', alias: 'tmp:go', data: { key: 'go', title: 'go', outcomes: [{ key: 'done', code: 'DONE', title: 'done', kind: 'success', changes: ['last'] }, { key: 'other', code: 'OTHER', title: 'other', kind: 'success' }] } } as SemanticOperation
-		const { own } = await found('effect', undecided, effect({ last: SHARE }))
+		const { own } = await found('effect', UNDECIDED, effect({ last: SHARE }))
 		expect(own.map(item => [item.code, item.kind])).toEqual([['effect.value_check_incomplete', 'checkIncomplete']])
 		expect(own[0]!.message).toContain('no decision table decides between the success outcomes')
 		expect(own[0]!.message).toContain('it divides by zero for')
-		expect((await found('effect', undecided, effect({ last: guarded(SHARE) }))).own).toEqual([])
+		expect((await found('effect', UNDECIDED, effect({ last: guarded(SHARE) }))).own).toEqual([])
+		// 先讀到沒有給的值也一樣說，沒有給的值那一種照舊不看這些輸入（D498）。
+		for (const args of BOTH_WAYS(SHARE, op('add', n('spare'), int(1)))) {
+			const { own } = await found('effect', SPARE, UNDECIDED, effect({ last: op('min', ...args) }))
+			expect(own.map(item => [item.code, item.kind])).toEqual([['effect.value_check_incomplete', 'checkIncomplete']])
+			expect(own[0]!.message).toContain('it divides by zero for')
+		}
+	})
+
+	it.each<readonly [string, readonly SemanticOperation[], readonly string[], readonly Json[], readonly string[]]>([
+		// 公式求不出值的輸入，和自己寫的除法求不出值的輸入，是同一組。
+		['a formula that fails on the same inputs, in another noun', [shareFormula, noun('other', range(0, 6))], ['last', 'other'], [{ last: SHARE, other: { formula: 'share' } }, { other: SHARE, last: { formula: 'share' } }], ['effect.evaluation_failure']],
+		['a formula that fails, in the other branch', [shareFormula], ['last'], [{ last: { op: 'if', condition: op('eq', n('last'), int(0)), then: { formula: 'share' }, else: SHARE } }, { last: { op: 'if', condition: op('neq', n('last'), int(0)), then: SHARE, else: { formula: 'share' } } }], ['effect.evaluation_failure']],
+		['a value that is not given', [SPARE], ['last'], BOTH_WAYS(SHARE, op('add', n('spare'), int(1))).map(args => ({ last: op('min', ...args) })), ['effect.evaluation_failure', 'effect.value_absent']],
+		['a formula that is always out of its range', [rule('big', { expression: { formulas: { big: { type: range(9, 9), expression: COUNT } } } })], ['last'], BOTH_WAYS(SHARE, { formula: 'big' }).map(args => ({ last: op('min', ...args) })), ['effect.evaluation_failure']],
+		['many formulas that each fail', MANY, ['last'], BOTH_WAYS(SHARE, op('max', ...MANY.map((_, at) => ({ formula: `many${at}` })))).map(args => ({ last: op('min', ...args) })), ['effect.evaluation_failure']],
+		['a Predicate that fails', [rule('risky', { expression: { predicates: { risky: { predicate: op('gte', SHARE, int(3)) } } } })], ['last'], [{ last: { op: 'if', condition: op('all', op('gte', n('last'), int(7)), { predicate: 'risky' }), then: int(1), else: SHARE } }, { last: { op: 'if', condition: { predicate: 'risky' }, then: SHARE, else: SHARE } }], ['effect.evaluation_failure']],
+	])('is reported next to %s, however it is written', async (_, more, changes, ways, expected) => {
+		for (const set of ways) {
+			const { own, ids } = await found('effect', ...more, operation(changes), effect(set))
+			expect(codes(own).sort()).toEqual(expected)
+			expect(own.find(item => item.code === 'effect.evaluation_failure')!.sampling!.inputs).toMatchObject({ [ids['tmp:count']!]: '0' })
+		}
+	})
+
+	it('is reported after a noun that never has its value', async () => {
+		// 條件只讓沒有給的過：讀它的名詞一定沒有值，另一個名詞的除法還是要說。名詞照 ID 的順序看，所以兩個都試。
+		const two = [SPARE, noun('other', range(0, 6)), operation(['last', 'other']), requires(op('not', op('isPresent', n('spare'))))]
+		for (const set of [{ last: SHARE, other: n('spare') }, { other: SHARE, last: n('spare') }])
+			expect(codes((await found('effect', ...two, effect(set))).own).sort()).toEqual(['effect.evaluation_failure', 'effect.value_absent'])
+	})
+
+	it('is reported for a divisor that is written as 0', async () => {
+		expect(codes((await found('effect', operation(['last']), effect({ last: over(int(6), int(0)) }))).own)).toEqual(['effect.evaluation_failure'])
+	})
+
+	it('looks at the values that the system may pick, not at others', async () => {
+		// `last` 由系統選，選的條件讓它一定大於 0；放寬成可以是 0 時才會除以 0。
+		const picks = (least: number) => [
+			noun('kept', range(0, 6)),
+			{ op: 'create', kind: 'operation', alias: 'tmp:go', data: { key: 'go', title: 'go', outcomes: [{ key: 'done', code: 'DONE', title: 'done', kind: 'success', changes: ['kept'], choices: ['last'] }] } } as SemanticOperation,
+			rule('limit', { anchors: [{ operationId: 'go', kind: 'choice', outcome: 'done', predicate: 'limit' }], expression: { predicates: { limit: { predicate: op('gte', n('last'), int(least)) } } } }),
+			effect({ kept: over(int(6), n('last')) }),
+		]
+		expect((await found('effect', ...picks(1))).own).toEqual([])
+		const { own, ids } = await found('effect', ...picks(0))
+		expect(codes(own)).toEqual(['effect.evaluation_failure'])
+		expect(own[0]!.sampling!.inputs).toMatchObject({ [ids['tmp:last']!]: '0' })
 	})
 
 	it('is not settled, once, when it is not known which inputs select the outcome', async () => {
@@ -138,7 +191,7 @@ describe('a division written directly in an assume (D540)', () => {
 	it('is reported for a property, because those inputs are left out without a word', async () => {
 		const { own, ids } = await found('p', property(enough))
 		expect(own.map(item => [item.code, item.kind])).toEqual([['property.evaluation_failure', 'unfinished']])
-		expect(own[0]!.sampling).toMatchObject({ claim: 'property', inputs: { [ids['tmp:count']!]: '0' } })
+		expect(own[0]!.sampling).toMatchObject({ claim: 'defined', inputs: { [ids['tmp:count']!]: '0' } })
 		expect(own[0]!.message).toContain('it divides by zero')
 		expect((await found('p', property(op('all', some, enough)))).own).toEqual([])
 		// 公式自己報。
@@ -166,6 +219,46 @@ describe('a division written directly in an assume (D540)', () => {
 		const { own } = await found('inv', ...anchored(enough))
 		expect(own.map(item => [item.code, item.kind, item.path]).filter(([code]) => code !== 'anchor.sampling_incomplete')).toEqual([['anchor.evaluation_failure', 'unfinished', '/anchors/0/assume']])
 		expect(codes((await found('inv', ...anchored(op('all', some, enough)))).own)).not.toContain('anchor.evaluation_failure')
+	})
+})
+
+describe('an assume next to something else that fails (D540)', () => {
+	const property = (assume: unknown) => rule('p', { expression: { properties: { p: { assume, holds: op('lte', COUNT, int(2)) } } } })
+	const enough = op('gte', SHARE, int(3))
+
+	it.each<readonly [string, readonly SemanticOperation[], readonly unknown[], readonly string[]]>([
+		['a formula that fails, in the other branch', [shareFormula], [op('gte', { op: 'if', condition: op('eq', n('last'), int(0)), then: { formula: 'share' }, else: SHARE }, int(3))], ['property.evaluation_failure']],
+		['a value that is not given', [SPARE], BOTH_WAYS(SHARE, op('add', n('spare'), int(1))).map(args => op('gte', op('min', ...args), int(1))), ['property.evaluation_failure', 'property.value_absent']],
+		['many formulas that each fail', MANY, BOTH_WAYS(enough, op('gte', op('max', ...MANY.map((_, at) => ({ formula: `many${at}` }))), int(-99))).map(args => op('all', ...args)), ['property.evaluation_failure']],
+	])('is reported next to %s, however it is written', async (_, more, ways, expected) => {
+		for (const assume of ways) {
+			const { own, ids } = await found('p', ...more, property(assume))
+			expect(codes(own).sort()).toEqual(expected)
+			expect(own.find(item => item.code === 'property.evaluation_failure')!.sampling!.inputs).toMatchObject({ [ids['tmp:count']!]: '0' })
+		}
+	})
+
+	it('is not settled when too few inputs were looked at, for a property and an anchor', async () => {
+		// 每一組輸入都超過求值的上限：性質自己的檢查也沒有查完時只列一筆，錨點也是。
+		const huge = noun('huge', { type: 'integer', min: '10' })
+		let power: unknown = n('huge')
+		for (let at = 0; at < 10; at++) power = op('mul', power, power)
+		const never = op('all', op('gte', power, int(0)), enough)
+		const { own } = await found('p', huge, property(never))
+		expect(own.map(item => [item.code, item.kind])).toEqual([['property.sampling_incomplete', 'checkIncomplete']])
+	})
+
+	it('takes the outputs of a decision table from the table (D542)', async () => {
+		// 表給的 `by` 一定不是 0；改成會給 0 時，附的是表的輸入。
+		const table = (zero: number) => [
+			noun('by', range(0, 6)),
+			rule('pick', { decisionTable: { key: 'pick', inputs: ['count'], outputs: [{ key: 'by', type: range(0, 6) }], hitPolicy: 'unique', rules: [{ key: 'none', when: { count: '0' }, then: { by: String(zero) } }, { key: 'some', when: { count: { gte: '1' } }, then: { by: '2' } }] } }),
+		]
+		const assume = op('gte', over(int(6), { output: 'pick.by' }), int(3))
+		expect(codes((await found('p', ...table(1), property(assume))).own)).not.toContain('property.evaluation_failure')
+		const { own, ids } = await found('p', ...table(0), property(assume))
+		expect(codes(own)).toContain('property.evaluation_failure')
+		expect(own.find(item => item.code === 'property.evaluation_failure')!.sampling!.inputs).toMatchObject({ [ids['tmp:count']!]: '0' })
 	})
 })
 

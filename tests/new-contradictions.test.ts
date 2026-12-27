@@ -458,6 +458,35 @@ describe('a target branch where some inputs have no value (D539)', () => {
 	}, 60_000)
 })
 
+describe('an assume whose own division was not settled on the target branch (D540)', () => {
+	/** 次數很高、沒有整數解也證不出來：除數會不會是 0 沒有查完。 */
+	const power = (() => {
+		let value: unknown = { noun: 'amount' }
+		for (let at = 0; at < 9; at++) value = op('mul', value, value)
+		return value
+	})()
+	const assume = (key: string) => op('all', op('gte', { ...op('div', int('6'), op('sub', power, op('add', op('mul', int('3'), op('mul', { noun: key }, { noun: key })), int('2')))), scale: 0, rounding: 'floor' }, int('-6')), op('lte', { noun: key }, int('50000')))
+	const nouns = [noun('amount', { type: 'integer' }), noun('limit', range('100000')), noun('limit2', range('100000'))]
+	const lamp: SemanticOperation = { op: 'create', kind: 'lifecycle', alias: 'tmp:lamp', data: keyViewOf({ subject: { title: '燈', summary: '開關燈' }, model: { kind: 'fsm', id: 'lamp', initial: 'off', states: { off: { on: { turnOn: 'on' } }, on: { on: { turnOff: 'off' } } } } }) as JsonObject }
+	const property = (key: string, most: string): Data => ({ expression: { properties: { small: { assume: assume(key), holds: op('lte', { noun: key }, int(most)) } } } })
+	const anchor = (key: string, most: string): Data => ({ anchors: [{ lifecycleId: 'tmp:lamp', state: 'on', kind: 'invariant', predicate: 'small', assume: assume(key) }], expression: { predicates: { small: { predicate: op('lte', { noun: key }, int(most)) } } } })
+
+	it.each<readonly [string, string, (key: string, most: string) => Data, readonly SemanticOperation[]]>([
+		['a property', 'property.counterexample', property, []],
+		['an anchor with an assume', 'anchor.assume_counterexample', anchor, [lamp]],
+	])('does not hide a new counterexample: %s', async (_, code, claim, more) => {
+		const indexes = await sides([...nouns, ...more, rule('tmp:r', claim('limit', '60000'))], [{ kind: 'rule', alias: 'tmp:r', data: (data, ids) => {
+			const { expression, anchors } = claim('limit2', '40000')
+			return { ...data, expression, ...(anchors ? { anchors: (anchors as Data[]).map(item => ({ ...item, lifecycleId: ids['tmp:lamp'] })) } : {}) }
+		} }])
+		// 前提：目標分支沒有查完的只有除法，主張寫的是有沒有值。
+		const before = (await validateDerivedIndex(indexes.base)).filter(item => item.kind === 'checkIncomplete' && item.sampling)
+		expect(before.length).toBeGreaterThan(0)
+		expect(before.map(item => item.sampling!.claim)).toEqual(before.map(() => 'defined'))
+		expect((await merged(indexes)).contradictions.map(item => item.code)).toEqual([code])
+	}, 120_000)
+})
+
 describe('a property or an assume that reads the output of a decision table (D542)', () => {
 	/** `count` 到 4 是 name、不能改；5 以上是 plain、可以改。`both` 時 5 以上改成 name，兩個就會一起出現。 */
 	const table = (kind: 'apart' | 'both' | 'gap') => ({ key: 'pick', inputs: ['count'], outputs: [{ key: 'by', type: { type: 'enum', values: ['name', 'plain'] } }, { key: 'edit', type: { type: 'boolean' } }], hitPolicy: 'unique', rules: [

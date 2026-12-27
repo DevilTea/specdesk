@@ -30,6 +30,8 @@ type OpenPart = Readonly<{ why: string; asks: readonly AskedProperty[]; whole?: 
 
 export type TableOutputs = Readonly<{
 	closure: Closure
+	/** 只有前提：看的是哪些輸入（排除求不出和不會發生的）。 */
+	inside: unknown
 	/** 加上前提的性質：排除求不出和不會發生的輸入，`holds` 不管第二組輸入求不出的。 */
 	property: AskedProperty
 	compile: (extra: Readonly<{ predicates?: Readonly<Record<string, unknown>>; properties?: Readonly<Record<string, unknown>> }>) => CompiledExpressions
@@ -95,6 +97,7 @@ export async function tableOutputs(world: ExpressionWorld, asked: AskedProperty,
 	const loose = ids.map(id => facts.get(id)!.free).find(item => item !== undefined)
 	return {
 		closure,
+		inside: allOf(inside),
 		property,
 		compile: extra => compileDefinitions(world, closure, undefined, { ...extra, predicates: { ...(after === undefined ? {} : { [UNDECIDED_AFTER]: after.predicate }), ...extra.predicates }, computed }),
 		open,

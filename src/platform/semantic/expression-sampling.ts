@@ -10,13 +10,12 @@ import { runClaim } from './claim-runner'
 import { claimJob } from './claim-slice'
 import { checkClaimResult, mayDivideByZero, mayLackValue, mayTie, proveClaim, type ProofFailure } from './expression-check'
 import { ANCHOR_ASSUME_NAME, closureOf, compileAnchorAssume, compileDefinitions, computedFollowUps, inputsBack, show, shownMessage, type Closure } from './expression-compile'
-import { resizedLists, valueGiven } from './effect-values'
+import { resizedLists } from './effect-values'
 import { walkNode, walkPredicate, walkProperty, type ExpressionReference } from './expression-format'
 import { itemStart, mayLack, valuePath } from './noun-type'
 import { formulaValueType, worldTypes, type ExpressionWorld, type WorldDefinition, type WorldProperty } from './expression-world'
 import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
-import { answered } from './list-map'
-import { allOf, FALSE, TRUE } from './stored-conditions'
+import { FALSE, TRUE } from './stored-conditions'
 import type { LifecycleDomainResolver } from './decision-table-check'
 import { doubtful, openInputs, readsOutputs, tableOutputs, type TableOutputs } from './table-outputs'
 
@@ -250,9 +249,9 @@ function compute(world: ExpressionWorld, id: string, tables?: TableOutputs): Def
 		else if (tied.unsettled !== undefined && !findings.some(finding => finding.code === 'property.sampling_incomplete')) {
 			findings.push({ level: 'advisory', kind: 'checkIncomplete', code: 'property.sampling_incomplete', path: subject.element.path, message: `Whether this property ${TIED_READ} was not settled: ${tied.unsettled} (11 §6, D498).`, sampling: { claim: 'defined', property: subject.id } })
 		}
-		const assumed = isRecord(subject.element.property) ? assumeFailure(world, subject.element.property.assume) : { cost: 0 }
+		const assumed = isRecord(subject.element.property) ? assumeFailure(world, subject.element.property.assume, tables) : { cost: 0 }
 		cost += assumed.cost
-		const failing = assumeFailureFinding(world, assumed, 'property', subject.element.path, { claim: 'property', property: subject.id })
+		const failing = assumeFailureFinding(world, assumed, 'property', subject.element.path, { property: subject.id })
 		if (failing && !(failing.kind === 'checkIncomplete' && findings.some(finding => finding.code === failing.code))) findings.push(failing)
 		return { id, claims: { property: verdict }, branches: [], findings, cost }
 	}
@@ -470,81 +469,48 @@ export type UndefinedParts = Readonly<{ self: string; change: (noun: string) => 
 const PROPERTY_PARTS: UndefinedParts = { self: 'its holds', change: noun => `the followUp of ${noun}` }
 
 /** 性質為什麼求不出值：在哪個公式、Predicate 或性質自己的哪一部分，和是哪一種。 */
-/** 求不出值的輸入由誰報：`definition` 是自己會報的公式或 Predicate；自己讀到沒有的值和並列另外問、另外報（D498），是空的。沒有別人報時是 undefined。 */
-export type UndefinedElsewhere = Readonly<{ definition?: string }>
-export function undefinedElsewhere(world: ExpressionWorld, diagnostic: ExpressionDiagnostic | undefined): UndefinedElsewhere | undefined {
-	const owner = diagnostic && ownerOf(diagnostic.path)
-	if (owner !== undefined) return reportsUndefined(world, owner) ? { definition: owner } : undefined
-	return diagnostic?.code === QUESTIONS.absent.code || diagnostic?.code === QUESTIONS.tied.code ? {} : undefined
-}
-
-/** 自己會報的定義最多避開幾個。 */
-const MAX_AVOIDED = 8
-/**
- * 先遇到的是別的定義、它自己會報時，把那個定義求不出值的輸入排除掉再問一次，寫的順序才不影響報不報：前提求不出值的輸入不算，所以加一個讀它、求得出來就一定成立的條件。`avoided` 是已經加的；
- * 多加了一個時是新的前提，加不了時是 undefined。排除之後沒有找到的（包括沒有查完）不報：那個定義已經報了，改好之後會重問。
- */
-export function avoidUndefined(world: ExpressionWorld, { definition }: UndefinedElsewhere, avoided: Map<string, unknown>): unknown {
-	const element = definition === undefined || avoided.has(definition) || avoided.size === MAX_AVOIDED ? undefined : world.definition(definition)?.element
-	const type = element?.formula && formulaValueType(world, element.formula)
-	if (definition === undefined || !element || (element.formula && !type)) return undefined
-	avoided.set(definition, !type
-		? answered({ predicate: definition })
-		: type.type === 'list'
-			? answered({ op: 'gte', args: [{ op: 'count', list: { formula: definition } }, { literal: { type: 'integer', value: '0' } }] })
-			: allOf(valueGiven(type, { formula: definition })))
-	return allOf([...avoided.values()])
-}
-
-/** `assume` 直接寫的除法求不出值（D540）：`found` 是一組求不出的輸入；`unsettled` 是沒有查完的原因。 */
-export type AssumeFailure = Readonly<{ found?: Readonly<{ inputs: SampledInputs; minimal: boolean; found: 'proof' | 'sample'; why: string }>; unsettled?: string; cost: number }>
-const ASSUME_PARTS: UndefinedParts = { self: 'it', change: () => 'it' }
+/** `assume` 直接寫的除法求不出值（D540）：`found` 是一組除以 0 的輸入；`unsettled` 是沒有查完的原因。 */
+export type AssumeFailure = Readonly<{ found?: Readonly<{ inputs: SampledInputs; minimal: boolean; found: 'proof' | 'sample' }>; unsettled?: string; cost: number }>
+const CHECKED_INPUTS_NAME = 'checkedInputs'
 
 /**
- * 性質或錨點的 `assume` 自己寫的除法，會不會有合法的輸入求不出值（D540）。那些輸入不算在前提裡，所以主張默默不看它們；公式這樣寫時會報（`formula.evaluation_failure`），這裡比照。沒有寫除數會變的除法時不問。
+ * 性質或錨點的 `assume` 自己寫的除法，會不會有合法的輸入除以 0（D540）。那些輸入不算在前提裡，所以主張默默不看它們；公式這樣寫時會報（`formula.evaluation_failure`），這裡比照。沒有寫除數會變的除法時不問。
+ * 問的是 bedrock 的主張 `divided`：引用的公式求不出值、讀到沒有的值都當成有值，所以寫的順序不影響結果。讀到決策表的輸出時照表算，和性質看同樣的輸入（D542，`tables`）。
  */
-function assumeFailure(world: ExpressionWorld, assume: unknown): AssumeFailure {
+function assumeFailure(world: ExpressionWorld, assume: unknown, tables?: TableOutputs): AssumeFailure {
 	if (!mayDivideByZero(assume)) return { cost: 0 }
-	let cost = 0
-	const ask = (given: unknown): ExpressionCheckResult | ProofFailure | undefined => {
-		const stored = { ...(given === TRUE ? {} : { assume: given }), holds: assume }
-		const references: ExpressionReference[] = []
-		walkProperty(stored, '', { definition: PROPERTY_ASSUME_NAME, references })
-		const compiled = compileDefinitions(world, closureOf(world, [], references), undefined, { properties: { [PROPERTY_ASSUME_NAME]: stored } })
-		if (!compiled.result.valid) return undefined
-		const result = checkClaimResult(compiled.result.data, { kind: 'defined', property: PROPERTY_ASSUME_NAME })
-		cost += 1 + ('counts' in result && result.counts ? result.counts.samples : 0)
-		return result
+	const predicates = { [PROPERTY_ASSUME_NAME]: assume, ...(tables ? { [CHECKED_INPUTS_NAME]: tables.inside } : {}) }
+	const references: ExpressionReference[] = []
+	walkPredicate(assume, '', { definition: PROPERTY_ASSUME_NAME, references })
+	const compiled = tables ? tables.compile({ predicates }) : compileDefinitions(world, closureOf(world, [], references), undefined, { predicates })
+	// 寫錯的 `assume` 是 validate 的 error；讀到的表寫不進去時，性質和錨點自己的主張已經說沒有查完。
+	if (!compiled.result.valid) return { cost: 1 }
+	const result = checkClaimResult(compiled.result.data, { kind: 'divided', predicate: PROPERTY_ASSUME_NAME, ...(tables ? { assume: CHECKED_INPUTS_NAME } : {}) })
+	const cost = 1 + ('counts' in result && result.counts ? result.counts.samples : 0)
+	if (result.status === 'counterexample') {
+		const doubt = tables && doubtful(world, tables, result.inputs)
+		return doubt === undefined ? { cost, found: { inputs: inputsBack(world, result.inputs), minimal: result.minimal, found: result.found } } : { cost, unsettled: doubt }
 	}
-	const avoided = new Map<string, unknown>()
-	let result = ask(TRUE)
-	for (;;) {
-		const elsewhere = result?.status === 'counterexample' ? undefinedElsewhere(world, result.diagnostic) : undefined
-		if (!elsewhere) break
-		const given = avoidUndefined(world, elsewhere, avoided)
-		if (given === undefined) return { cost }
-		result = ask(given)
-	}
-	if (!result || (avoided.size > 0 && result.status !== 'counterexample')) return { cost }
-	if (result.status === 'counterexample')
-		return { cost, found: { inputs: inputsBack(world, result.inputs), minimal: result.minimal, found: result.found, why: undefinedText(world, result.diagnostic, ASSUME_PARTS) } }
-	if (result.status !== 'incomplete') return { cost }
-	return { cost, unsettled: 'internal' in result ? `the check failed with an internal error (${result.internal})` : result.reason === 'vacuous' ? 'no valid input was found' : unfinishedText(unfinishedOf(result)) }
+	const { unsettled } = unsettledBy(result, OTHER_THAN_DIVISION)
+	if (unsettled !== undefined) return { cost, unsettled }
+	// 沒有一組輸入要看（例如表的每一組輸入都沒有單一答案）時，性質和錨點自己的主張會說。
+	return result.status !== 'incomplete' || (tables && 'reason' in result && result.reason === 'no-samples') ? { cost } : { cost, unsettled: 'internal' in result ? `the check failed with an internal error (${result.internal})` : result.reason === 'vacuous' ? 'no valid input was found' : unfinishedText(unfinishedOf(result)) }
 }
 
 /** {@link assumeFailure} 的診斷：`what` 是「這個性質」或「這個錨點」。 */
-function assumeFailureFinding(world: ExpressionWorld, { found, unsettled }: AssumeFailure, what: 'property' | 'anchor', path: string, sampling: Pick<SamplingDetail, 'claim' | 'property' | 'definition'>): SamplingFinding | undefined {
+function assumeFailureFinding(world: ExpressionWorld, { found, unsettled }: AssumeFailure, what: 'property' | 'anchor', path: string, sampling: Pick<SamplingDetail, 'property' | 'definition'>): SamplingFinding | undefined {
 	if (found) {
 		return {
 			level: 'advisory',
 			kind: 'unfinished',
 			code: `${what}.evaluation_failure`,
 			path,
-			message: `The assume of this ${what} has no answer for the legal inputs ${show(world, found.inputs)}: ${found.why}. Such inputs are left out of the check without a word. ${DIVISION_FIX} (found by ${found.found === 'proof' ? 'the proof layer' : 'sampling'}; 11 §6, D540).`,
-			sampling: { ...sampling, inputs: found.inputs, minimal: found.minimal, found: found.found },
+			message: `The assume of this ${what} has no answer for the legal inputs ${show(world, found.inputs)}: it divides by zero there. Such inputs are left out of the check without a word. ${DIVISION_FIX} (found by ${found.found === 'proof' ? 'the proof layer' : 'sampling'}; 11 §6, D540).`,
+			sampling: { claim: 'defined', ...sampling, inputs: found.inputs, minimal: found.minimal, found: found.found },
 		}
 	}
-	return unsettled === undefined ? undefined : { level: 'advisory', kind: 'checkIncomplete', code: `${what}.sampling_incomplete`, path, message: `Whether the assume of this ${what} has an answer for every legal input was not settled: ${unsettled} (11 §6, D540).`, sampling }
+	// `claim` 不能寫成性質或錨點自己的主張：merge 比新造成的矛盾時，會當成目標分支沒有查完那個主張。
+	return unsettled === undefined ? undefined : { level: 'advisory', kind: 'checkIncomplete', code: `${what}.sampling_incomplete`, path, message: `Whether the assume of this ${what} has an answer for every legal input was not settled: ${unsettled} (11 §6, D540).`, sampling: { claim: 'defined', ...sampling } }
 }
 
 export function undefinedText(world: ExpressionWorld, diagnostic: ExpressionDiagnostic | undefined, { self, change }: UndefinedParts): string {
@@ -627,6 +593,8 @@ export const TIED_FIX = 'Say which comes first: add to orderBy until none of the
 /** 除以 0 怎麼改。 */
 export const DIVISION_FIX = 'Say what happens when the divisor is 0: test it first (all, any and if stop at the part that decides), and take the answer from the requirement'
 export const ABSENT_READ = 'uses a value that is not given'
+/** 問自己寫的除法時（D540），擋在前面、讓不開的失敗。 */
+export const OTHER_THAN_DIVISION = 'a list or text that it reads is longer than its type allows'
 const ABSENT_FIX = 'Ask with isPresent before using an optional value and say what happens without it, or filter such items out with where; give a default with coalesce only if the requirement states one'
 /** 取第一筆而沒有一筆符合時再篩也沒有用，另外說怎麼改。 */
 export const absentFix = (value: MissingValue): string => value.unmatched === undefined ? ABSENT_FIX : 'Say what the result is when no item matches: ask with isPresent first; give a default with coalesce only if the requirement states one'
@@ -708,12 +676,12 @@ export function absentAt(world: ExpressionWorld, diagnostic: ExpressionDiagnosti
 }
 
 /** 證不出、也沒有找到，而別的失敗（除以 0、超出宣告的範圍）讓一部分輸入看不出來時，不能說沒有讀到。只是證不出、樣本都檢查到時不算（D360）。 */
-export function unsettledBy(result: Exclude<ExpressionCheckResult | ProofFailure, { status: 'counterexample' }>): Pick<AbsentReadResult, 'unsettled'> {
+export function unsettledBy(result: Exclude<ExpressionCheckResult | ProofFailure, { status: 'counterexample' }>, example = 'a division by zero, or a value outside its declared range'): Pick<AbsentReadResult, 'unsettled'> {
 	const failed = 'counts' in result ? result.counts?.failed ?? 0 : 0
 	if ('internal' in result) return { unsettled: `the check failed with an internal error (${result.internal})` }
 	const other = 'proof' in result && result.proof?.reason === 'unconfirmed'
 	if (failed === 0 && !other) return NOTHING_READ
-	return { unsettled: `evaluation fails for another reason (for example a division by zero, or a value outside its declared range)${failed > 0 ? ` on ${failed} sample(s)` : ''}, and nothing is known about the inputs where that happens first; fix that failure and check again` }
+	return { unsettled: `evaluation fails for another reason (for example ${example})${failed > 0 ? ` on ${failed} sample(s)` : ''}, and nothing is known about the inputs where that happens first; fix that failure and check again` }
 }
 
 /** 沒有給的是哪個名詞或欄位（`key`）：`<名詞>`、`<list>.<欄位>`，或自己寫成沒有值的公式；`record` 裡面的寫完整的路徑（`response.status`，D498 (3)）。取第一筆時一筆符合的都沒有的是那份清單。 */
@@ -945,7 +913,7 @@ async function computeAnchor(world: ExpressionWorld, ruleId: string, index: numb
 		definition && mayLackValue(definition) ? absentRead(world, undefined, readsOptional(world, { predicate: anchor.assume }), ask('absent')) : NOTHING_READ,
 		definition && mayTie(definition) ? failedRead(world, 'tied', undefined, mayTie(anchor.assume), ask('tied')) : NOTHING_READ,
 	)
-	const failing = assumeFailure(world, anchor.assume)
+	const failing = assumeFailure(world, anchor.assume, tables)
 	return { predicate: anchor.predicate, verdict, absent, tied, failing, cost: cost + failing.cost }
 }
 
@@ -987,7 +955,7 @@ export async function anchorSamplingFindings(world: ExpressionWorld, ruleId: str
 	else if (tied.unsettled !== undefined && verdict.status !== 'incomplete' && !missing.some(finding => finding.code === 'anchor.sampling_incomplete')) {
 		missing.push({ level: 'advisory', kind: 'checkIncomplete', code: 'anchor.sampling_incomplete', path: at, message: `Whether the assume of this anchor ${TIED_READ} was not settled: ${tied.unsettled} (11 §6, D498).`, sampling: { claim: 'defined', definition: predicate } })
 	}
-	const failed = assumeFailureFinding(world, failing, 'anchor', at, { claim: 'invariant', definition: predicate })
+	const failed = assumeFailureFinding(world, failing, 'anchor', at, { definition: predicate })
 	if (failed && !(failed.kind === 'checkIncomplete' && (verdict.status === 'incomplete' || missing.some(finding => finding.code === failed.code)))) missing.push(failed)
 	if (verdict.status === 'counterexample') {
 		return [...missing, {
