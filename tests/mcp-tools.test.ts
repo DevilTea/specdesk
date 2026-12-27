@@ -184,10 +184,11 @@ describe('the MCP tool catalog (P0-17)', () => {
 		expect(toolCallRefusal(byName('update_workspace_settings'), context({ permissions: [] }))).toBeUndefined()
 	})
 
-	it('lists only reading tools while the project is archived or its credentials failed, and refuses the rest with the state code (29 §8)', () => {
+	it('lists only reading tools while the project is archived or its credentials failed (then also cancelling a merge that waits), and refuses the rest with the state code (29 §8)', () => {
 		for (const [overrides, code] of [[{ archived: true }, 'project.archived'], [{ credentialsFailed: true }, 'project.credentials_invalid']] as const) {
 			const listed = MCP_TOOLS.filter(item => toolListed(item, context(overrides))).map(item => item.name)
-			expect(listed).toEqual(MCP_TOOLS.filter(item => item.readOnly && item.operation !== 'changeset.manage').map(item => item.name))
+			// 取消「算完後 merge」只會讓 merge 不發生：認證失效時照常，封存時不行（D547 (8)）。
+			expect(listed).toEqual(MCP_TOOLS.filter(item => item.readOnly ? item.operation !== 'changeset.manage' : code === 'project.credentials_invalid' && item.name === 'cancel_merge_wait').map(item => item.name))
 			expect(toolCallRefusal(MCP_TOOLS.find(item => item.name === 'open_change_set')!, context(overrides))).toMatchObject({ code })
 		}
 		// 未初始化：初始化變更集要的工具（配置寫入、變更集）和身分都開放（29 §8、D181）；內容的寫入（例如 Asset、語意節點，P1-07、P1-03）、

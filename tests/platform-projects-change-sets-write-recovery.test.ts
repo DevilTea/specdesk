@@ -5,6 +5,7 @@ import { join } from 'node:path'
 
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 
+import { generateUuidV7 } from '../src/domain/uuid-v7'
 import type { WorkspaceManifest } from '../src/domain/workspace/schema'
 import { listAudit } from '../src/platform/accounts/audit'
 import { AccountService } from '../src/platform/accounts/service'
@@ -460,16 +461,36 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		expect(event).toMatchObject({ target: { id: opened.id }, details: { source: 'none' } })
 	})
 
-	/** 關掉備份、目標分支換成一段接不上的歷史（clone 裡沒有舊的 base），再弄丟整個資料目錄。 */
-	async function loseEverything(h: Awaited<ReturnType<typeof harness>>) {
-		await h.fetcher.fetchNow(h.projectId)
+	/** 目標分支換成一段接不上的歷史：重新 clone 之後找不到舊的 base。 */
+	function rewriteTarget(h: Awaited<ReturnType<typeof harness>>) {
 		git(h.remote.workTree, 'checkout', '-q', 'main')
 		git(h.remote.workTree, 'commit', '-q', '--amend', '--allow-empty', '-m', `rewritten ${randomBytes(4).toString('hex')}`)
 		git(h.remote.workTree, 'push', '-q', '-f', 'origin', 'main')
+	}
+	/** 弄丟 clone（worktree 還在）或整個資料目錄，再 fetch。 */
+	async function lose(h: Awaited<ReturnType<typeof harness>>, what: 'clone' | 'everything') {
 		await h.registry.unload(h.projectId)
-		await rm(h.layout.root, { recursive: true, force: true })
+		await rm(what === 'clone' ? h.clone : h.layout.root, { recursive: true, force: true })
 		await quietly(async () => { await h.fetcher.fetchNow(h.projectId) })
 	}
+	async function loseEverything(h: Awaited<ReturnType<typeof harness>>) {
+		await h.fetcher.fetchNow(h.projectId)
+		rewriteTarget(h)
+		await lose(h, 'everything')
+	}
+	/** 記下資料庫裡這個變更集的樣子；回傳的函式把它還原回去（操作紀錄也是）。 */
+	async function snapshot(id: string) {
+		const row = await database.db.selectFrom('change_sets').selectAll().where('id', '=', id).executeTakeFirstOrThrow()
+		const authors = await database.db.selectFrom('change_set_authors').selectAll().where('change_set_id', '=', id).execute()
+		const events = (await database.db.selectFrom('audit_log').select('id').where('target_id', '=', id).execute()).map(event => event.id)
+		return async () => {
+			await database.db.updateTable('change_sets').set(row).where('id', '=', id).execute()
+			await database.db.deleteFrom('change_set_authors').where('change_set_id', '=', id).execute()
+			if (authors.length > 0) await database.db.insertInto('change_set_authors').values(authors).execute()
+			await database.db.deleteFrom('audit_log').where('target_id', '=', id).where('id', 'not in', events).execute()
+		}
+	}
+	const lostAt = async (h: Awaited<ReturnType<typeof harness>>, id: string) => (await h.service.get(h.projectId, id, h.admin)).contentLostAt
 	const withoutBackups = async (h: Awaited<ReturnType<typeof harness>>) => {
 		await database.db.updateTable('project_repositories').set({ change_set_backups: 0 }).where('project_id', '=', h.projectId).execute()
 	}
@@ -496,13 +517,111 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		expect((await h.service.get(h.projectId, opened.id, h.admin)).contentLostAt).not.toBeNull()
 	}, HEAVY_SERVER_SUITE_TIMEOUT_MS * 3)
 
-	it('flags a foreign backup of a change set nobody wrote to, without saying its content was lost (D548, D209)', async () => {
+	it('marks the content lost when the remote holds a foreign backup, even when the database knows of no write (D208, D209, D548)', async () => {
 		const h = await harness()
 		const opened = await h.service.open(h.projectId, { title: '外來的備份' }, h.admin)
 		const foreign = git(h.remote.path, 'commit-tree', `${git(h.remote.path, 'rev-parse', 'main').trim()}^{tree}`, '-m', 'no trailers').trim()
 		git(h.remote.path, 'update-ref', `refs/specdesk/change-sets/${opened.id}`, foreign)
 		await loseEverything(h)
-		expect(await h.service.get(h.projectId, opened.id, h.admin)).toMatchObject({ available: true, contentLostAt: null, backup: { divergedCommit: foreign } })
+		expect(await h.service.get(h.projectId, opened.id, h.admin)).toMatchObject({ available: true, contentLostAt: expect.any(String), backup: { divergedCommit: foreign } })
+	})
+
+	it('does not mark a change set nobody wrote to as lost when only the clone broke and its worktree holds nothing new (D548)', async () => {
+		const h = await harness()
+		await withoutBackups(h)
+		const opened = await h.service.open(h.projectId, { title: '只有 clone 壞掉' }, h.admin)
+		// 同步過：資料庫記的 head 是只在 clone 裡的 commit。
+		pushToRemote(h.remote, workTree => writeFileSync(join(workTree, 'README.md'), 'moved on\n'))
+		await h.fetcher.fetchNow(h.projectId)
+		await lose(h, 'clone')
+		expect(await h.service.get(h.projectId, opened.id, h.admin)).toMatchObject({ available: true, contentLostAt: null, salvagedPath: expect.stringMatching(/^salvage\//u) })
+	})
+
+	// 資料庫還原到寫入之前：資料庫不知道有人寫過，不等於沒有人寫過（D548 (8)）。
+	it('marks the content lost when a restored database forgot the write and the kept worktree could not be adopted (D548, D208)', async () => {
+		const h = await harness()
+		await withoutBackups(h)
+		const opened = await h.service.open(h.projectId, { title: '還原到寫入前' }, h.admin)
+		const restore = await snapshot(opened.id)
+		await writeMarker(h, opened.id, 'zh-TW')
+		await restore()
+		rewriteTarget(h)
+		await lose(h, 'clone')
+		const lost = await h.service.get(h.projectId, opened.id, h.admin)
+		expect(lost.contentLostAt).not.toBeNull()
+		expect(JSON.parse(await readFile(join(h.layout.root, lost.salvagedPath!, '.specdesk', 'workspace.json'), 'utf8'))).toMatchObject(settingsMarked('zh-TW'))
+		// 資料庫又還原一次，紀錄跟著不見，worktree 也沒了：看得到的只剩搬開保留的內容。
+		await restore()
+		rewriteTarget(h)
+		await h.registry.unload(h.projectId)
+		await rm(h.layout.worktrees, { recursive: true, force: true })
+		await lose(h, 'clone')
+		expect(await lostAt(h, opened.id)).not.toBeNull()
+	})
+
+	it('marks the content lost when it held writes salvaged without a known writer (D548, D543)', async () => {
+		const h = await harness()
+		await withoutBackups(h)
+		const opened = await h.service.open(h.projectId, { title: '救回來過' }, h.admin)
+		pushToRemote(h.remote, workTree => writeFileSync(join(workTree, 'README.md'), 'moved on\n'))
+		await h.fetcher.fetchNow(h.projectId)
+		const restore = await snapshot(opened.id)
+		await writeMarker(h, opened.id, 'zh-TW')
+		await restore()
+		await lose(h, 'clone')
+		expect(await h.service.get(h.projectId, opened.id, h.admin)).toMatchObject({ changedPaths: ['workspace.json'], authors: [], contentLostAt: null })
+		expect((await auditOf(h.projectId, 'change_set.restored'))[0]?.details).toMatchObject({ salvaged: true, unchanged: false })
+		rewriteTarget(h)
+		await lose(h, 'everything')
+		expect(await lostAt(h, opened.id)).not.toBeNull()
+	})
+
+	it('marks the content lost when kept changes nobody is known to have written are not adopted, although the head is still there (D208)', async () => {
+		const h = await harness()
+		await withoutBackups(h)
+		const opened = await h.service.open(h.projectId, { title: 'base 還在' }, h.admin)
+		const restore = await snapshot(opened.id)
+		await writeMarker(h, opened.id, 'zh-TW')
+		await restore()
+		await lose(h, 'clone')
+		expect(await h.service.get(h.projectId, opened.id, h.admin)).toMatchObject({ changedPaths: [], contentLostAt: expect.any(String), contentResetAt: expect.any(String), salvagedPath: expect.stringMatching(/^salvage\//u) })
+		expect((await auditOf(h.projectId, 'change_set.content_lost'))[0]?.details).toMatchObject({ lostReason: 'unknown_writer', salvageDiscardedReason: 'unknown_writer', salvageDiscardedPaths: ['workspace.json'] })
+	})
+
+	it('only trusts events that say nothing was written, not older ones that do not say (D548, D543)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: '舊的紀錄' }, h.admin)
+		const never = async (events: readonly (readonly [string, Record<string, unknown>])[]) => {
+			await database.db.deleteFrom('audit_log').where('target_id', '=', opened.id).execute()
+			// 直接插入，和以前的版本留下的一樣，不經過現在的函式。
+			for (const [action, details] of events)
+				await database.db.insertInto('audit_log').values({ id: generateUuidV7(), occurred_at: Date.now(), actor_kind: 'system', action, scope: 'project', project_id: h.projectId, target_kind: 'change_set', target_id: opened.id, details: JSON.stringify(details) } as never).execute()
+			return store.neverWritten(h.projectId, opened.id)
+		}
+		const open = ['change_set.opened', { title: 'x' }] as const
+		const recovered = { sequence: 1, headCommit: opened.headCommit, baseCommit: opened.baseCommit, conflicts: [], reason: 'git and the database disagreed after an interruption' }
+		expect(await never([open])).toBe(true)
+		expect(await never([open, ['change_set.recovered', { ...recovered, unknownWriters: false, unchanged: true }], ['change_set.restored', { source: 'none', salvaged: false, unchanged: true }]])).toBe(true)
+		expect(await never([open, ['change_set.recovered', { discarded: true, reason: 'unknown_writer', paths: ['workspace.json'] }]])).toBe(true)
+		// 看不到它在這裡開的（例如從備份還原的）。
+		expect(await never([])).toBe(false)
+		expect(await never([['change_set.restored', { unchanged: true }]])).toBe(false)
+		// 0.2.1 以前的補齊沒有寫明有沒有查不出寫入者的寫入；以前的重建也沒有寫明內容有沒有修改。
+		expect(await never([open, ['change_set.recovered', recovered]])).toBe(false)
+		expect(await never([open, ['change_set.recovered', { ...recovered, unknownWriters: false }]])).toBe(false)
+		expect(await never([open, ['change_set.recovered', { ...recovered, unknownWriters: true, unchanged: true }]])).toBe(false)
+		expect(await never([open, ['change_set.restored', { source: 'salvage', salvaged: true }]])).toBe(false)
+		for (const action of ['change_set.written', 'change_set.content_lost', 'change_set.local_stale', 'change_set.worktree_kept']) expect(await never([open, [action, {}]]), action).toBe(false)
+	})
+
+	it('marks the content lost after an upgrade when an older version recorded a recovery without saying who wrote (D548, D543)', async () => {
+		const h = await harness()
+		await withoutBackups(h)
+		const opened = await h.service.open(h.projectId, { title: '升級前補齊過' }, h.admin)
+		await database.db.updateTable('change_sets').set({ write_sequence: 1 }).where('id', '=', opened.id).execute()
+		await database.db.insertInto('audit_log').values({ id: generateUuidV7(), occurred_at: Date.now(), actor_kind: 'system', action: 'change_set.recovered', scope: 'project', project_id: h.projectId, target_kind: 'change_set', target_id: opened.id, details: JSON.stringify({ sequence: 1, headCommit: opened.headCommit, baseCommit: opened.baseCommit, conflicts: [], reason: 'git and the database disagreed after an interruption' }) } as never).execute()
+		await loseEverything(h)
+		expect(await lostAt(h, opened.id)).not.toBeNull()
 	})
 
 	it('still marks the content lost when a write may have been lost: one nobody is recorded for, or one that was interrupted (D548, D543)', async () => {

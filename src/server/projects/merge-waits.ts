@@ -3,6 +3,7 @@ import { isPersistenceBusyError } from '../../persistence/busy'
 import { createUuidV7Generator } from '../../domain/uuid-v7'
 import { MergeError } from '../../platform/change-sets/merge'
 import { activeMergeWait, ChangeSetError, type ChangeSetStore, type MergeWait } from '../../platform/change-sets/store'
+import { projectRefusal, ProjectStateError } from '../../platform/projects/state'
 import { ProjectError, type ProjectActor, type ProjectService } from '../../platform/projects/service'
 import type { TokenService } from '../../platform/projects/tokens'
 import { requireTokenAuthorRight, type ChangeSetService, type ChangeSetView } from './change-sets'
@@ -23,7 +24,7 @@ import type { MergeResult, MergeService } from './merge'
 export type MergeWaits = Readonly<{
 	/** `merged` 是已經 merge 了（按的時候就算完）；沒有時是開始等了，或已經有人在等。 */
 	start(idOrSlug: string, id: string, seen: Readonly<{ writeSequence: number; targetGeneration: number }>, actor: ProjectActor): Promise<Readonly<{ changeSet: ChangeSetView; merged?: MergeResult }>>
-	/** 取消，或收起停下來的原因：按的人、建立者或有 `changeset.merge` 的人，可以透過 token（D547 (8)）。 */
+	/** 取消，或收起停下來的原因：按的人、建立者或有 `changeset.merge` 的人，可以透過 token；專案封存時不行，認證失效時可以（D547 (8)）。 */
 	cancel(idOrSlug: string, id: string, actor: ProjectActor): Promise<ChangeSetView>
 	/** 伺服器啟動時：重啟之前還在等的接著等。 */
 	recoverOnStartup(): Promise<void>
@@ -93,6 +94,14 @@ export function createMergeWaits(options: MergeWaitsOptions): MergeWaits {
 		const checked = actor.via.projectId === projectId ? await (await options.tokens?.())?.recheck(actor.via.tokenId, projectId) : undefined
 		if (!checked?.ok) throw notFound()
 		return { accountId: checked.identity.account.id, via: `${checked.identity.type}-token:${checked.identity.tokenId}`, permissions: checked.identity.permissions }
+	}
+
+	/** HTTP 和 MCP 都檢查：封存時不能取消，認證失效時可以（D547 (8)）。 */
+	async function assertCancellable(projectId: string): Promise<void> {
+		const state = await (await options.projects()).projectState(projectId)
+		if (!state || state.deleted) throw notFound()
+		const refusal = projectRefusal(state, 'changeset.cancel_merge')
+		if (refusal) throw new ProjectStateError(refusal)
 	}
 
 	/** 每次重試都從頭檢查：等的時候取消了、內容換了，下一次就不 merge。 */
@@ -173,6 +182,7 @@ export function createMergeWaits(options: MergeWaitsOptions): MergeWaits {
 			// token 可能被撤銷。
 			await options.changeSetService().withChangeSetLock(projectId, id, async () => {
 				const who = await canceller(projectId, actor)
+				await assertCancellable(projectId)
 				requireTokenAuthorRight({ identity: who, permissions: who.permissions }, 'Cancelling a merge that waits for the checks', true)
 				const store = await options.changeSets()
 				const record = await store.get(projectId, id)

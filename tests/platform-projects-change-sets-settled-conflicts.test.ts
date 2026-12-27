@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { chmodSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 
@@ -92,6 +93,19 @@ describe.each(TEST_DATABASE_KINDS)('conflicts that settle themselves on %s', { t
 		expect(JSON.parse(versions!.ours.content!)).toMatchObject(settingsMarked('zh-TW'))
 		expect(JSON.parse(versions!.theirs.content!)).toMatchObject(settingsMarked('fr-FR'))
 		expect(git(h.clone, 'rev-parse', `refs/specdesk/conflicts/${id}/1/ours`).trim()).toBe(ours)
+	})
+
+	it('keeps the conflict while only the file mode differs', async () => {
+		const h = await harness()
+		const { id, ours } = await conflicted(h)
+		const contents = execFileSync('git', ['show', `${ours}:${MANIFEST}`], { cwd: h.clone })
+		const target = pushToRemote(h.remote, (workTree) => {
+			writeFileSync(join(workTree, MANIFEST), contents)
+			chmodSync(join(workTree, MANIFEST), 0o755)
+		})
+		expect(git(h.remote.path, 'ls-tree', target, '--', MANIFEST)).toMatch(/^100755 /u)
+		await h.fetcher.fetchNow(h.projectId)
+		expect((await h.service.get(h.projectId, id, h.admin)).conflicts.map(conflict => conflict.path)).toEqual(['workspace.json'])
 	})
 
 	it('settles a deletion both sides agree on', async () => {

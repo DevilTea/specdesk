@@ -50,7 +50,7 @@ import { createAccessGuardHandler } from '../src/server/access/http'
 import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
 import { MCP_BODY_MAX_BYTES } from '../src/server/mcp-http'
 import { getAccountService, resetAccountService } from '../src/server/platform-accounts'
-import { getProjectRepositoryStore, getProjectService, resetProjectService } from '../src/server/platform-projects'
+import { getChangeSetStore, getProjectRepositoryStore, getProjectService, resetProjectService } from '../src/server/platform-projects'
 import { getTokenService, resetTokenFailureLimiter, resetTokenService } from '../src/server/platform-tokens'
 import { closeServerRuntime, getServerRuntime, startServerRuntime } from '../src/server/runtime'
 import { createPasswordAccount, signIn } from './support/accounts'
@@ -551,6 +551,47 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			expect(await toolNames(client)).toContain('open_change_set')
 		}
 		finally { await client.close() }
+	})
+
+	it('cancels a merge that waits for the checks while the credentials fail, but not in an archived project, over HTTP and MCP alike (D547, 29 §8)', async () => {
+		const [projects, store] = await Promise.all([getProjectService(), getChangeSetStore()])
+		const opened = await call('POST', `/api/projects/${ready.slug}/change-sets`, adminHeaders, { title: '取消等待' })
+		const changeSetId = opened.body.changeSet.id as string
+		const route = `/api/projects/${ready.slug}/change-sets/${changeSetId}/merge-wait`
+		const token = await createToken(ready.slug, adminHeaders, { permissions: ['config.write'] })
+		const waiting = async () => (await store.get(ready.projectId, changeSetId))!.mergeWait !== null
+		const wait = async () => {
+			const record = (await store.get(ready.projectId, changeSetId))!
+			await store.startMergeWait(ready.projectId, changeSetId, { id: generateUuidV7(), accountId: admin.id, displayName: 'admin', writeSequence: record.writeSequence, targetGeneration: record.targetGeneration, at: Date.now() }, { kind: 'account', accountId: admin.id })
+			expect(await waiting()).toBe(true)
+		}
+		const client = await connect(ready.slug, token.secret)
+		try {
+			await wait()
+			await projects.setCredentialsFailed(ready.projectId, true, cli, 'auth')
+			try {
+				expect(await call('DELETE', route, adminHeaders)).toMatchObject({ status: 200, body: { changeSet: { mergeWait: null } } })
+				expect(await waiting()).toBe(false)
+				await wait()
+				expect(await toolNames(client)).toContain('cancel_merge_wait')
+				expect(await tool(client, 'cancel_merge_wait', { changeSetId })).toMatchObject({ isError: false, body: { changeSet: { mergeWait: null } } })
+				expect(await waiting()).toBe(false)
+			}
+			finally { await projects.setCredentialsFailed(ready.projectId, false, cli) }
+
+			await wait()
+			await getServerRuntime().lifecycle.archive(ready.projectId, cli)
+			try {
+				expect(await call('DELETE', route, adminHeaders)).toMatchObject({ status: 409, body: { code: 'project.archived' } })
+				expect(await call('DELETE', route, { authorization: `Bearer ${token.secret}` })).toMatchObject({ status: 409, body: { code: 'project.archived' } })
+				expect(await tool(client, 'cancel_merge_wait', { changeSetId })).toMatchObject({ isError: true, body: { code: 'project.archived' } })
+				expect(await waiting()).toBe(true)
+			}
+			finally { await getServerRuntime().lifecycle.unarchive(ready.projectId, cli) }
+			expect(await call('DELETE', route, adminHeaders)).toMatchObject({ status: 200, body: { changeSet: { mergeWait: null } } })
+		}
+		finally { await client.close() }
+		expect((await call('POST', `/api/projects/${ready.slug}/change-sets/${changeSetId}/abandon`, adminHeaders)).status).toBe(200)
 	})
 
 	it('serializes concurrent writes to one change set and refuses the stale one by revision (23 §3 第 3 點)', async () => {

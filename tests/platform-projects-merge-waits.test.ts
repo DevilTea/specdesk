@@ -160,7 +160,7 @@ describe.each(TEST_DATABASE_KINDS)('merging once the checks are done on %s', (ki
 		const merges = h.makeMerges({ changeSetService: () => ({ ...h.service, syncHeld: async (...args) => {
 			const synced = await h.service.syncHeld(...args)
 			const record = (await store.get(h.projectId, id))!
-			await store.recordRecovered(h.projectId, id, { expectedHead: record.headCommit, headCommit: record.headCommit, baseCommit: record.baseCommit, syncCount: record.syncCount, conflicts: [], reason: 'test' })
+			await store.recordRecovered(h.projectId, id, { expectedHead: record.headCommit, headCommit: record.headCommit, baseCommit: record.baseCommit, syncCount: record.syncCount, conflicts: [], unknownWriters: false, reason: 'test' })
 			return synced
 		} }) })
 		const current = (await store.get(h.projectId, id))!

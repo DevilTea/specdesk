@@ -271,6 +271,6 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 		}
 		const recovered = (await auditOf(h.projectId)).filter(event => event.action === 'change_set.recovered')
 		expect(recovered).toHaveLength(2)
-		for (const event of recovered) expect(event.details).not.toHaveProperty('unknownWriters')
+		for (const event of recovered) expect(event.details).toHaveProperty('unknownWriters', false)
 	}, GIT_HEAVY_MS)
 })

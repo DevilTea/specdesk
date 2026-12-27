@@ -25,7 +25,7 @@ The tool descriptions give the exact inputs. This file says which tool to use wh
 
 A tool that is not listed for you needs a permission your token lacks, or a module the Workspace has not enabled. A listed write tool can still refuse content outside your token's categories.
 
-No tool approves, merges, resolves or dismisses a review thread, confirms Impact, accepts evidence or records a waiver. People do those in the Workbench. When someone there asked the server to merge once the checks are done (`mergeWait` in `get_change_set`), `cancel_merge_wait` stops it; no tool starts one.
+No tool approves, merges, resolves or dismisses a review thread, confirms Impact, accepts evidence or records a waiver. People do those in the Workbench. When someone there asked the server to merge once the checks are done (`mergeWait` in `get_change_set`), `cancel_merge_wait` stops it, unless an earlier push is still unresolved (`mergePending`): that one may turn out to have merged. No tool starts one.
 
 ## 2. Which version a tool works on
 

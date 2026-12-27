@@ -770,7 +770,7 @@ async function copyClaim(commit: string): Promise<void> {
         v-if="open && cs.mergeWait && !cs.mergePending"
         :wait="cs.mergeWait"
         :branch="isolate(cs.targetBranch)"
-        :cancellable="isCreator || canMergePermission || cs.mergeWait.by.accountId === me"
+        :cancellable="!context.refusal('changeset.cancel_merge') && (isCreator || canMergePermission || cs.mergeWait.by.accountId === me)"
         :busy="acting.pending.value"
         @cancel="cancelWait()"
       />

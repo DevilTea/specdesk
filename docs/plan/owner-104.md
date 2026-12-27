@@ -110,7 +110,7 @@ owner 2026-12-26 對 [specdesk#347](https://github.com/DevilTea/specdesk/issues/
 | (5) 改目標留著衝突 | 符合 | `store.ts` 599、621–633 |
 | (6) 兩邊一樣時解除 | 符合（PR 2） | `src/platform/git/branch-merge.ts` 的 `settledConflictPaths`（整個資源都相同才算）；`change-sets.ts` 的 `syncLocked`、`settleConflicts`、`reconcile`、`rebuildOne` |
 | (7) 提示只看相同目標 | 符合 | `change-set-overlaps.ts` 65 |
-| (8) 用 token 取消等待 | 符合（PR 2） | `merge-waits.ts` 的 `cancel`；MCP 的 `cancel_merge_wait` |
+| (8) 用 token 取消等待 | 符合（PR 2） | `merge-waits.ts` 的 `cancel`；MCP 的 `cancel_merge_wait`；狀態檢查是 `changeset.cancel_merge` |
 | (9) push 時不能改標題 | 符合 | `change-sets.ts` 896–915 |
 | (10) 最多 3 次 | 符合 | `src/platform/change-sets/merge.ts` 153 |
 | (11) 改成同一條分支 | 符合 | `change-sets.ts` 2012（`change_set.same_target`） |
@@ -135,7 +135,7 @@ owner 2026-12-26 對 [specdesk#347](https://github.com/DevilTea/specdesk/issues/
 | (5) 回到草稿 | 符合 | `store.ts` 690 起：`draft` 設成 1 |
 | (6) 記住解除過的 commit | 符合 | `store.ts` 964–972、`merge.ts` 1054 |
 | (7) 用內容判斷 | 符合 | 1403–1429、2718 起 |
-| (8) 沒寫入過的不標丟失 | 符合（PR 2） | `store.ts` 的 `neverWritten`、`rebuildOne`；合併變更集、查不出寫入者的寫入（D543）和寫到一半的照舊標 |
+| (8) 沒寫入過的不標丟失 | 符合（PR 2） | `store.ts` 的 `neverWritten`、`rebuildOne`；只有證得出沒有人寫過才不標。合併變更集、寫到一半的、外來或讀不懂的備份、本機留著的內容和 base 不同，以及操作紀錄說不清楚的，照舊標 |
 | (9) merge 後不刪外來的 | 符合 | 2438、3241–3250 |
 
 ### 2.5 UI、草圖、Design System、i18n（D549）

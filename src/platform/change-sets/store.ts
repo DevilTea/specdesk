@@ -21,7 +21,7 @@ import type { TrailerIdentity, Via } from './trailers'
  * - `change_set.abandoned`（D132）；
  * - `change_set.restored`（從遠端備份還原，D87、D184：一律是草稿、沒有核准）；
  * - `change_set.recovered`（崩潰後補上的寫入：git 已經 commit、資料庫還沒記到，或交易日誌復原後補的 commit；
- *   有寫入查不出是誰寫的時 `details.unknownWriters` 是 true，D543）；
+ *   有寫入查不出是誰寫的時 `details.unknownWriters` 是 true，D543；`details.unchanged` 是補齊之後和 base 相同）；
  * - `change_set.content_lost`（資料目錄遺失而沒有遠端備份，內容回到目標分支的版本，D208；從來沒有寫入過的不記，D548）；
  * - `change_set.backup_diverged`（遠端的備份不是這次要推的 commit 的祖先，沒有覆蓋，23 §3 第 7 點）。
  *
@@ -555,11 +555,12 @@ export class ChangeSetStore {
 	 * Git 的 ref 和資料庫記的不同（崩潰在 git 之後、資料庫更新之前；或交易日誌復原後補了 commit）：照 Git 改正 head、
 	 * base 和同步的編號，補上崩潰前已經存進 Git ref、資料庫還沒記到的衝突（D176），並當成一次沒有記到的寫入，寫入序號
 	 * 加一，讓之前的核准作廢（D182；寧可多作廢）。`unknownWriters`：補上的寫入裡有查不出是誰寫的，在操作紀錄標明（D543）。
-	 * `settled` 是兩邊的內容已經一樣、自動解除的衝突（D547 (6)）。
+	 * `unchanged`：補齊之後的內容和 base 相同；不知道時不給（{@link neverWritten} 照它判斷）。`settled` 是兩邊的內容已經一樣、自動解除的衝突
+	 * （D547 (6)）。
 	 * `expectedHead` 不是目前記的 head 時不改（別人已經改正過）。本機最後一個備份的寫入序號（`sequenceFloor`）比資料庫大時從它接下去（和重建
 	 * 一樣，23 §3 第 7 點），之後的寫入和備份才不會被當成比較舊的。
 	 */
-	async recordRecovered(projectId: string, id: string, input: Readonly<{ expectedHead: string; headCommit: string; baseCommit: string; syncCount: number; conflicts: readonly Omit<ChangeSetConflict, 'detectedAt'>[]; settled?: readonly string[]; unknownWriters?: boolean; reason: string; sequenceFloor?: number | undefined }>): Promise<ChangeSetRecord> {
+	async recordRecovered(projectId: string, id: string, input: Readonly<{ expectedHead: string; headCommit: string; baseCommit: string; syncCount: number; conflicts: readonly Omit<ChangeSetConflict, 'detectedAt'>[]; settled?: readonly string[]; unknownWriters: boolean; unchanged?: boolean; reason: string; sequenceFloor?: number | undefined }>): Promise<ChangeSetRecord> {
 		const now = this.#now()
 		return this.#transaction(async (trx) => {
 			const before = await this.#locked(trx, projectId, id)
@@ -576,7 +577,7 @@ export class ChangeSetStore {
 			if (input.baseCommit !== before.baseCommit) await trx.updateTable('change_set_conflicts').set({ theirs_commit: input.baseCommit }).where('change_set_id', '=', id).execute()
 			for (const conflict of input.conflicts) await this.#putConflict(trx, id, conflict, now)
 			const after = await this.#locked(trx, projectId, id)
-			await this.#audit(trx, before, { kind: 'system' }, 'change_set.recovered', { sequence: after.writeSequence, headCommit: input.headCommit, baseCommit: input.baseCommit, conflicts: input.conflicts.map(conflict => conflict.path), ...(input.settled && input.settled.length > 0 ? { resolvedConflicts: [...input.settled] } : {}), reason: input.reason, ...(input.unknownWriters ? { unknownWriters: true } : {}) }, now)
+			await this.#audit(trx, before, { kind: 'system' }, 'change_set.recovered', { sequence: after.writeSequence, headCommit: input.headCommit, baseCommit: input.baseCommit, conflicts: input.conflicts.map(conflict => conflict.path), ...(input.settled && input.settled.length > 0 ? { resolvedConflicts: [...input.settled] } : {}), reason: input.reason, unknownWriters: input.unknownWriters, unchanged: input.unchanged === true }, now)
 			await invalidateApprovals(trx, { projectId, changeSetId: id, actor: { kind: 'system' }, reason: 'recovered', sequence: after.writeSequence, targetGeneration: after.targetGeneration }, now)
 			return after
 		})
@@ -692,21 +693,26 @@ export class ChangeSetStore {
 	}
 
 	/**
-	 * 從來沒有寫入過，所以資料目錄遺失時沒有東西可以丟失（D548 (8)）。說不準時回 false（寧可多標）：
+	 * 資料庫裡證得出從來沒有寫入過，所以資料目錄遺失時沒有東西可以丟失（D548 (8)）。資料庫還原過時，不知道有人寫過不等於沒寫過，證不出來
+	 * 就回 false（寧可多標）。本機還留著的內容由呼叫端另外看。
 	 * - 合併變更集一開就有來源的內容，不算；
 	 * - 有寫入者、進行中的寫入或衝突，就是寫入過，或可能寫入過；
-	 * - 寫入序號不是 0 時，可能只是之前重建或補齊過（各加一）。操作紀錄（不清理，D207）裡要看得到它是在這裡開的（不是從備份還原的），
-	 *   也沒有補上查不出寫入者的寫入（D543）。
+	 * - 操作紀錄（不清理，D207）裡要看得到它是在這裡開的，不是從備份還原的；
+	 * - 操作紀錄裡沒有寫入，也沒有丟失過或搬開過內容；之前的補齊和重建都要寫明內容和 base 相同（`unchanged`），以前的版本沒有寫明的不算。
 	 */
 	async neverWritten(projectId: string, id: string): Promise<boolean> {
 		const record = await this.get(projectId, id)
 		if (!record || record.kind === 'merge-change-set' || record.pendingWriter !== null) return false
 		if ((await this.authors(id)).length > 0 || (await this.conflicts(id)).length > 0) return false
-		if (record.writeSequence === 0) return true
 		const events = await this.#db.selectFrom('audit_log').select(['action', 'details']).where('scope', '=', 'project').where('project_id', '=', projectId).where('target_kind', '=', 'change_set').where('target_id', '=', id)
-			.where('action', 'in', ['change_set.opened', 'change_set.written', 'change_set.recovered'] satisfies AuditAction[]).execute()
-		return events.some(event => event.action === 'change_set.opened')
-			&& !events.some(event => event.action === 'change_set.written' || (event.action === 'change_set.recovered' && (JSON.parse(event.details ?? '{}') as { unknownWriters?: unknown }).unknownWriters === true))
+			.where('action', 'in', ['change_set.opened', 'change_set.written', 'change_set.recovered', 'change_set.restored', 'change_set.content_lost', 'change_set.local_stale', 'change_set.worktree_kept'] satisfies AuditAction[]).execute()
+		const harmless = (event: Readonly<{ action: string; details: string | null }>) => {
+			const details = JSON.parse(event.details ?? '{}') as Readonly<{ discarded?: unknown; unknownWriters?: unknown; unchanged?: unknown }>
+			if (event.action === 'change_set.opened') return true
+			if (event.action === 'change_set.recovered') return details.discarded === true || (details.unknownWriters === false && details.unchanged === true)
+			return event.action === 'change_set.restored' && details.unchanged === true
+		}
+		return events.some(event => event.action === 'change_set.opened') && events.every(harmless)
 	}
 
 	/**
@@ -731,6 +737,8 @@ export class ChangeSetStore {
 		droppedConflicts: readonly string[]
 		salvagedPath: string | null
 		salvaged: boolean
+		/** 重建之後的內容和 base 相同，也沒有衝突；不知道時不給（{@link neverWritten} 照它判斷）。 */
+		unchanged?: boolean
 		backupCommit: string | null
 		/** 採用的備份推出去時的寫入序號（不知道時 null）。 */
 		backupSequence: number | null
@@ -782,6 +790,7 @@ export class ChangeSetStore {
 				ignoredPaths: [...input.ignoredPaths],
 				salvagedPath: input.salvagedPath,
 				salvaged: input.salvaged,
+				unchanged: input.unchanged === true,
 				foreignBackup: input.foreignBackup,
 				...(input.keptRefs && input.keptRefs.length > 0 ? { keptRefs: [...input.keptRefs] } : {}),
 				...(input.salvageDiscarded ? { salvageDiscardedReason: input.salvageDiscarded.reason, salvageDiscardedPaths: [...input.salvageDiscarded.paths] } : {}),

@@ -276,9 +276,9 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 	tool({
 		name: 'cancel_merge_wait',
 		title: 'Cancel a merge that waits for the checks',
-		description: 'Cancels the merge someone asked the server to do once the checks are done (mergeWait in get_change_set), or clears the reason it stopped. Allowed when the owner of this token asked for that merge or created the change set, or when the token itself holds changeset.merge. After it returns, the server does not merge; when the merge had already gone through, it answers change_set.closed. Does nothing when no merge waits. Starting such a merge is done by people in the Workbench, not through MCP.',
+		description: 'Cancels the merge someone asked the server to do once the checks are done (mergeWait in get_change_set), or clears the reason it stopped. Allowed when the owner of this token asked for that merge or created the change set, or when the token itself holds changeset.merge. After it returns, the server starts no merge for that request; when the merge had already gone through, it answers change_set.closed. One exception: while mergePending is set, an earlier push has no known result, and the server may still find that it merged. Works while the Git credentials of the project fail, but not when the project is archived. Does nothing when no merge waits. Starting such a merge is done by people in the Workbench, not through MCP.',
 		module: CORE_MODULE,
-		operation: 'changeset.manage',
+		operation: 'changeset.cancel_merge',
 		listing: 'any-write-or-merge',
 		readOnly: false,
 		idempotent: true,
