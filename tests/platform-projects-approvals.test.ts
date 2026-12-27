@@ -620,6 +620,16 @@ describe.each(TEST_DATABASE_KINDS)('change set approvals on %s', { timeout: HEAV
 		policy.elevated = 'deny'
 		expect(await refusal(h.approvals.withdraw(h.projectId, changeSet.id, approver))).toMatchObject({ code: 'auth.scope_denied' })
 		policy.elevated = 'allow'
+		// 等變更集的鎖時權限被拿掉：拿到鎖之後重新檢查，照樣拒絕。
+		let waiting!: Promise<unknown>
+		await h.service.withChangeSetLock(h.projectId, changeSet.id, async () => {
+			waiting = refusal(h.approvals.withdraw(h.projectId, changeSet.id, approver))
+			await new Promise(resolve => setTimeout(resolve, 300))
+			policy.elevated = 'deny'
+		})
+		expect(await waiting).toMatchObject({ code: 'auth.scope_denied' })
+		expect(await approvalStore.list(changeSet.id)).toHaveLength(1)
+		policy.elevated = 'allow'
 		await h.approvals.withdraw(h.projectId, changeSet.id, approver)
 		expect(await approvalStore.list(changeSet.id)).toHaveLength(0)
 		// 登入的人不必還有核准權限：職責被拿掉之後照樣可以撤回自己給過的核准。

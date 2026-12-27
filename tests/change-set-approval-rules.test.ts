@@ -326,6 +326,8 @@ describe('role conditions that fall back to the approve permission take the larg
 		expect(two.satisfied).toBe(false)
 		expect(two.categories[0]!.conditions[1]).toMatchObject({ count: 3, filled: 2, satisfied: false })
 		expect(met(large, 3).satisfied).toBe(true)
+		// 填的人數最多寫到這個條件要的，不會出現「3／1」。
+		expect(met([{ count: 3 }, { count: 1, roleId: 'r-gone' }], 3).categories[0]!.conditions.map(item => item.filled)).toEqual([3, 1])
 		// 好幾個解析不到的只看最大的那一個，和順序無關。
 		for (const counts of [[1, 3, 2], [3, 2, 1], [2, 1, 3]]) {
 			const conditions = counts.map((count, index) => ({ count, roleId: `r-gone-${index}` }))

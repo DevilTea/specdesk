@@ -675,6 +675,22 @@ describe.each(TEST_DATABASE_KINDS)('project tokens on %s', (kind) => {
 			await expect(tokens.revoke(p.id, revoked.token.id, other.actor)).rejects.toMatchObject({ code: 'token.not_found' })
 		})
 
+		it('leaves tokens that already ended alone when their owner is removed or deactivated (D545 (7))', async () => {
+			const p = await project()
+			for (const reason of ['member_removed', 'account_deactivated'] as const) {
+				const member = await account()
+				await projects.addMember(p.id, { accountId: member.id, roleIds: [] }, CLI)
+				const [revoked, expired, active] = [await create(p.id, member.actor, { type: 'agent' }), await create(p.id, member.actor, { type: 'agent' }), await create(p.id, member.actor, { type: 'agent' })]
+				await tokens.revoke(p.id, revoked.token.id, member.actor)
+				await database.db.updateTable('project_tokens').set({ created_at: Date.now() - 2 * DAY_MS, expires_at: Date.now() - 1 }).where('id', '=', expired.token.id).execute()
+				if (reason === 'member_removed') await projects.removeMember(p.id, member.id, CLI)
+				else await accounts.deactivate(member.id, { kind: 'cli', label: 'ops' })
+				const reasons = async (tokenId: string) => (await listAudit(database.db, { scope: 'project', projectId: p.id, targetId: tokenId })).filter(event => event.action === 'project.token_revoked').map(event => event.details?.reason)
+				expect([await reasons(revoked.token.id), await reasons(expired.token.id), await reasons(active.token.id)]).toEqual([['owner'], [], [reason]])
+				expect(await database.db.selectFrom('project_tokens').select(['revoked_at']).where('id', '=', expired.token.id).executeTakeFirstOrThrow()).toEqual({ revoked_at: null })
+			}
+		})
+
 		it('still revokes a token that is only unusable for now: over the maximum lifetime, or its owner left and came back (D545 (7), D199)', async () => {
 			const p = await project()
 			const member = await account()
