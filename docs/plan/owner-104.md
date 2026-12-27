@@ -8,8 +8,8 @@ owner 2026-12-26 對 [specdesk#347](https://github.com/DevilTea/specdesk/issues/
 
 | 分類 | 題數 |
 | --- | --- |
-| 已經符合 | 64 |
-| 不同，要改 | 13 |
+| 已經符合 | 67 |
+| 不同，要改 | 10 |
 | 還沒做（第 2、3 階段） | 25 |
 | 文件決定，不涉及程式 | 2 |
 
@@ -27,7 +27,7 @@ owner 2026-12-26 對 [specdesk#347](https://github.com/DevilTea/specdesk/issues/
 
 先做 1、2，因為和權限、核准人數、merge 有關。再做 3、4，因為會變嚴，愈晚做，要回頭改的規格愈多。5 只影響畫面，放最後。
 
-### PR 1：token 和核准
+### PR 1：token 和核准（#364，已完成）
 
 - **檔案**：`src/platform/projects/tokens.ts`、`src/platform/projects/token-revocation.ts`、`src/server/projects/approvals.ts`、`src/platform/change-sets/approvals.ts` 和測試。
 - 撤銷時先看 token 是不是還有效；已撤銷、已到期都回 `token.not_active`，不寫紀錄。要一起看 CLI 的撤銷（`src/cli/projects.ts` 236–240）怎麼顯示這個錯誤。
@@ -80,7 +80,7 @@ owner 2026-12-26 對 [specdesk#347](https://github.com/DevilTea/specdesk/issues/
 | (4) 政策禁止的當場拒絕 | 符合 | `#assertGrantable`，回 `token.policy_forbids` |
 | (5) 封存中只能縮小 | 符合 | 607–610 |
 | (6) 原因是專案管理者撤銷 | 符合 | 746–747 |
-| (7) 撤銷已經結束的 | **不同**（PR 1） | 724–754、`token-revocation.ts` 31–75：已撤銷的回成功、不記紀錄；已到期的真的撤銷，還多記一筆 |
+| (7) 撤銷已經結束的 | 符合（#364） | `TokenService.revoke`：已撤銷和已到期都回 `token.not_active`（409），不寫紀錄；超過最長效期、擁有者停用過這類還可能恢復的照樣撤銷 |
 | (8) 錯誤代碼不是需求 | 文件 | 規格註明 |
 
 ### 2.2 權限和核准（D546）
@@ -89,9 +89,9 @@ owner 2026-12-26 對 [specdesk#347](https://github.com/DevilTea/specdesk/issues/
 
 | 題 | 分類 | 程式 |
 | --- | --- | --- |
-| (1) 撤回的限制 | **不同**（PR 1） | 路由 330–341：只擋 Agent token，沒有核准權限的個人 token 也收 |
+| (1) 撤回的限制 | 符合（#364） | 路由的 `withdraw`、`requireApproveKey`：個人 token 要有任何一個分類的核准權限，沒有時回 `auth.scope_denied`（403）；登入的人不必還有核准權限 |
 | (2) 計數先寫成文字 | 文件 | 規格註明沒有機器檢查；程式的計算在 428 起的 `evaluateApprovals` |
-| (3) 人數取最大的 | **不同**（PR 1） | `resolveApprovalRules` 128–186 讓每個解析不到的職責各成一個條件，`evaluateApprovals` 474–495 把人數加起來 |
+| (3) 人數取最大的 | 符合（#364） | `conditionSlots`：本來的權限條件相加，再和每個解析不到的職責取最大的；沒有這個分類核准權限的職責也一樣（22 §2.1〔推得：D173〕） |
 | (4) 職責拿掉就不算 | 符合 | `roleCategories` 322–340（`role_not_held`） |
 | (5) 人不夠時不通過 | 符合 | 498–514 |
 | (6) 取代原本那份 | 符合 | `ApprovalStore.approve` 626 |

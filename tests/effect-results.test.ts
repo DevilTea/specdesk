@@ -515,19 +515,27 @@ describe('what is not settled, and what is already reported (4)', () => {
 	})
 
 	const TEN = { type: SMALL, expression: plus({ noun: 'count' }, int(10)) }
-	const broken = { op: 'div', args: [int(6), int(0)], scale: 0, rounding: 'down' }
+	/** 除以 0，不是超出範圍。寫在公式裡，由公式自己報；直接寫在 `effect` 裡的見下面。 */
+	const ZERO = { type: SMALL, expression: { op: 'div', args: [int(6), int(0)], scale: 0, rounding: 'down' } }
+	const broken = { formula: 'zero' }
 	const either = (then: unknown, other: unknown) => ({ op: 'if', condition: eq({ noun: 'b' }, int(0)), then, else: other })
 	it.each<readonly [string, unknown, readonly string[]]>([
-		// 有些輸入求不出值是因為除以 0，沒有別的診斷說明。
+		// 有些輸入求不出值是因為除以 0，不是因為超出範圍。
 		['not when the other branch divides by zero', either({ formula: 'next' }, broken), ['effect.result_check_incomplete count']],
 		['not when the first branch divides by zero', either(broken, { formula: 'next' }), ['effect.result_check_incomplete count']],
 		// 兩支都是超出範圍的公式：每一組輸入都已經說明了。
 		['when both branches are outside their types', either({ formula: 'next' }, { formula: 'more10' }), []],
 	])('leaves it to the formula only when that is why every input has no value: %s', async (_, value, expected) => {
-		const formulas = { next: TEN, more10: { type: SMALL, expression: plus({ noun: 'b' }, int(10)) } }
+		const formulas = { next: TEN, zero: ZERO, more10: { type: SMALL, expression: plus({ noun: 'b' }, int(10)) } }
 		const space = await workspace([...COUNT, noun('b', SMALL), FEATURE, go, effect('tmp:r', { count: value }, { formulas })])
 		expect((await only(space, 'formula.result_out_of_range')).length).toBeGreaterThan(0)
 		expect(await results(space)).toEqual(expected)
+	})
+
+	it('is explained by the division that an effect writes itself, which is reported on its own (D540)', async () => {
+		const space = await workspace([...COUNT, FEATURE, go, effect('tmp:r', { count: ZERO.expression })])
+		expect((await only(space, 'effect.evaluation_failure')).length).toBe(1)
+		expect(await results(space)).toEqual([])
 	})
 
 	const age = (value: unknown) => ({ op: 'map', as: 'x', set: { age: value } })
@@ -547,7 +555,7 @@ describe('what is not settled, and what is already reported (4)', () => {
 		const next = { type: SMALL, expression: plus({ noun: 'wanted' }, int(10)) }
 		const aged = { type: { noun: 'users' }, expression: { op: 'collect', list: 'users', as: 'x', of: { record: { id: of('x', 'id'), age: { formula: 'next' } } } } }
 		const some = condition('tmp:some', { op: 'exists', list: 'users', as: 'u', holds: cmp('gte', of('u', 'id'), int(1)) })
-		const space = await workspace([USERS, WANTED, FEATURE, operation('go', [outcome('done', ['users']), FULL]), some, effect('tmp:r', { users: entry }, { formulas: name.includes('replaces') ? { next, aged } : { next } })])
+		const space = await workspace([USERS, WANTED, FEATURE, operation('go', [outcome('done', ['users']), FULL]), some, effect('tmp:r', { users: entry }, { formulas: name.includes('replaces') ? { next, zero: ZERO, aged } : { next, zero: ZERO } })])
 		expect((await only(space, 'formula.result_out_of_range')).length).toBeGreaterThan(0)
 		expect(await results(space)).toEqual(expected)
 	})

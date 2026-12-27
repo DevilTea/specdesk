@@ -19,6 +19,7 @@ import type { TrailerIdentity, Via } from './trailers'
  * - 沒有列出的分類照預設：變更集改到的每個分類各需要 1 位有那個分類核准權限的人，主題和草圖是 0（D124、D143）；
  * - 規則用職責的內部 ID 引用職責；解析不到、或職責沒有那個分類的核准權限時，那個條件改成「N 位有這個分類核准權限的人」，
  *   並標出規則需要修改（D173、〔推得：D173〕）；一個分類最多 {@link APPROVAL_CONDITIONS_MAX} 個條件；
+ *   這種條件和本來的權限條件一起取最大的人數，不相加；本來的權限條件照舊相加（D546 (3)，{@link conditionSlots}）；
  * - 能不能核准自己的變更（D23，預設允許）：設成 `deny` 時，那個分類的作者對那個分類的核准不算（D178）。作者照
  *   `change_set_authors`：在那個分類寫過資源的人，token 寫的算擁有者寫的（D85）；`*`（從備份還原、不知道分類）算作
  *   變更集改到的每個分類的作者（23 §3 第 7 點〔推得：D184〕）；
@@ -235,7 +236,7 @@ export type ConditionOutcome = Readonly<{
 	unresolvedReason: UnresolvedRoleReason | null
 	/** 符合這個條件的核准人（帳號 ID）。 */
 	eligible: readonly string[]
-	/** 分配之後填了幾位。 */
+	/** 分配之後填了幾位。解析不到的職責條件是這個分類的權限條件合起來填的人數，最多到 `count`（D546 (3)）。 */
 	filled: number
 	satisfied: boolean
 }>
@@ -421,6 +422,19 @@ export function maxAssignment(slots: readonly number[], options: readonly (reado
 	return conditionNodes.map((id, k) => slots[k]! - (capacity.get(0)!.get(id) ?? 0))
 }
 
+/**
+ * 每個條件在分配時要填幾個位子（D546 (3)）。職責條件和本來的權限條件就是它們的 N。解析不到、改看核准權限的條件和本來的權限條件
+ * 一起取最大的人數：本來的權限條件相加是 S，解析不到的裡面最大的是 M，合起來要 max(S, M) 位，所以只有最大的那一個（第一個）
+ * 多要 M − S 個位子，其他的不要。沒有解析不到的條件時，結果就是每個條件的 N。
+ */
+export function conditionSlots(conditions: readonly ResolvedCondition[]): number[] {
+	const unresolved = (condition: ResolvedCondition) => condition.kind === 'permission' && condition.unresolvedRoleId !== undefined
+	const listed = conditions.reduce((sum, condition) => condition.kind === 'permission' && !unresolved(condition) ? sum + condition.count : sum, 0)
+	const largest = conditions.reduce((max, condition) => unresolved(condition) ? Math.max(max, condition.count) : max, 0)
+	const carrier = conditions.findIndex(condition => unresolved(condition) && condition.count === largest)
+	return conditions.map((condition, k) => !unresolved(condition) ? condition.count : k === carrier ? Math.max(0, largest - listed) : 0)
+}
+
 /** `approval.unknown_resource` 的說明（`validate_change_set` 也列這一筆，22 §3）。 */
 export const unknownResourceText = (path: string) => `${path} belongs to no content category this version knows, so no approval rule can cover it.`
 
@@ -477,11 +491,14 @@ export function evaluateApprovals(input: EvaluationInput): ApprovalEvaluation {
 				unit: rules?.distinctApprovers === true ? pair.accountId : `${pair.accountId}\0${pair.roleId}`,
 				...(condition.kind === 'permission' ? { gate: `permission\0${pair.accountId}` } : {}),
 			})))
-		const filled = maxAssignment(conditions.map(condition => condition.count), options)
+		const assigned = maxAssignment(conditionSlots(conditions), options)
+		// 解析不到的職責條件看這個分類的權限條件合起來填了幾位（D546 (3)），最多寫到它自己要的人數；其他條件就是自己填的位子。
+		const withPermission = conditions.reduce((sum, condition, k) => condition.kind === 'permission' ? sum + assigned[k]! : sum, 0)
+		const filled = conditions.map((condition, k) => condition.kind === 'permission' && condition.unresolvedRoleId !== undefined ? Math.min(condition.count, withPermission) : assigned[k]!)
 		const outcomes = conditions.map((condition, k): ConditionOutcome => {
 			if (condition.kind === 'permission' && condition.unresolvedRoleId !== undefined) {
 				const why = condition.unresolvedReason === 'role_lacks_permission' ? `which cannot approve ${category}` : 'which no longer exists in this project'
-				diagnostics.push({ code: 'approval.rule_needs_fix', severity: 'warning', category, path: null, message: `A ${category} approval condition names role ${condition.unresolvedRoleId}, ${why}; it counts as "${condition.count} with ${category}.approve" until the rule is fixed (D173).` })
+				diagnostics.push({ code: 'approval.rule_needs_fix', severity: 'warning', category, path: null, message: `A ${category} approval condition names role ${condition.unresolvedRoleId}, ${why}; it counts as "${condition.count} with ${category}.approve" until the rule is fixed (D173). Together with the other permission conditions the largest number is needed, not the sum (D546).` })
 			}
 			return Object.freeze({
 				kind: condition.kind,

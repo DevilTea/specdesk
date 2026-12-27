@@ -145,15 +145,16 @@ async function replayProperty(world: ExpressionWorld, id: string, inputs: Expres
 /** 讀到決策表輸出的性質（錨點的 `assume` 也寫成性質）：輸出不照給的值，由這份內容的表決定（D542）。在求不出的輸入上不知道；不會發生的輸入上算成立。 */
 function replayTables(world: ExpressionWorld, given: TableOutputs, inputs: ExpressionInputs): ReplayOutcome {
 	// 照表寫的式子太大時，照表算這一組輸入。
-	const tables = given.compile({}).result.valid ? given : given.loosened?.() ?? given
+	const tables = given.compile({ properties: { [REPLAYED]: given.property } }).result.valid ? given : given.loosened?.() ?? given
 	const evaluate = (asked: AskedProperty) => {
 		if (tables.judge) return tables.judge(asked, inputs)?.outcome ?? 'failed'
 		const { result, definition } = tables.compile({ properties: { [REPLAYED]: asked } })
 		const found = result.valid ? evaluateExpressionProperty(result.data, REPLAYED, declaredInputs(definition, inputs)) : undefined
 		return found?.success ? found.outcome : 'failed'
 	}
+	// 照表算的時候，算得出來就是每一組輸入都有單一答案，不必另外問。
 	// 求不出的輸入：問的性質是「沒有這種輸入」，不成立就是了；`assume` 不成立的不算。
-	if (tables.open.some(({ asks }) => !['holds', 'unmet'].includes(evaluate(asks[0]!)))) return 'unknown'
+	if (!tables.judge && tables.open.some(({ asks }) => !['holds', 'unmet'].includes(evaluate(asks[0]!)))) return 'unknown'
 	const outcome = evaluate(tables.property)
 	if (outcome === 'holds' || outcome === 'unmet') return 'holds'
 	if (outcome !== 'violated') return 'unknown'
