@@ -1,7 +1,7 @@
 import { readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { JsonObject } from '../src/domain/validation'
 import { clearDerivedIndexCache } from '../src/platform/derived-index/index'
@@ -55,6 +55,9 @@ async function refusedClaims(claims: unknown, extra: Json = {}): Promise<readonl
 
 /** 主張的診斷：`[等級, 代碼, 位置]`，位置裡的 ID 換成 `*`。 */
 const claimed = async (at: StateSpace) => listed(await findings(at), 'claim.', 'expression.', 'validation.target', 'semantic.').map(([level, code, path]) => [level, code, path!.replace(/[\da-f]{8}-[\da-f-]{27}/gu, '*')])
+
+/** 很多題要建好幾個 workspace，CI 或本機忙的時候會超過預設的 5 秒。 */
+vi.setConfig({ testTimeout: 30_000 })
 
 describe('還沒有開放', () => {
 	it('一般的寫入整個 claims 拒絕，只報一筆', async () => {
