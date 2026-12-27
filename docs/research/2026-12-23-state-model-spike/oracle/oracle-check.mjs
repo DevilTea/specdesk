@@ -1119,7 +1119,36 @@ const S = subjects => ({ subjects })
 {
   // §5.1 會加也會減的整數：和清單的筆數同一套規則
   const c = noun('c', int(), { initial: '0', ...sys }), s = [c, op('up', [], ok(['c'])), eff('up', { c: plus1('c') }), op('dn', [], ok(['c'])), eff('dn', { c: minus1('c') })], le = n => claim({ kind: 'invariant', assert: o('lte', N('c'), L(n)) })
-  lim('整數上限', tn('整數上限 只看上限以內', [...s, le(5)], 'holds', { max: { c: 3 }, min: { c: -1 } }), 'max', true) // 上限由呼叫的人選
+  lim('整數上限', tn('整數上限 只看上限以內，碰不到 5', [...s, le(5)], 'unfinished', { max: { c: 3 }, min: { c: -1 } }), 'max', true) // 上限由呼叫的人選
+  // 會變的整數也要碰得到門檻（D555 (10)）
+  {
+    const a = noun('a', int(), { initial: '0', ...sys }), b = n => noun('b', int(), { initial: String(n), ...sys }), inv = assert => claim({ kind: 'invariant', assert })
+    const both = (da, db, nb = 0) => [a, b(nb), op('go', [], ok(['a', 'b'])), eff('go', { a: o('add', N('a'), L(da)), b: o('add', N('b'), L(db)) })], top = (x, y = x) => ({ max: { a: x, b: y } }), gap = o('lte', N('a'), o('add', N('b'), L(5)))
+    tn('整數門檻 a 加二、b 加一，a 只看到 4', [...both(2, 1), inv(gap)], 'unfinished', top(4)) // 差距最多 2
+    tn('整數門檻 a 加二、b 加一，看得夠大', [...both(2, 1), inv(gap)], { v: 'fails', len: 6 }, top(14)) // 第 6 步 12 > 11
+    tn('整數門檻 從 0 和 1 一起加一，a < b', [...both(1, 1, 1), inv(o('lt', N('a'), N('b')))], 'unfinished', top(7)) // 差距一直是 1
+    lim('整數門檻', tn('整數門檻 從 0 和 0 一起加一，a ≤ b', [...both(1, 1), inv(o('lte', N('a'), N('b')))], 'holds', top(7)), 'max', true) // 一開始就相等，而且還放得下
+    // 只有一個數：1 次加 1，剛好相等而且還放得下下一次，才看得到錯
+    const one = (step, start = 0) => [noun('a', int(), { initial: String(start), ...sys }), op('go', [], ok(['a'])), eff('go', { a: o('add', N('a'), L(step)) })]
+    tn('整數門檻 相等的那一刻放不下了', [...one(1, 3), inv(o('lte', N('a'), L(3)))], 'unfinished', { max: { a: 3 } }) // 下一步 4 才錯，被擋掉
+    tn('整數門檻 相等的那一刻還放得下', [...one(1, 3), inv(o('lte', N('a'), L(3)))], { v: 'fails', len: 1 }, { max: { a: 4 } })
+    // 一次加二跳過 5：真假都看過就夠。這個主張不管 a 是多少都對
+    const cross = inv(any(o('lte', N('a'), L(5)), o('gt', N('a'), L(5))))
+    tn('整數門檻 跳過相等，看過真假', [...one(2), cross], 'holds', { max: { a: 6 } })
+    tn('整數門檻 跳過相等，還沒看過假的', [...one(2), cross], 'unfinished', { max: { a: 4 } })
+    // 設定、上限寫在公式裡、減的方向
+    tn('整數門檻 和設定比', [...one(1), noun('top', int(), { initial: '5' }), inv(o('lte', N('a'), N('top')))], 'unfinished', { max: { a: 3 } })
+    tn('整數門檻 經過公式', [...one(1), noun('dbl', int(), { definedBy: { formula: 'fd' } }), rule({ expression: { formulas: { fd: { expression: o('add', N('a'), N('a')) } } } }), inv(o('lte', N('dbl'), L(8)))], 'unfinished', { max: { a: 3 } })
+    tn('整數門檻 往負的方向', [...one(-1), inv(o('gte', N('a'), L(-5)))], 'unfinished', { min: { a: -2 } })
+    tn('整數門檻 往負的方向，看得夠大', [...one(-1), inv(o('gte', N('a'), L(-5)))], { v: 'fails', len: 6 }, { min: { a: -6 } })
+    // never、eventually、recoverability 也看；reachability 不用；沒有拿它來比的不用；沒有被擋下來過的不用
+    tn('整數門檻 never', [...one(1), claim({ kind: 'absence', after: L(true), never: eq(N('a'), L(5)) })], 'unfinished', { max: { a: 3 } })
+    tn('整數門檻 recoverability', [...one(1), claim({ kind: 'recoverability', assert: o('lte', N('a'), L(5)) })], 'unfinished', { max: { a: 3 } })
+    tn('整數門檻 reachability', [...one(1), claim({ kind: 'reachability', assert: o('lte', N('a'), L(5)) })], 'holds', { max: { a: 3 } })
+    tn('整數門檻 沒有被擋下來過', [a, op('go', [], ok(['a']), no()), eff('go', { a: plus1('a') }), cond('go', o('lt', N('a'), L(2))), inv(o('lte', N('a'), L(5)))], 'holds', { max: { a: 3 } })
+    // 直接設成一個很大的數：被擋掉了，不能說 3 是最大的
+    tn('整數門檻 設成 9 被擋掉', [...one(3).filter(x => x.kind === 'noun'), op('s3', [], ok(['a'])), eff('s3', { a: L(3) }), op('s9', [], ok(['a'])), eff('s9', { a: L(9) }), inv(o('lte', N('a'), L(3)))], 'unfinished', { max: { a: 3 } })
+  }
   tn('整數上限 夠大就看得到', [...s, le(5)], { v: 'fails', len: 6 }, { max: { c: 7 }, min: { c: -1 } })
   tn('整數上限 沒給就用完預算', [...s, claim({ kind: 'invariant', assert: L(true) })], { v: 'unfinished', complete: false }, { maxStates: 50 })
   tn('整數上限 給了就看得完', [...s, claim({ kind: 'invariant', assert: L(true) })], { v: 'holds', complete: true }, { maxStates: 50, max: { c: 3 }, min: { c: -3 } })

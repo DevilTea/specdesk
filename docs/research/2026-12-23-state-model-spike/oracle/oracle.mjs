@@ -794,6 +794,7 @@ class Model extends Shape {
     this.tick = this.timed ? cfg.tick / 2 : TICK_DEFAULT // 內部單位：半格
     this.fnCache = new Map()
     this.flags = { nameOrder: false }
+    this.steps = new Map() // 會加減的整數 → [一次最多加多少, 一次最多減多少]
 
     // 只放一部分時：值只放列出來的名詞；操作碰到誰照整份規格看（Shape）
     const only = cfg.only ?? {}
@@ -824,6 +825,13 @@ class Model extends Shape {
     let n = 1
     for (const m of this.opm.values()) for (const eff of m.effects.values()) for (const { x } of eff.get(list) ?? []) n = Math.max(n, x.edit?.add?.length ?? 0)
     return n
+  }
+  // effect 的值是不是加減出來的（沿 if 的分支和公式看）
+  adds(x, d = 0) {
+    if (d > 50 || x === null || typeof x !== 'object') return false
+    if (x.op === 'if') return this.adds(x.then, d + 1) || this.adds(x.else ?? null, d + 1)
+    if (x.formula !== undefined) return this.adds(this.forms.get(x.formula) ?? null, d + 1)
+    return x.op === 'add' || x.op === 'sub'
   }
   // 這一種主體最多幾個
   limit(kid) { return this.cfg.replay ? Infinity : this.kinds.get(kid).made ? this.cfg.subjects ?? 1 : this.cfg.counts?.[kid] ?? 1 }
@@ -2219,7 +2227,13 @@ class Model extends Shape {
       let v = UNK
       if (es) { v = es[0].f(c) ?? null; for (const e of es.slice(1)) if (!same(e.f(c) ?? null, v)) v = UNK }
       if (this.counterCap.has(n) && typeof v === 'number') v = Math.min(v, this.counterCap.get(n))
-      if (typeof v === 'number' && (v > (this.cfg.max?.[n] ?? Infinity) || v < (this.cfg.min?.[n] ?? -Infinity))) { big = true; full.push(n) }
+      const past = typeof v === 'number' && (v > (this.cfg.max?.[n] ?? Infinity) || v < (this.cfg.min?.[n] ?? -Infinity))
+      if (past) { big = true; full.push(n) }
+      // 一次操作最多加多少、減多少（§5.1）。直接設成一個數的，超出上限時才算：不然「設成 9」被擋掉，3 也會當成還放得下
+      if (typeof v === 'number' && typeof at[n] === 'number' && (past || es?.some(e => this.adds(e.x)))) {
+        const d = v - at[n], g = this.steps.get(n) ?? [0, 0]
+        this.steps.set(n, [Math.max(g[0], d), Math.max(g[1], -d)])
+      }
       at[n] = v
       const t = this.nounType(n)
       if (t.type === 'list') { if (isUnk(v)) { blur = true; full.push(n) } else if (v !== null) { at[n] = this.normList(v, t); if (v.length > this.sizeOf(n) && !(t.maxItems != null && v.length > Number(t.maxItems))) { big = true; full.push(n) } } } // 超出 maxItems 是不合型別，不是檢查的限定（§5.1）
@@ -2818,7 +2832,9 @@ class Judge {
 
   // §5.1「碰得到門檻才算數」：拿清單的 count、sum 去比的式子，要有一個走過的時刻兩邊剛好相等，而且那份清單還放得下
   // 一次操作最多會加的筆數。reachability 以外的主張都看。
-  // 主體的個數另外看（crowd）；數字上限照 range 給的算。
+  // 主體的個數另外看（crowd）。
+  // 會變的整數和別的值比也一樣（D555 (10)）：有一個因為超出上限被擋下來過時，要有一個走過的時刻兩邊剛好相等、而且都還放得下一次操作最多會加減的數，
+  // 或這個式子成立和不成立都看過（一次加二會跳過相等）。
   // 沒有的話，而且那份清單因為筆數被擋下來過 → 沒有查完。一個式子用到好幾份清單時，每一份各自看；式子在量詞裡時，外面的每一筆都看。
   threshold(name, nodes) { return [...this.crowd(name, nodes), ...this.rowsMet(name, nodes), ...this.poolsMet(nodes)] }
   // §5.1「`fresh` 的值要用得完才算數」：會用掉那一組值的操作，因為檢查的限定做得不夠多時，要有一個走過的時刻，那一組的值全部用過了。
@@ -2895,12 +2911,22 @@ class Judge {
       const f = x.noun !== undefined ? m.nouns.get(x.noun)?.definedBy?.formula : undefined
       return f !== undefined ? lists(m.forms.get(f), d + 1) : []
     }
+    const ints = (x, d = 0) => { // 這個式子直接用到哪些會變的整數（照數字處理的）
+      if (d > 50 || x === null || typeof x !== 'object') return []
+      if (['add', 'sub'].includes(x.op)) return x.args.flatMap(y => ints(y, d + 1))
+      if (x.op === 'if') return [x.then, x.else ?? null].flatMap(y => ints(y, d + 1))
+      if (x.formula !== undefined) return ints(m.forms.get(x.formula), d + 1)
+      if (x.noun === undefined) return []
+      const f = m.nouns.get(x.noun)?.definedBy?.formula
+      return f !== undefined ? ints(m.forms.get(f), d + 1) : m.storedSet.has(x.noun) && m.changed.has(x.noun) && m.base(m.nounType(x.noun)).type === 'integer' && !m.nameN(x.noun) ? [x.noun] : []
+    }
     const walk = (x, qs, d = 0) => {
       if (Array.isArray(x)) return x.forEach(y => walk(y, qs, d))
       if (d > 50 || x === null || typeof x !== 'object' || x.literal) return
       if (['eq', 'neq', 'lt', 'lte', 'gt', 'gte'].includes(x.op)) {
         const ls = uniq(x.args.flatMap(y => lists(y)))
-        if (ls.length) found.push({ a: m.fn(x.args[0]), b: m.fn(x.args[1]), qs, lists: ls })
+        const ns = uniq(x.args.flatMap(y => ints(y)))
+        if (ls.length || ns.length) found.push({ a: m.fn(x.args[0]), b: m.fn(x.args[1]), it: m.fn(x), qs, lists: ls, nums: ns })
       }
       const inner = x.op && x.list !== undefined ? [...qs, { list: m.readNoun(x.list), as: x.as }] : qs
       if (x.op) for (const k of ['args', 'where', 'holds', 'of', 'condition', 'then', 'else']) walk(x[k] ?? null, ['where', 'holds', 'of'].includes(k) ? inner : qs, d + 1)
@@ -2912,6 +2938,7 @@ class Judge {
     walk(this.claim[name], [])
     if (!found.length) return []
     const full = new Set(nodes.flatMap(n => [...n.full]))
+    const nums = found.filter(c => c.nums.some(n => full.has(n))).map((c, i) => ({ ...c, id: `數字 ${i}`, stopped: true, met: false, truths: new Set(), why: `${c.nums.filter(n => full.has(n)).map(n => `${n} 只看到 ${[m.cfg.min?.[n], m.cfg.max?.[n]].filter(v => v !== undefined).join(' 到 ')}`).join('、')}，沒有一個時刻比的兩邊剛好相等、又還放得下一次會加的數，也沒有看過真假改變` }))
     const miss = found.flatMap((c, i) => c.lists.map(l => ({ ...c, l, id: `${i} ${l}`, stopped: full.has(l), met: false, why: `${l} 最多 ${m.sizeOf(l)} 筆，沒有一個時刻比的兩邊剛好相等、又還放得下一次操作會加的 ${m.maxAdd(l)} 筆` })))
     const seen = new Set()
     for (const n of nodes) {
@@ -2922,15 +2949,21 @@ class Judge {
       if (who === null) continue
       const ctx = m.ctx(n.data, null, null, this.f, who, this.ids)
       const room = c => { const v = m.readNoun(c.l)(ctx); return Array.isArray(v) && v.length + m.maxAdd(c.l) <= m.sizeOf(c.l) }
+      const fits = c => c.nums.every(n => { const v = m.readNoun(n)(ctx), [up, down] = m.steps.get(n) ?? [0, 0]; return typeof v === 'number' && v + up <= (m.cfg.max?.[n] ?? Infinity) && v - down >= (m.cfg.min?.[n] ?? -Infinity) })
       const go = (c, i) => {
         if (c.met) return
-        if (i === c.qs.length) { if (eq(c.a(ctx), c.b(ctx)) === true) c.met = true; return }
+        if (i === c.qs.length) {
+          if (c.truths) { const v = c.it(ctx); if (typeof v === 'boolean') c.truths.add(v); if (c.truths.size > 1 || (eq(c.a(ctx), c.b(ctx)) === true && fits(c))) c.met = true }
+          else if (eq(c.a(ctx), c.b(ctx)) === true) c.met = true
+          return
+        }
         const rows = c.qs[i].list(ctx)
         if (Array.isArray(rows)) for (const r of rows) { ctx.al[c.qs[i].as] = r; go(c, i + 1) }
       }
       for (const c of miss) if (!c.met && room(c)) go(c, 0)
+      for (const c of nums) if (!c.met) go(c, 0)
     }
-    return miss.map(c => ({ id: c.id, met: c.met, stopped: c.stopped, why: `碰不到門檻：${c.why}` }))
+    return [...miss, ...nums].map(c => ({ id: c.id, met: c.met, stopped: c.stopped, why: `碰不到門檻：${c.why}` }))
   }
 
   reachability() {
