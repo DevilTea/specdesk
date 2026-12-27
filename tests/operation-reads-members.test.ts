@@ -176,9 +176,9 @@ describe('the members an event reaches', () => {
 	})
 
 	it('follows the signals the event can send through routes, and only those', () => {
-		const model = { kind: 'composition', id: 'outer', defs: { source: fsm('source', { emits: { moved: { target: 'b' } } }), m: fsm('m') }, members: { first: 'source', second: 'm', third: 'm' }, events: { go: [{ member: 'first', event: 'go' }], back: [{ member: 'first', event: 'back' }], third: [{ member: 'third', event: 'go' }] }, routes: [{ from: { member: 'first', signal: 'moved' }, to: [{ member: 'second', event: 'go', optional: true }] }] }
+		const model = { kind: 'composition', id: 'outer', defs: { source: fsm('source', { states: { a: { on: { go: 'b', back: 'a' } }, b: { on: { go: 'b' } } }, emits: { moved: { target: 'b' }, stayed: { source: 'b', event: 'back' } } }), m: fsm('m') }, members: { first: 'source', second: 'm', third: 'm' }, events: { go: [{ member: 'first', event: 'go' }], back: [{ member: 'first', event: 'back' }], third: [{ member: 'third', event: 'go' }] }, routes: [{ from: { member: 'first', signal: 'moved' }, to: [{ member: 'second', event: 'go', optional: true }] }, { from: { member: 'first', signal: 'stayed' }, to: [{ member: 'third', event: 'go', optional: true }] }] }
 		expect(reached(model, 'go')).toEqual(['first', 'second'])
-		// back 不會到 b，不送出 moved。
+		// back 不會到 b，不送出 moved；也不從 b 出發，不送出 stayed。
 		expect(reached(model, 'back')).toEqual(['first'])
 		expect(reached(model, 'third')).toEqual(['third'])
 	})
@@ -266,7 +266,17 @@ describe('the guard abstraction (D405, D463 (4))', () => {
 			expect([open.result.applied, open.codes]).toEqual([true, []])
 			const closed = await analyze([table, ...extra, SEND, INSPECT, condition('ok', 'sendParcel', 'refused', grade(left, 'bad')), condition('bad', 'inspectParcel', 'skipped', grade(left, 'good'))], parcel({ repair: false }))
 			expect([closed.result.applied, closed.codes]).toEqual([true, ['unreachable trip=inspected']])
+			// 不等於。
+			const other = await analyze([table, ...extra, SEND, INSPECT, condition('ok', 'sendParcel', 'refused', { ...grade(left, 'good'), op: 'neq' }), condition('bad', 'inspectParcel', 'skipped', grade(left, 'good'))], parcel({ repair: false }))
+			expect([other.result.applied, other.codes]).toEqual([true, ['unreachable trip=inspected']])
 		}
+	})
+
+	it('says the check did not finish where the output has no single answer', async () => {
+		// 封條好、核准不夠時表沒有答案：不知道條件成不成立。
+		const table = rule('t', { decisionTable: { key: 'gradeTable', inputs: [{ lifecycleId: 'tmp:parcel', member: ['seal'] }, 'approvals'], outputs: [{ key: 'good', type: { type: 'boolean' } }], hitPolicy: 'unique', rules: [{ key: 'g', when: { seal: 'intact', approvals: { gte: '2' } }, then: { good: true } }, { key: 'b', when: { seal: 'broken' }, then: { good: false } }] } })
+		const { result, codes } = await analyze([APPROVALS, table, SEND, condition('ok', 'sendParcel', 'refused', is({ output: 'gradeTable.good' }, true))])
+		expect([result.applied, codes]).toEqual([false, ['lifecycle.guard_check_incomplete']])
 	})
 
 	it('leaves the params open only where the state does not decide', async () => {
@@ -275,7 +285,7 @@ describe('the guard abstraction (D405, D463 (4))', () => {
 		const { result, codes } = await analyze([noun('urgent', { type: 'boolean' }), params(SEND), params(INSPECT), condition('bad', 'sendParcel', 'refused', all(seal('broken'), urgent)), condition('ok', 'inspectParcel', 'skipped', all(seal('intact'), urgent))], parcel({ repair: false }))
 		expect([result.applied, codes]).toEqual([true, ['unreachable trip=inspected']])
 		// 每次呼叫各自取值：寄的時候是急件、檢查的時候不是。
-		const free = await analyze([noun('urgent', { type: 'boolean' }), params(SEND), params(INSPECT), condition('bad', 'sendParcel', 'refused', all(seal('intact'), urgent)), condition('ok', 'inspectParcel', 'skipped', all(seal('intact'), not(urgent)))])
+		const free = await analyze([noun('urgent', { type: 'boolean' }), params(SEND), params(INSPECT), condition('bad', 'sendParcel', 'refused', all(seal('intact'), urgent)), condition('ok', 'inspectParcel', 'skipped', all(seal('intact'), not(urgent)))], parcel({ drop: false }))
 		expect([free.result.applied, free.codes]).toEqual([true, []])
 	})
 
