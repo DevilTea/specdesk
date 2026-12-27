@@ -243,7 +243,7 @@
   - 結果是元素 `{ id, key, code, title, kind, source?, changes, events?, creates? }`：`code` 是對外的代碼（任意不空的一行字串，比照 enum 的 `value`）；`kind` 是 `success` 或 `failure`；只有失敗的結果可以寫 `source: "environment"`（由外部系統決定）；`changes` 是這個結果會改的名詞，沒列的維持原值；`events` 是觸發的 Lifecycle 事件 `[{ lifecycleId, event, whenUnavailable? }]`，成功和失敗的結果都可以觸發，也可以同時觸發好幾份 Lifecycle；`creates` 建立一個新的主體〔共識：D463〕。
     - 失敗的結果也可以有 `creates`，例如失敗後開工單〔共識：D552〕。
     - `params`、`changes` 沒有內容時可以省略，等於空的，讀回來是空的清單〔共識：D552〕。
-    - `params` 不能列有 `definedBy` 的名詞，是 B 級：參數只能是呼叫的人給的值〔共識：D552〕。
+    - `params` 不能列有 `definedBy` 的名詞，是 B 級（`operation.param_computed`；別的操作也回傳它時只報 `operation.param_computed_returned_noun`）：參數只能是呼叫的人給的值〔共識：D552〕。
     - `changes` 可以列有 `definedBy` 的名詞，表示它會跟著變，不用另外寫怎麼算〔共識：D552〕。例子：改了「已用」，「剩餘額度」也列進來，讀的人直接看得到。
     - `events` 只能列公開事件；寫 Lifecycle 內部的事件當成指錯事件，可以先存下來，擋 merge（B 級）〔共識：D552〕。
   - digest 比照名詞（D340），只排除 `notes`、`derivedFrom`〔共識：D463〕。交接把操作當成定義，照 D362 遞移展開〔推得：D362、D463〕。
@@ -308,7 +308,7 @@
       - 其他帶 ID 的內嵌元素同樣適用 D352、D356 的規則〔推得：D57、D352、D356〕：MCP 寫入時元素帶的 `id` 在持有它的地方找不到，只要是格式正確的小寫 UUIDv7、在這個元素的唯一範圍裡沒有別的元素使用，就當成這個元素的 ID；格式不對、同一次寫入重複明寫、別的元素正在使用照舊拒絕。理由和 D352、D356 相同：衝突時把自己的版本寫回、或刪掉之後帶原本的 ID 加回，引用不會斷。唯一範圍跟著元素的引用方式：
         - 只用自己的 ID、從別的資源引用的元素（公式、Predicate、決策表和它的輸出，`{ formula }`、`{ predicate }`、例子表的 `{ output }`），範圍是整個 Workspace，和例子列相同（20 §7）。
           - 這些元素和例子列的 ID 在整個 Workspace 裡唯一，也不能借用名詞的欄位、enum 值這類持有者範圍元素的 ID：寫入時帶的 `id` 是某個名詞的欄位或 enum 值的 ID 時，寫入拒絕（D57、D352、D356）〔共識：D453〕。
-          - 操作的結果也是〔共識：D552〕：結果的 ID 在整個 Workspace 不能重複，複製時沒有換 ID，寫入時拒絕；每個 ID 都只指到一個結果。
+          - 操作的結果也是〔共識：D552〕：結果的 ID 在整個 Workspace 不能重複，複製時沒有換 ID，寫入時拒絕（`semantic.element_id_duplicate`）；每個 ID 都只指到一個結果。
         - 只和持有它的元素一起引用、或只在持有它的元素裡引用的元素（名詞的欄位和 enum 值，引用時先由欄的來源或 `sum` 的 list 決定名詞；決策表的輸入欄、規則、不可能的組合；例子表的欄；作者撰寫的性質），範圍是持有它的名詞、決策表、Scenario 或 Rule，和 Lifecycle 的元素相同（D352）；跨檔案的重複照樣由 validate 報出（20 §7）。
   - 格式的版本：bedrock 的格式各有版本號；Workspace 只存 `schemaVersion`，對應寫在 schema 政策；物件本身不帶版本〔共識：D332〕。
     - 2026-12-09 由 D366 修訂：`schemaVersion` 對應的是 SpecDesk 的結構化內文格式（決策表、公式、Predicate、例子表、Lifecycle 元素）；`bedrock/expression`、`bedrock/decision` 的格式各自匯出版本號，是編譯器的目標，bedrock 的格式改了只改編譯器〔共識：D366〕。

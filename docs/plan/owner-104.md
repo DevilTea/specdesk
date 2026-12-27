@@ -8,8 +8,8 @@ owner 2026-12-26 對 [specdesk#347](https://github.com/DevilTea/specdesk/issues/
 
 | 分類 | 題數 |
 | --- | --- |
-| 已經符合 | 67 |
-| 不同，要改 | 10 |
+| 已經符合 | 70 |
+| 不同，要改 | 7 |
 | 還沒做（第 2、3 階段） | 25 |
 | 文件決定，不涉及程式 | 2 |
 
@@ -42,7 +42,7 @@ owner 2026-12-26 對 [specdesk#347](https://github.com/DevilTea/specdesk/issues/
 - 取消等待改成收 token。開始等待照舊只收登入的人；只能讀的 token 不能取消。MCP 加取消的工具（`src/mcp/tools.ts`，和 PR 4 改的是不同的段落）。
 - 從來沒有寫入過的變更集不標內容丟失。合併變更集要排除：它一開就有來源的內容，沒有寫入過也可能丟失。
 
-### PR 3：型別
+### PR 3：型別（#365，已完成）
 
 - **檔案**：`packages/bedrock/src/expression/shape.ts`、`packages/bedrock/src/expression/definition.ts`、`src/platform/semantic/noun-type.ts` 和測試、`packages/bedrock/docs/`。
 - 層數從最外面的 list 名詞算第 1 層；現在 list 名詞算第 0 層，所以可以到 17 層。
@@ -50,7 +50,7 @@ owner 2026-12-26 對 [specdesk#347](https://github.com/DevilTea/specdesk/issues/
 - 代號只差大小寫算重複。
 - 三項都變嚴。merge 之前先用長期實例的 `specdesk-spec` 驗證一次，有不合的先改規格。`bedrock/expression` 的格式版本要不要升，照既有的版本規則判斷。
 
-### PR 4：操作
+### PR 4：操作（#367，已完成）
 
 - **檔案**：`src/platform/semantic/operation.ts`、`src/platform/semantic/batch.ts`、`src/platform/semantic/operation-returns.ts`、`src/platform/semantic/index-contributors.ts`、`src/mcp/tools.ts` 和測試、`specdesk-semantic-spec` skill。
 - `params` 收空的清單；省略時讀回 `[]`。既有檔案沒有 `params` 時，讀取補成空的，不必改寫檔案。
@@ -199,14 +199,14 @@ owner 2026-12-26 對 [specdesk#347](https://github.com/DevilTea/specdesk/issues/
 | (4) `onlyIf` 沒有值 | 符合 | `noun-type.ts` 的 `isOnlyIfShape`，測試 `only-if.unit.test.ts` 48 |
 | (5) 放寬過的清單在裡面 | 符合 | `definition.ts` 195、1030、1142 |
 | (6) 只和同一筆的欄位比 | 符合 | `noun-type.ts` 876 |
-| (7) 最外面算第 1 層 | 符合（PR 3） | `noun-type.ts` 的 `listFields`、`resolveNounTypes`，測試 `type-details.test.ts` |
+| (7) 最外面算第 1 層 | 符合（#365） | `noun-type.ts` 的 `listFields`、`resolveNounTypes`，測試 `type-details.test.ts` |
 | (8) 丟掉那個樣本 | 符合 | `evaluation.ts` 1137 |
 | (9) 可以對調 | 符合 | `definition.ts` 471、489 |
 | (10) 金額和期間 | 符合 | `definition.ts` 489 |
 | (11) 不同列舉的集合 | 符合 | `definition.ts` 925，字面值在 `expression-compile.ts` 455–472 |
-| (12) 不同清單的集合 | 符合（PR 3） | `definition.ts` 的 `sameLists`，測試 `ref-set-lists.unit.test.ts`、`type-details.test.ts` |
+| (12) 不同清單的集合 | 符合（#365） | `definition.ts` 的 `sameLists`，測試 `ref-set-lists.unit.test.ts`、`type-details.test.ts` |
 | (13) 金額相除 | 符合 | `definition.ts` 501–515 |
-| (14) 代號只差大小寫 | 符合（PR 3） | `shape.ts` 的 `entered`，測試 `nested.unit.test.ts`、`type-details.test.ts` |
+| (14) 代號只差大小寫 | 符合（#365） | `shape.ts` 的 `entered`，測試 `nested.unit.test.ts`、`type-details.test.ts` |
 | (15) 三種集合都不能 | 符合 | `definition.ts` 793–801、874 |
 | (16) 個數上限也要相同 | 符合 | `defined-by.ts` 89 |
 
@@ -221,9 +221,9 @@ owner 2026-12-26 對 [specdesk#347](https://github.com/DevilTea/specdesk/issues/
 | (3) 內部事件 | 符合 | `operation.ts` 的 `operationEventFindings`（`operation.event_missing`） |
 | (4) 已刪除的不提醒 | 符合 | `operation-returns.ts` 136 |
 | (5) 已刪除的操作不算 | 符合 | `operation-returns.ts` 164、`operation-choices.ts` 172、224 |
-| (6) 省略等於空的 | **不同**（PR 4） | `operation.ts` 101、237：`changes` 已經可以；`params` 省略時讀不到這個欄位，寫 `[]` 會被拒絕 |
-| (7) 結果的 ID 不重複 | **不同**（PR 4） | `batch.ts` 1713–1747、1945：寫入時只比同一個操作；跨操作的重複到 validate 才報（`src/platform/derived-index/validate.ts` 136–146） |
-| (8) 算出來的名詞當參數 | **不同**（PR 4） | `operation-returns.ts` 192–219：只有別的操作回傳它時才報 |
+| (6) 省略等於空的 | 符合（#367） | `operation.ts` 的 `withDefaultLists`、`operationKeyView`，測試 `operation-details.test.ts` |
+| (7) 結果的 ID 不重複 | 符合（#367） | `batch.ts` 的 `checkBatchElementIds`、`takenIds`，測試 `operation-details.test.ts` |
+| (8) 算出來的名詞當參數 | 符合（#367） | `operation-returns.ts` 的 `computedParamFindings`，測試 `operation-details.test.ts` |
 | (9) 算出來的名詞列在 `changes` | 符合 | `operation-returns.ts` 112 |
 | (10) Gherkin 缺值 | 符合 | `gherkin.ts` 189–213 |
 | (11) 只列被拒絕的原因 | 符合 | `batch.ts` 2336、2340 |
