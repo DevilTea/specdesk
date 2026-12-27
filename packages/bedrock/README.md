@@ -34,6 +34,8 @@ pnpm --filter specdesk-packages run typecheck:bedrock
 pnpm packages:check                # build、lint、typecheck、test 和打包後的使用端檢查
 pnpm packages:mutation:lifecycle   # Stryker（stryker.lifecycle.config.json）
 pnpm packages:mutation:decision    # Stryker（stryker.decision.config.json）
+pnpm packages:mutation:expression  # Stryker（stryker.expression.config.json）
+pnpm packages:mutation:transitions # Stryker（stryker.transitions.config.json）
 ```
 
 交接、驗證紀錄和 specdesk 發佈物的處理見 [docs/packages/README.md](../../docs/packages/README.md)。

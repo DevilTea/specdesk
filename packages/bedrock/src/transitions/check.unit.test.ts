@@ -118,6 +118,16 @@ describe('invariant', () => {
 			.toBe('fails a a>x')
 	})
 
+	it('keeps the first certain counterexample when several starts have one', () => {
+		expect(line(check({ starts: ['x', 'y'], moves: [] }, { kind: 'invariant', assert: () => false })))
+			.toBe('fails x')
+	})
+
+	it('names why an unknown condition was only possibly reached', () => {
+		expect(line(check({ starts: ['a'], moves: ['a>b?maybe'] }, { kind: 'invariant', assert: at('a', 'b?external') })))
+			.toBe('undecided [external,maybe] unknown a a>b?maybe')
+	})
+
 	it('asks only from the moment the subject exists', () => {
 		const drawn: Drawn = { starts: ['a'], moves: ['a>b'] }
 		expect(line(check(drawn, { kind: 'invariant', applies: state => state === 'b', assert: at('b') })))
@@ -130,6 +140,8 @@ describe('invariant', () => {
 		const result = check({ starts: ['a'], moves: ['a>b', 'b>...?full'] }, { kind: 'invariant', assert: () => true }, { limits: ['few values'] })
 		expect([line(result), result.omitted])
 			.toEqual(['holds', ['full']])
+		expect(check({ starts: ['a'], moves: ['a>b', 'a>...?rows', 'b>...?numbers'] }, { kind: 'invariant', assert: () => true }).omitted)
+			.toEqual(['numbers', 'rows'])
 	})
 })
 
@@ -216,6 +228,9 @@ describe('recoverability', () => {
 	it('follows a detour of several uncertain steps, and only names those that can lead there', () => {
 		expect(line(check({ starts: ['a'], moves: ['a>b', 'b>c?one', 'c>a?two', 'b>d?elsewhere', 'd>d'] }, { ...home, when: at('b') })))
 			.toBe('undecided [one,two] unknown a a>b')
+		// `b` 已經有確定的路，後面還有什麼不確定的都不相干；`d` 不在路上，它的步驟也是。
+		expect(line(check({ starts: ['a', 'd'], moves: ['a>b?zebra', 'a>c?apple', 'b>home', 'b>c?later', 'c>home', 'd>a?unrelated'] }, { kind: 'recoverability', when: at('a'), assert: at('home') })))
+			.toBe('undecided [apple,zebra] unknown a')
 	})
 })
 
@@ -262,6 +277,10 @@ describe('absence', () => {
 		// `x` 先經過一次還沒開始看，`b` 之後再經過一次才算。
 		expect(line(check({ starts: ['x'], moves: ['x>b', 'b>x'] }, { kind: 'absence', after: at('b'), never: at('x') })))
 			.toBe('fails @1 x x>b b>x')
+		// 兩種模式都走過同一個狀態，狀態和步驟只算一次。
+		const { states, edges } = check({ starts: ['x'], moves: ['x>b', 'b>x'] }, { kind: 'absence', after: at('b'), never: () => false })
+		expect([states, edges])
+			.toEqual([2, 2])
 	})
 
 	it('says from which moment it was watching', () => {
@@ -278,6 +297,9 @@ describe('absence', () => {
 		// 最後一刻可能剛開始，之前那一次看到的不是反例。
 		expect(line(check(drawn, { kind: 'absence', after: at('a', 'c?external'), never: () => false, neverAtStart: at('c') })))
 			.toBe('undecided [external] found @2 a a>b b>c')
+		// 途中看過可能的反例，最後一刻自己開始、當下就成立。
+		expect(line(check(drawn, { kind: 'absence', after: at('a?external', 'c'), never: at('b', 'c') })))
+			.toBe('fails @2 a a>b b>c')
 		// 主體還不存在的時刻不算開始。
 		expect(line(check(drawn, { kind: 'absence', applies: state => state !== 'a', after: at('a', 'b'), never: at('c') })))
 			.toBe('fails @1 a a>b b>c')
@@ -322,9 +344,9 @@ describe('budget', () => {
 
 	it('stops when the caller says so, and keeps what was lost before that', () => {
 		let left = 2
-		const drawn: Drawn = { starts: ['a'], moves: ['a>?range', 'a>b', 'b>c', 'c>d'], budget: { stop: () => left-- > 0 ? undefined : 'cpu' } }
+		const drawn: Drawn = { starts: ['a'], moves: ['a>?range', 'a>?choice', 'a>b', 'b>c', 'c>d'], budget: { stop: () => left-- > 0 ? undefined : 'cpu' } }
 		expect(line(check(drawn, { kind: 'recoverability', assert: at('a') })))
-			.toBe('undecided [range] (cpu) lost a a>?range')
+			.toBe('undecided [choice,range] (cpu) lost a a>?range')
 	})
 })
 
