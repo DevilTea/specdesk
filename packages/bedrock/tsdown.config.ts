@@ -1,6 +1,6 @@
 import { defineConfig } from 'tsdown'
 
-// lifecycle（原 merifold）、decision（原 verdifold）和 expression 各自一份建置：輸出目錄分開，型別宣告各用自己的
+// lifecycle（原 merifold）、decision（原 verdifold）、expression 和 transitions 各自一份建置：輸出目錄分開，型別宣告各用自己的
 // tsconfig，所以搬移和改名不會改變 lifecycle、decision 的 dist 程式碼。src/core 目前只有型別和純函式（精確十進位、
 // 純量型別、格點和區間、單位），decision 和 expression 的 bundle 各帶一份用到的函式，沒有 class、WeakMap 或 symbol，
 // 不會有身分分裂的問題。之後 core
@@ -40,6 +40,17 @@ export default defineConfig([
 		target: 'es2022',
 		dts: {
 			tsconfig: './tsconfig.expression.json',
+		},
+		clean: true,
+	},
+	{
+		entry: { index: 'src/transitions/index.ts' },
+		outDir: 'dist/transitions',
+		tsconfig: './tsconfig.transitions.json',
+		format: 'esm',
+		target: 'es2022',
+		dts: {
+			tsconfig: './tsconfig.transitions.json',
 		},
 		clean: true,
 	},

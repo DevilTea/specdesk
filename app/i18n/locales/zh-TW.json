@@ -734,7 +734,8 @@
       "per_deleted": "Lifecycle 的「屬於誰」指到已刪除的 Lifecycle 或名詞。",
       "per_target_stored": "Lifecycle 的「屬於誰」指到存下來的名詞。指出是哪一個主體的名詞，要由呼叫的人給或由系統挑。",
       "per_cycle": "Lifecycle 的「屬於誰」指到自己，或經過別的又繞回自己，看不出屬於誰。自己就是一種主體的 Lifecycle 不用寫。",
-      "per_target_unsuitable": "Lifecycle 的「屬於誰」指到清單、一筆資料、集合、由定義算出的名詞或沒有型別的名詞。改指只有一個值、說得出是哪一個主體的名詞。"
+      "per_target_unsuitable": "Lifecycle 的「屬於誰」指到清單、一筆資料、集合、由定義算出的名詞或沒有型別的名詞。改指只有一個值、說得出是哪一個主體的名詞。",
+      "per_duplicate": "有好幾份 Lifecycle 的「屬於誰」指到同一個名詞，說的是同一個主體，只有一份建立得了。留一份這樣寫，其他的改成屬於那一份 Lifecycle，或指到自己的編號。"
     },
     "event_path": {
       "lifecycle_missing": "情境的事件序列引用的 Lifecycle 不存在。",

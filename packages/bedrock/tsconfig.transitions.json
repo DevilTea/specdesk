@@ -1,0 +1,12 @@
+{
+	"extends": "@deviltea/tsconfig/neutral",
+	"compilerOptions": {
+		"composite": true
+	},
+	"include": [
+		"./src/transitions/**/*.ts"
+	],
+	"exclude": [
+		"./src/transitions/**/*.unit.test.ts"
+	]
+}

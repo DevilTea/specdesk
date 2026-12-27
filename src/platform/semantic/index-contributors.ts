@@ -25,7 +25,7 @@ import { ruleClaims as statedClaims } from './claim-format'
 import { expressionReferences, inlineTypeElements, isListChange, ruleDefinitions, ruleEffects, ruleProperties, type ExpressionReference } from './expression-format'
 import { anchorSamplingFindings, ruleSamplingFindings } from './expression-sampling'
 import { ExpressionWorld } from './expression-world'
-import { nounStateFindings, perFindings } from './noun-state-check'
+import { nounStateFindings, perFindings, sharedSubjectFindings, type NounStateFinding } from './noun-state-check'
 import { OUTSIDE_FIELD, PER_FIELD, perTarget } from './noun-state'
 import { borrowedIdentityIssues, holdsInnerList, loosenIssues, MAX_RECORD_DEPTH, MAX_RESOLVED_FIELDS, NOUN_IDENTITY_TYPE, NOUN_LOOSEN, NOUN_ONLY_IF, nounFieldIssue, nounFieldReferences, nounTypeElements, onlyIfIssues, refIssue, refReferences, setOfIssue, setReferences, type StoredListType } from './noun-type'
 import { checkLifecycle, lifecycleDomainResolver, lifecycleModelRefusals } from './lifecycle-check'
@@ -1125,8 +1125,8 @@ function dataInconsistencyFindings(kind: SemanticResourceKind, resource: Indexed
 /** 引用同一個名詞的其他操作也要讀（D515）：一個操作回傳的名詞，別的操作不能改它，兩邊都報（`returnedElsewhereFindings`）。 */
 const OPERATION_NOUN_REFERRERS: Readonly<Record<string, readonly string[]>> = Object.freeze(Object.fromEntries([OPERATION_PARAMS_RELATION, OPERATION_CHANGES_RELATION, OPERATION_RETURNS_RELATION, OPERATION_CHOICES_RELATION].map(relation => [relation, ['operation']])))
 
-/** `per` 指到的名詞是不是存下來的，要看有沒有操作會改它。 */
-const PER_TARGET_REFERRERS: Readonly<Record<string, readonly string[]>> = Object.freeze({ [NOUN_PER_RELATION]: ['operation'], [LIFECYCLE_PER_RELATION]: ['operation'] })
+/** `per` 指到的名詞是不是存下來的，要看有沒有操作會改它；Lifecycle 的另外要看有沒有別的 Lifecycle 也指到它（D569）。 */
+const PER_TARGET_REFERRERS: Readonly<Record<string, readonly string[]>> = Object.freeze({ [NOUN_PER_RELATION]: ['operation'], [LIFECYCLE_PER_RELATION]: ['operation', LIFECYCLE_RESOURCE_KIND] })
 
 /** 有 ref 指到操作改的清單的名詞，和用到那些名詞的值的資源（D519、D520）。 */
 const OPERATION_NOUN_HOLDERS = Object.freeze({ kind: 'noun', referrers: Object.freeze(['operation', 'rule', 'scenario', 'fixture']) })
@@ -1212,8 +1212,18 @@ export const LIFECYCLE_INDEX_CONTRIBUTOR: IndexContributor = Object.freeze({
 	targetReferrerKinds: PER_TARGET_REFERRERS,
 	// 操作的 `creates` 讀到它的 `per` 指到的名詞（`operation-creates.ts` 的訊息）。
 	followedRelations: [LIFECYCLE_PER_RELATION],
-	check: async (resource: IndexedResource, index: DerivedIndex, context: ValidationContext) => [...perFindings(indexWorld(index), 'lifecycle', resource.id, resource.data.per, id => index.resolveTarget(id)[0]).map(finding => ({ ...finding, level: resource.deleted ? 'warning' as const : 'error' as const, file: resource.file, node: resource.id })), ...conditionEventFindings(resource, index, event => triggeringOperations(index, resource.id, event)), ...await lifecycleCheckFindings(resource, index, context)],
+	check: async (resource: IndexedResource, index: DerivedIndex, context: ValidationContext) => [...lifecyclePerFindings(resource, index).map(finding => ({ ...finding, level: resource.deleted ? 'warning' as const : 'error' as const, file: resource.file, node: resource.id })), ...conditionEventFindings(resource, index, event => triggeringOperations(index, resource.id, event)), ...await lifecycleCheckFindings(resource, index, context)],
 })
+
+/** Lifecycle 的 `per`：自己指得對不對；對的時候再看是不是有好幾份指到同一個名詞（D569）。 */
+function lifecyclePerFindings(resource: IndexedResource, index: DerivedIndex): readonly NounStateFinding[] {
+	const { id, data: { per } } = resource
+	const world = indexWorld(index)
+	const own = perFindings(world, 'lifecycle', id, per, target => index.resolveTarget(target)[0])
+	const target = perTarget(per)
+	if (own.length > 0 || target?.kind !== 'noun') return own
+	return sharedSubjectFindings(world, id, per, index.referencesTo(target.id).filter(({ relation, source }) => relation === LIFECYCLE_PER_RELATION && !source.deleted).map(({ source }) => source.id))
+}
 
 /** 觸發這個事件的操作（`key`）和其中有沒有 `condition`、`permission` Rule（D463 (4)：它們算條件事件的 condition Rule）。 */
 function triggeringOperations(index: DerivedIndex, lifecycleId: string, event: string): Readonly<{ operations: readonly string[]; anchored: boolean }> {
