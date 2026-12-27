@@ -829,7 +829,7 @@ async function copyClaim(commit: string): Promise<void> {
         color="neutral"
         variant="subtle"
         icon="i-lucide-cloud-off"
-        :title="t('changeSet.banner.unavailable')"
+        :title="t(cs.mergePending ? 'changeSet.banner.unavailablePending' : 'changeSet.banner.unavailable')"
         data-change-set-unavailable
       />
       <UAlert
