@@ -567,12 +567,13 @@ describe('operations: effects, their conflicts and the rows after them (acceptan
 	}, 30_000)
 
 	it('says the check did not finish when an effect fails for another reason first', async () => {
+		// 除以 0 自己報（D540）；有沒有讀到沒給的值還是問不出來，兩筆都列，和公式相同。
 		const quotient = { op: 'div', args: [int(10), { noun: 'orderTotal' }], scale: 0, rounding: 'down' }
 		const square = { op: 'mul', args: [{ noun: 'serial' }, { noun: 'serial' }] }
 		const hidden = { op: 'add', args: [quotient, { op: 'if', condition: { op: 'eq', args: [square, int(405_769)] }, then: amount, else: int(0) }] }
 		const space = await workspace([OPERATION, SERIAL, effect('tmp:e', { orderTotal: hidden } as JsonObject), effect('tmp:only', { couponAmount: { op: 'if', condition: { op: 'gt', args: [quotient, int(3)] }, then: int(1), else: int(2) } } as unknown as JsonObject)])
-		expect((await found(space, 'tmp:e')).filter(item => item.level === 'advisory').map(item => [item.kind, item.code])).toEqual([['checkIncomplete', 'effect.value_check_incomplete']])
-		expect((await found(space, 'tmp:only')).filter(item => item.level === 'advisory').map(item => [item.kind, item.code])).toEqual([])
+		expect((await found(space, 'tmp:e')).filter(item => item.level === 'advisory').map(item => [item.kind, item.code])).toEqual([['unfinished', 'effect.evaluation_failure'], ['checkIncomplete', 'effect.value_check_incomplete']])
+		expect((await found(space, 'tmp:only')).filter(item => item.level === 'advisory').map(item => [item.kind, item.code])).toEqual([['unfinished', 'effect.evaluation_failure']])
 	}, 30_000)
 
 	it('two effects agree when both set no value, and conflict when only one does', async () => {

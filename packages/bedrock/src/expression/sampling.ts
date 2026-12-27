@@ -3,6 +3,7 @@
 // 樣本怎麼產生見 samples.ts。
 import type { BoundedProgress, ExpressionBounded, OtherInput } from './bounded-proof'
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
+import type { OwnReads } from './own-reads'
 import type { StepBudget } from './pattern'
 import type { ClaimTarget, ExpressionClaim, ExpressionProofIncompleteReason, ExpressionProofLimits, ExpressionProofMethod } from './proof'
 import type { Cell, Row, Sample, Slot, Space } from './samples'
@@ -11,7 +12,7 @@ import { noProgress, otherInput, premiseWitnesses, proveWithinSize } from './bou
 import { diagnostic, getCompiled } from './definition'
 import { originalDiagnostic, originalInputs } from './own-reads'
 import { spend } from './pattern'
-import { askedOwn, asksFailure, asksFollowUp, checkClaim, claimNouns, proveExpression, reachOf, readClaim, readProofLimits } from './proof'
+import { askedOwn, asksFailure, asksFollowUp, checkClaim, claimNouns, defaultInput, proveExpression, reachOf, readClaim, readProofLimits } from './proof'
 import { anchor, emptied, everySample, generator, inputsOf, keeping, nearby, nested, repaired, repairedSamples, sampleOf, samplesOf, spaceOf, stable } from './samples'
 import { NUMBER } from './shape'
 
@@ -388,6 +389,26 @@ function smaller(limits: Partial<ExpressionProofLimits> | undefined): Partial<Ex
 	return { ...limits, maxWork: part(maxWork), maxCases: part(maxCases), maxNodes: part(maxNodes) }
 }
 
+/**
+ * `divided` 的反例裡沒有給的名詞，給了也一樣除以 0 時改成有給：沒有給的值在這個主張裡當成有值，縮小時會縮成沒有給，拿去求值就先停在沒有的值，看不到除以 0。
+ */
+function withGiven<T extends ExpressionSampleResult | ExpressionCheckResult>({ handle, claim }: OwnReads, result: T): T {
+	if (result.status !== 'counterexample' || typeof claim !== 'object' || claim.kind !== 'divided')
+		return result
+	const compiled = getCompiled(handle)!
+	const target = readClaim(compiled, claim) as ClaimTarget
+	let { inputs, diagnostic: found } = result
+	for (const [name, value] of Object.entries(inputs)) {
+		if (value !== null)
+			continue
+		const given = { ...inputs, [name]: defaultInput(compiled.definition.nouns[name]!.type) }
+		const checked = checkClaim(handle, target, given)
+		if (checked.outcome === 'counterexample')
+			[inputs, found] = [given, checked.diagnostic]
+	}
+	return { ...result, inputs, ...(found ? { diagnostic: found } : {}) }
+}
+
 /** 改寫出來的定義（own-reads.ts）上的結果換回作者寫的：拿掉多出來的名詞，診斷指到原本的定義。 */
 function withoutCopies<T extends ExpressionSampleResult | ExpressionCheckResult>(result: T): T {
 	if (result.status === 'counterexample') {
@@ -417,7 +438,7 @@ export function sampleExpression(handle: ValidatedExpressionDefinition, claim: E
 	const settings = readSettings(sampling)
 	const own = askedOwn(handle, claim)
 	if (own)
-		return withoutCopies(sampleExpression(own.handle, own.claim, options))
+		return withoutCopies(withGiven(own, sampleExpression(own.handle, own.claim, options)))
 	const compiled = getCompiled(handle)
 	if (!compiled)
 		return { status: 'incomplete', reason: 'invalid', diagnostics: [diagnostic('DEFINITION_NOT_VALIDATED', [], 'Sampling requires a validated definition')] }
@@ -439,7 +460,7 @@ export function checkExpression(handle: ValidatedExpressionDefinition, claim: Ex
 	const settings = readSettings(sampling)
 	const own = askedOwn(handle, claim)
 	if (own)
-		return withoutCopies(checkExpression(own.handle, own.claim, options))
+		return withoutCopies(withGiven(own, checkExpression(own.handle, own.claim, options)))
 	const budget = limits === undefined ? {} : { limits }
 	const small = smaller(limits)
 	const progress = noProgress()
