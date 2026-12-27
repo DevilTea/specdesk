@@ -599,6 +599,36 @@ describe.each(TEST_DATABASE_KINDS)('change set approvals on %s', { timeout: HEAV
 		expect(await refusal(h.approvals.approve(h.projectId, changeSet.id, { writeSequence: 1, targetGeneration: 0, roleIds: [settings] }, viaToken))).toMatchObject({ code: 'project.not_found' })
 	})
 
+	it('withdraws under the same limits as approving: a personal token needs an approve permission, a signed-in member does not (D546 (1), D212)', async () => {
+		const h = await harness()
+		const settings = await templateRole(h.projectId, 'project-settings')
+		const reviewer = await memberWith(h.projectId, [settings])
+		const changeSet = await readyChangeSet(h)
+		const via = async (permissions: readonly string[]): Promise<ProjectActor> => {
+			const created = await tokens.create(h.projectId, { name: 'CI', type: 'personal', expiresAt: Date.now() + 30 * DAY_MS, permissions }, reviewer)
+			return { kind: 'account', accountId: reviewer.accountId, via: { tokenId: created.token.id, projectId: h.projectId, permissions } }
+		}
+		const approve = () => h.approvals.approve(h.projectId, changeSet.id, { writeSequence: 1, targetGeneration: 0, roleIds: [settings] }, reviewer)
+		await approve()
+		// 只能寫的個人 token 不能撤回擁有者的核准；核准還在，也沒有紀錄。
+		const writeOnly = await via(['config.write'])
+		expect(await refusal(h.approvals.withdraw(h.projectId, changeSet.id, writeOnly))).toMatchObject({ code: 'auth.scope_denied', requiredKeys: expect.arrayContaining(['config.approve', 'api.approve']) })
+		expect(await approvalStore.list(changeSet.id)).toHaveLength(1)
+		expect(await auditActions(h.projectId, changeSet.id)).not.toContain('change_set.approval_withdrawn')
+		// 帶核准權限的可以；政策禁止個人 token 帶核准權限時又不行（看當下的權限，不是選定的）。
+		const approver = await via(['config.approve'])
+		policy.elevated = 'deny'
+		expect(await refusal(h.approvals.withdraw(h.projectId, changeSet.id, approver))).toMatchObject({ code: 'auth.scope_denied' })
+		policy.elevated = 'allow'
+		await h.approvals.withdraw(h.projectId, changeSet.id, approver)
+		expect(await approvalStore.list(changeSet.id)).toHaveLength(0)
+		// 登入的人不必還有核准權限：職責被拿掉之後照樣可以撤回自己給過的核准。
+		await approve()
+		await projects.setMemberRoles(h.projectId, reviewer.accountId, [], CLI)
+		await h.approvals.withdraw(h.projectId, changeSet.id, reviewer)
+		expect(await approvalStore.list(changeSet.id)).toHaveLength(0)
+	}, 30_000)
+
 	it('pauses approvals while credentials fail or the project is archived, and opens them for the initialization change set (29 §8, D197, D181)', async () => {
 		const h = await harness()
 		const settings = await templateRole(h.projectId, 'project-settings')
