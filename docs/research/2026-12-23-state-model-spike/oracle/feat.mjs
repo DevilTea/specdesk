@@ -1,5 +1,6 @@
 // 數規格用到哪些寫法（RFC 17 §7 的清單用）。每一種寫法數三個數：規格裡有、和主張有關、有關而且結論是成立或不成立。
 // 有沒有關照驗算的 §6（Shape.cone）；相關的操作的參數、挑的值和 for 也算有關。
+// node feat.mjs --blocked <檔案>：verdict 可以不寫；數每一條主張被哪幾種不在 17 章 §7 清單上的寫法擋住（BLOCK 說明怎麼算）。
 // 當成模組：const t = new Tally(); t.add(batch, '<主張的 key>', 結論); t.print()
 // 當成程式：node feat.mjs <檔案>，一行一份 JSON：{ "batch": [...], "claim": "<主張的 key>", "verdict": "holds" }
 import { readFileSync } from 'node:fs'
@@ -80,7 +81,7 @@ export function features(batch, claimKey) {
   if (claim.for) {
     put('主張 for', true)
     if (claim.for.length > 1) put('主張 for 兩個以上', true)
-    if (claim.for.some(f => [...lcs, ...nouns.values()].some(z => z.per?.noun === f))) put('主張 for 指出主體', true)
+    if (claim.for.some(f => [...lcs, ...nouns.values()].some(z => (z.per?.noun ?? z.per?.nounId) === f))) put('主張 for 指出主體', true)
   }
 
   // ── Rule ──
@@ -90,6 +91,7 @@ export function features(batch, claimKey) {
     if (a.lifecycleId !== undefined) {
       const r = lcOK(a.lifecycleId)
       if (triggered.has(`${a.lifecycleId} ${a.event}`)) continue
+      if (R.decisionTable) { put('環境事件的條件 決策表的 guards', r); continue }
       put(a.predicate === undefined ? '環境事件的條件 只有文字' : '環境事件的條件 Predicate', r)
       if (a.predicate !== undefined) expr({ predicate: a.predicate }, r, '條件')
       continue
@@ -111,6 +113,7 @@ export function features(batch, claimKey) {
       else if (a.outcome !== undefined) put(`${a.kind} 只有文字`, r)
       else if (R.decisionTable) {
         put('決策表', r)
+        if (R.decisionTable.hitPolicy !== undefined && R.decisionTable.hitPolicy !== 'unique') put(`決策表 hitPolicy ${R.decisionTable.hitPolicy}`, r)
         for (const i of R.decisionTable.inputs) {
           put(nouns.has(i) ? `決策表輸入 ${base(nouns.get(i).type)}` : has(preds, i) ? '決策表輸入 Predicate' : '決策表輸入 公式', r)
           if (r && nouns.has(i)) nounOK.add(i)
@@ -147,8 +150,8 @@ export function features(batch, claimKey) {
   // ── Lifecycle ──
   for (const l of lcs) {
     const r = lcOK(l.key)
-    put(`Lifecycle per ${l.per === undefined ? '沒寫' : l.per === 'system' ? 'system' : l.per.noun !== undefined ? '名詞' : '另一份'}`, r)
-    if (l.members) put('合成的 Lifecycle', r)
+    put(`Lifecycle per ${l.per === undefined ? '沒寫' : l.per === 'system' ? 'system' : (l.per.noun ?? l.per.nounId) !== undefined ? '名詞' : '另一份'}`, r)
+    if (l.members || l.kind === 'composition') put('合成的 Lifecycle', r)
     if (Object.values(l.states ?? {}).some(s => Object.keys(s.on ?? {}).some(e => !triggered.has(`${l.key} ${e}`)))) put('環境事件', r)
   }
   if (lcs.length > 1) put('好幾份 Lifecycle', lcs.filter(l => lcOK(l.key)).length > 1)
@@ -163,7 +166,7 @@ export function features(batch, claimKey) {
     if (has(n, 'initial')) put(`initial ${n.initial === null ? '沒有值' : t?.type}`, r)
     if (n.outside) put(`outside ${n.outside}${n.outside === 'increasing' ? '' : ` ${t?.type}`}`, r)
     if (n.definedBy) put(`definedBy ${Object.keys(n.definedBy)[0]}`, r)
-    if (n.per !== undefined) put(`名詞 per ${n.per === 'system' ? 'system' : n.per.noun !== undefined ? '名詞' : 'Lifecycle'}`, r)
+    if (n.per !== undefined) put(`名詞 per ${n.per === 'system' ? 'system' : (n.per.noun ?? n.per.nounId) !== undefined ? '名詞' : 'Lifecycle'}`, r)
     if (t?.type !== 'list') continue
     put(t.identity !== undefined ? '清單 有識別欄位' : '清單 沒有識別欄位', r)
     if (t.ordered) put('清單 ordered', r)
@@ -176,6 +179,35 @@ export function features(batch, claimKey) {
     }
   }
   return { all, rel }
+}
+
+// 17 章 §7 的表（對照過的寫法），用上面 put 的名字寫。沒有列到的一律是沒有對照過：新的寫法忘記加，只會多算成擋住
+const T7 = [...['boolean', 'integer', 'integer min', 'integer max', 'integer min max', 'enum', 'text', 'instant', 'duration', 'list'].map(t => `型別 ${t}`),
+  ...['boolean', 'enum', 'integer', 'text', 'instant'].map(t => `可以沒有值 ${t}`), 'definedBy predicate',
+  ...['boolean', 'integer', 'enum', 'text', 'duration', 'list', '沒有值'].map(t => `initial ${t}`),
+  'outside increasing', 'outside fixed boolean', 'outside fixed enum', 'outside fixed integer', 'outside free boolean', 'outside free enum',
+  '清單 有識別欄位', '清單 ordered', '清單 maxItems', '欄位 integer', '欄位 enum', '欄位 text', '欄位 instant', '欄位 ref', '欄位 可以沒有值',
+  ...['all', 'any', 'not', 'if', 'isPresent', 'eq', 'neq', 'lt', 'lte', 'gt', 'gte', 'add', 'sub', 'exists', 'forall', 'count'].map(t => `運算 ${t}`), ...['exists', 'forall', 'count'].flatMap(t => [`運算 ${t} 有 where`, `運算 ${t} 有 holds`]),
+  'eq、neq 比 enum', 'eq、neq 比 integer', 'eq、neq 比 text', 'lt、lte、gt、gte 比 integer', 'lt、lte、gt、gte 比 instant', 'lt、lte、gt、gte 比 text', 'add、sub 算 integer', 'add、sub 算 duration 和 instant',
+  ...['boolean', 'integer', 'enum', 'text', 'duration', '沒有值'].map(t => `固定的值 ${t}`), '改清單 remove', '改清單 change', '改清單 add',
+  ...['沒寫', '名詞', 'system', '另一份'].map(t => `Lifecycle per ${t}`), '好幾份 Lifecycle', '環境事件', '環境事件的條件 只有文字', '名詞 per system', '名詞 per 名詞', '名詞 per Lifecycle',
+  'params', 'events', '一個結果好幾個事件 同一份', '一個結果好幾個事件 不同份', 'whenUnavailable', 'creates', 'whenExists', 'source environment', '好幾個成功結果', '漏寫 effect',
+  'condition', 'permission', 'condition 只有文字', 'permission 只有文字', '讀狀態（條件）', '決策表', '決策表輸入 integer', '決策表輸入 enum', '決策表輸入 Predicate', '決策表格子 固定的值', '決策表格子 區間', '決策表格子 陣列',
+  ...['integer', 'integer min', 'integer max', 'integer min max', 'enum', 'text'].flatMap(t => [`choices ${t}`, `choices fresh ${t}`]), 'choices fresh boolean', 'choices 的限制',
+  ...['invariant', 'reachability', 'absence', 'eventually', 'recoverability', ...PARTS, 'for', 'for 兩個以上', 'for 指出主體'].map(t => `主張 ${t}`), ...['when', 'assert', 'after', 'never'].map(t => `讀狀態（主張 ${t}）`), ...['when', 'assert', 'after', 'never', 'until'].map(t => `happens（主張 ${t}）`), 'happens outcome', 'happens with',
+  ...['什麼都不加', 'within', 'outcome', 'within 加 outcome'].map(t => `mustRun ${t}`), 'mustRun each 參數', 'mustRun each 主體']
+// 驗算這邊補好、還沒和引擎比過的（第 1–5 項）
+const NEW = ['eq、neq 比 boolean', '合成的 Lifecycle', ...['條件', '主張 when', '主張 assert', '主張 after', '主張 never'].map(t => `讀 member 的狀態（${t}）`), ...['pattern', 'maxLength', 'unit'].flatMap(t => [`型別的 ${t}`, `欄位的 ${t}`])]
+const BLOCK = { '照 §7 的表': new Set(T7), '加上第 1–5 項': new Set([...T7, ...NEW]) }
+// 每一條主張被哪幾種寫法擋住；only：只被這一種擋住
+export function blocked(rows) {
+  for (const [name, ok] of Object.entries(BLOCK)) {
+    const per = rows.map(r => { try { return [r, [...features(r.batch, r.claim).rel].filter(f => !ok.has(f)).sort()] } catch (e) { return [r, [`數不出來：${e.message}`]] } }), by = new Map()
+    for (const [, fs] of per) for (const f of fs) { const c = by.get(f) ?? [0, 0]; c[0]++; if (fs.length === 1) c[1]++; by.set(f, c) }
+    console.log(`\n${name}：${rows.length} 條裡 ${per.filter(p => p[1].length).length} 條被擋住\n寫法\t擋住幾條／只被它擋住幾條`)
+    for (const [f, c] of [...by].sort((a, b) => b[1][0] - a[1][0] || b[1][1] - a[1][1])) console.log(`${f}\t${c.join('/')}`)
+    if (ok === Object.values(BLOCK).at(-1)) for (const [r, fs] of per) console.log(`${r.name ?? r.claim}\t${fs.join('、') || '沒有擋住'}`)
+  }
 }
 
 export class Tally {
@@ -196,6 +228,7 @@ export class Tally {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  if (process.argv[2] === '--blocked' && process.argv[3]) { blocked(readFileSync(process.argv[3], 'utf8').split('\n').filter(l => l.trim()).map(l => JSON.parse(l))); process.exit(0) }
   if (!process.argv[2]) { console.log('用法：node feat.mjs <檔案>'); process.exit(1) }
   const t = new Tally()
   for (const line of readFileSync(process.argv[2], 'utf8').split('\n')) if (line.trim()) { const { batch, claim, verdict } = JSON.parse(line); t.add(batch, claim, verdict) }
