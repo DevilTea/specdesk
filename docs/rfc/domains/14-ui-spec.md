@@ -26,6 +26,7 @@
 0. **應用**（App，識別名稱 `app`）〔共識：D475〕：2026-12-19 取代 Partition。應用是 UI 模組的具名資源，有內部 ID，代表一個有畫面的前端，例如前台、後台管理介面；名稱照 D213、D238 的規則在 Workspace 內不重複（先做 NFKC 正規化、不分大小寫）。每個 View 屬於一個應用；每個應用最多指定一個 Design System，可以用多份字典（例如前後台共用的一份加上自己的一份），並選出正式證據的渲染情境。G1、字典、正式證據的渲染情境、切換 Design System 版本和修改字典的影響，都依所屬應用決定。
    - 語意規格不分前後台，一律共用；前後台在 UI 以外的範圍用推的（[18](18-handoff.md) §2 第 0 步）〔共識：D475〕。
    - 應用存在哪裡、用哪個 MCP 工具寫、屬於哪個權限分類，第 2 階段設計時定〔待討論〕。
+   - 名稱重複時寫入時拒絕；merge 時才碰到的（兩個變更集各自加）再擋，和語意規格的名稱一樣〔共識：D549〕。
 
 1. **`stage: exploration | formal`**：`formal` 的 View 必須使用所屬 ~~Partition~~ 應用的 Design System 的 widget（G1）（2026-12-19 由 D475 修訂：Partition 改成應用）。〔共識：D63〕不再限制「只有人能把 `stage` 改成 `formal`」：權威來自 merge，`stage` 只標示這個 View 必須遵守 G1 的不變式。
 2. **關聯取代 `requirements`**：`realizes`（實現 Rule、Feature）、`illustrates`（Flow 是某個 Scenario 的互動版本，取代不透明的 `scenarioRef`）、~~`invokes`（動作呼叫某個 API operation）~~（2026-12-18 由 D463 修訂：`invokes` 拿掉，動作改用 `operation` 指向語意操作，見 §2.3）。見 [21 關聯](../cross-cutting/21-relations.md)。
@@ -74,7 +75,7 @@
 | --- | --- |
 | `purpose` | 一段畫面範圍的說明。不寫「只用 Design System 的 widget」這類套話（G1 已保證）；使用者的目標放在 Story |
 | `realizes` | 關聯（[21](../cross-cutting/21-relations.md)），可以限定在某些 Variant 或 widget，取代 `requirements` 和 Variant 上的 `requirements` |
-| `behaviors[]` | 只屬於這個 View 的呈現斷言，一條只講一件事：`{ statement, aspect, widgets?, variants?, elaborates? }`。`aspect` 是 `interaction`、`accessibility` 或 `layout`；`widgets` 可以帶事件（`(widgetId, event)`）；`elaborates` 指向它補充說明的 Rule，那條 Rule 必須已經在 `realizes` 裡 |
+| `behaviors[]` | 只屬於這個 View 的呈現斷言，一條只講一件事：`{ statement, aspect, widgets?, variants?, elaborates? }`。`aspect` 是 `interaction`、`accessibility` 或 `layout`；`widgets` 可以帶事件（`(widgetId, event)`）；`elaborates` 指向它補充說明的 Rule，那條 Rule 必須已經在 `realizes` 裡，不在時寫入時拒絕；從 `realizes` 拿掉 Rule 時要一起改說明（D549） |
 | `notes` | 建模說明，例如「這裡和實際 app 不同，因為缺少某個 widget」。比照 D69，不屬於規格，不進交接 |
 
 Variant 新增 `description`：說明這個 Variant 呈現什麼狀態；資料引用範例資料（D91）。
@@ -156,6 +157,8 @@ uiux 切換 Variant 時不重新載入 iframe：一份 iframe 文件就是一個
   1. 範例資料拿 `represents` 的 Predicate 求值，不符是已知矛盾（C 級）。
   2. Flow 經過的操作和事件照 Lifecycle 重放，走不通是已知矛盾（C 級），比照 `eventPath`（[11](11-semantic-spec.md) §7.5）；修訂 D276。
   3. View 裡呼叫的操作，每個結果都要有轉場的去處或有 Variant 呈現它；Variant 提到某份 Lifecycle 的 member 時，那個 member 可達的狀態都要有 Variant 呈現。兩種都是 UI 的覆蓋缺口（E 級），只報告，預設不擋 G2 和 merge，可以由 Workspace 設定改成擋 G2。
+     - 動作呼叫操作、只寫一個去處時，只有成功的結果算有去處，失敗的列成缺口〔共識：D549〕。
+     - 只看呼叫它（或提到那份 Lifecycle）的同一個 View，不看整個應用：每個 View 要有自己的失敗狀態〔共識：D549〕。
 - Impact：錨在操作上的 Rule 改了，引用這個操作的轉場、View 的動作、Variant 受影響（[21](../cross-cutting/21-relations.md) §5，D463）〔共識：D463〕。
 
 ## 3. 生命週期〔共識：D157〕
@@ -171,7 +174,7 @@ exploration（草圖）──(轉正，Agent 在變更集裡執行)──► for
 原本在 17 章，2026-11-19 併入本章（D32）；審查和決策紀錄移到 [27 審查](../cross-cutting/27-review.md)。
 
 1. **必須擷取的組合**〔共識：D170；修訂 #491 的「每個 View 只要求一組」〕：每個正式 View 的 `capture` 沒有關掉的 Variant（D108）× 所屬 ~~Partition~~ 應用選用的 viewport 集合 × 主題集合 × Locale 集合（2026-12-19 由 D475 修訂：Partition 改成應用）。
-   - ~~Locale 預設只有字典的預設 Locale，Partition 可以加選字典裡的其他 Locale；Partition 沒有指定字典時，只用一個不帶 Locale 的情境。~~ 2026-12-19 由 D475 修訂：一個應用可以用多份字典，應用的 Locale 集合（包括預設 Locale）怎麼組成，第 2 階段 i18n 設計時定〔時機已定：D475〕；應用沒有用任何字典時，只用一個不帶 Locale 的情境〔推得：D170、D475〕。
+   - ~~Locale 預設只有字典的預設 Locale，Partition 可以加選字典裡的其他 Locale；Partition 沒有指定字典時，只用一個不帶 Locale 的情境。~~ 2026-12-19 由 D475 修訂：Locale 預設只有字典的預設 Locale，應用可以加選字典裡的其他 Locale，照舊有效〔共識：D170、D549〕；一個應用用多份字典時哪一個是預設 Locale，第 2 階段 i18n 設計時定〔時機已定：D475〕；應用沒有用任何字典時，只用一個不帶 Locale 的情境〔推得：D170、D475〕。
    - G2 的「正式證據是最新的」檢查的就是這個集合裡每一張都存在而且沒有過期（第 5 點）。
    - **擷取**：有 `ui.write` 的人或 Agent token，可以對變更集、長期分支或 tag 觸發擷取。擷取不算內容寫入，不進變更集。
    - **重用**：證據以渲染輸入的摘要（第 5 點）為鍵；merge 之後輸入沒有改變，就直接沿用變更集裡擷取的結果。
@@ -179,7 +182,7 @@ exploration（草圖）──(轉正，Agent 在變更集裡執行)──► for
 2. **證據的 i18n**〔共識：D157〕：Locale 切換交給 renderer 後，截圖本身就是翻譯後的畫面，不再另外存翻譯內容（見 [15 i18n](15-i18n.md)）。
 3. **viewport 和主題**〔共識：D33、D52〕：定義由 Design System 套件宣告；正式渲染組合由 View 所屬的 ~~Partition~~ 應用選用（2026-12-19 由 D475 修訂；見 [13 Design System](13-design-system.md)）。
 4. **儲存**〔共識：D61〕：證據維持衍生資料，不進 Git；release 需要凍結時，由快照指令當場渲染（見 [28 Release 快照](../cross-cutting/28-release-snapshot.md)）。
-5. **過期判斷**〔共識：D159〕：證據記錄擷取時所有渲染輸入的摘要，任何一項改變就算過期。G2 的「正式證據是最新的」就靠這項判斷（見 [01](../01-lifecycle.md) §3）。2026-12-18 由 D472 修訂：正式證據過期是 E 級的覆蓋缺口，預設不擋 G2，可以由 Workspace 設定改成擋。
+5. **過期判斷**〔共識：D159〕：證據記錄擷取時所有渲染輸入的摘要，任何一項改變就算過期。G2 的「正式證據是最新的」就靠這項判斷（見 [01](../01-lifecycle.md) §3）。2026-12-18 由 D472 修訂：正式證據過期是 E 級的覆蓋缺口，預設不擋 G2，可以由 Workspace 設定改成擋。從來沒有擷取過的也一樣，兩種缺口一起報告，由同一個設定決定〔共識：D549〕。
 
    | 渲染輸入 | 例子 |
    | --- | --- |
