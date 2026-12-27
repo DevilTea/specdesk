@@ -1,0 +1,71 @@
+import { expect } from 'vitest'
+
+import type { JsonObject } from '../../src/domain/validation'
+import type { FileNativePersistence } from '../../src/persistence'
+import { clearFocusedCache, validateResources } from '../../src/platform/derived-index/focused'
+import type { ValidationDiagnostic } from '../../src/platform/derived-index/index'
+import { engineSnapshot } from '../../src/platform/derived-index/snapshot'
+import type { SemanticOperation } from '../../src/platform/semantic/batch'
+import { readSemanticNodeById } from '../../src/platform/semantic/reads'
+import { PRODUCT_WORKSPACE_INDEX } from '../../src/product/workspace-index'
+import { keyViewOf } from './lifecycle-elements'
+import { expressionWorkspace, indexOf, refusalOf, revisionOf, validate, write } from './expressions'
+
+// 狀態模型（17 章、D553–D563）的測試共用的小工具：短的寫法和一個暫時的 Workspace。
+
+export type Json = Readonly<Record<string, unknown>>
+
+export const TEXT = { type: 'text' }
+export const field = (key: string, type: unknown): Json => ({ key, type })
+const create = (kind: string, alias: string, data: Json): SemanticOperation => ({ op: 'create', kind, alias, data } as unknown as SemanticOperation)
+export const noun = (key: string, type: unknown, extra: Json = {}): SemanticOperation => create('noun', `tmp:${key}`, { key, title: `${key} 的名稱`, definition: `${key} 的定義。`, ...(type === undefined ? {} : { type }), ...extra })
+export const outcome = (key: string, extra: Json = {}): Json => ({ key, code: key.toUpperCase(), title: key, kind: 'success', ...extra })
+export const failure = (key: string, extra: Json = {}): Json => outcome(key, { kind: 'failure', ...extra })
+export const operation = (key: string, outcomes: readonly unknown[], params: readonly unknown[] = []): SemanticOperation => create('operation', `tmp:${key}`, { key, title: key, ...(params.length === 0 ? {} : { params }), outcomes })
+export const FEATURE = create('feature', 'tmp:f', { title: 'F', summary: 'S' })
+export const rule = (alias: string, data: Json): SemanticOperation => create('rule', alias, { parent: 'tmp:f', statement: `${alias}。`, ...data })
+/** 只有兩個狀態的 Lifecycle。 */
+export const lamp = (key = 'lamp', extra: Json = {}): SemanticOperation => create('lifecycle', `tmp:${key}`, { ...keyViewOf({ subject: { title: key, summary: `${key} 的狀態` }, model: { kind: 'fsm', id: key, initial: 'off', states: { off: { on: { turnOn: 'on' } }, on: { on: { turnOff: 'off' } } } } } as never), ...extra })
+
+export const lit = (type: string, value: unknown): Json => ({ literal: { type, value } })
+export const int = (value: number): Json => lit('integer', String(value))
+export const yes = (node: unknown): Json => ({ op: 'eq', args: [node, lit('boolean', true)] })
+export const cmp = (op: string, left: unknown, right: unknown): Json => ({ op, args: [left, right] })
+export const effect = (alias: string, operationId: string, key: string, set: Json, expression: Json = {}): SemanticOperation => rule(alias, { anchors: [{ operationId, kind: 'effect', outcome: key }], expression: { ...expression, effects: [{ outcome: key, set }] } })
+export const predicated = (kind: string, alias: string, operationId: string, key: string, predicate: unknown): SemanticOperation => rule(alias, { anchors: [{ operationId, kind, outcome: key, predicate: alias.slice(4) }], expression: { predicates: { [alias.slice(4)]: { predicate } } } })
+
+export type StateSpace = Readonly<{ engine: FileNativePersistence; root: string; ids: Readonly<Record<string, string>> }>
+
+export async function stateWorkspace(cleanup: string[], operations: readonly SemanticOperation[]): Promise<StateSpace> {
+	const { engine, root } = await expressionWorkspace(cleanup)
+	return { engine, root, ids: (await write(engine, operations)).aliases }
+}
+
+/** 寫入被拒絕的診斷。 */
+export async function refusedState(cleanup: string[], operations: readonly SemanticOperation[]) {
+	const { engine } = await expressionWorkspace(cleanup)
+	return refusalOf(write(engine, operations))
+}
+
+/** 整個 Workspace 的診斷，順便確認每個檔案各自驗證（寫入時的回應）的答案一樣。 */
+export async function findings({ engine }: StateSpace): Promise<readonly ValidationDiagnostic[]> {
+	const full = await validate(engine)
+	for (const file of new Set((await indexOf(engine)).resources.map(item => item.file))) {
+		clearFocusedCache()
+		expect(await engine.withReadLock(() => validateResources(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX, [file])), file).toEqual(full.filter(item => item.file === file))
+	}
+	return full
+}
+
+/** `[等級, 代碼, 位置]`，只留 `codes` 開頭的。 */
+export const listed = (found: readonly ValidationDiagnostic[], ...codes: readonly string[]) => found.filter(item => codes.some(code => item.code.startsWith(code))).map(item => [item.level, item.code, item.path])
+
+/** MCP 讀回的 `data`。 */
+export async function read({ engine }: StateSpace, id: string): Promise<JsonObject> {
+	return (await engine.withReadLock(() => readSemanticNodeById(engine, id))).view!.node.data
+}
+
+/** 改寫一個資源（MCP 的寫法）。 */
+export async function update({ engine }: StateSpace, kind: string, id: string, data: Json): Promise<void> {
+	await write(engine, [{ op: 'update', id, data: data as JsonObject }], { [id]: await revisionOf(engine, kind, id) })
+}

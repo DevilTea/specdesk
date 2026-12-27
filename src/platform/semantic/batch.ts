@@ -14,7 +14,7 @@ import { DEFINED_BY_FIELD } from './defined-by'
 import { definedByHasNames, resolveDefinedByNames } from './defined-by-key-view'
 import { convertDecisionTables, type DecisionTableConversion, type LifecycleModelLookup } from './decision-table-key-view'
 import { EXAMPLES_FIELD, examplesElements } from './examples'
-import { exampleColumnInfo, exampleColumnNumeric, type ExampleLifecycleLookup } from './examples-columns'
+import { exampleColumnInfo, exampleColumnNumeric, keyToStoredValue, type ExampleLifecycleLookup } from './examples-columns'
 import { convertExamples, resolveStepValues, type ExamplesConversion } from './examples-key-view'
 import { inlineEnumValues, normalizeExpressionLiterals, ruleDefinitions, storedPredicateIssues } from './expression-format'
 import { convertAnchorAssume, convertExpressions, type TakenIds } from './expression-key-view'
@@ -27,10 +27,11 @@ import { lifecycleModelOf, type LifecycleModel } from './lifecycle-model'
 import { mapStateNodes, resolveLifecycleRefsInput } from './lifecycle-refs'
 import { isNameReference, NAME_SOURCE_KINDS, nameMatch, nameTableOf, overlayNameTable, resolveIn } from './names'
 import { prepareSemanticData, type SemanticPrepareOptions } from './nodes'
+import { INITIAL_FIELD, normalizeInitial, NOUN_INITIAL_INVALID } from './noun-state'
 import { OPERATION_RESOURCE_KIND, OUTCOME_ELEMENT_KIND, operationFromKeyView, operationOutcomes, outcomeKeyMatch } from './operation'
 import { tableDecidesOutcome } from './operation-table'
 import { operationUnderTest, whenRefs } from './operation-under-test'
-import { fieldKeysOf, mapLoosen, mapOnlyIfValues, nounTypeElements, nounTypeFromKeyView, resolveLoosenField, resolveOnlyIfValues, typeReferences, validateNounType } from './noun-type'
+import { fieldKeysOf, mapLoosen, mapOnlyIfValues, nounTypeElements, nounTypeFromKeyView, resolveLoosenField, resolveOnlyIfValues, typeFieldsDeep, typeReferences, validateNounType, type StoredNounType } from './noun-type'
 import { compareFeatureRanks, compareRules, evenRanks, isRank, rankBetween, ranksBetween } from './rule-rank'
 import { CHAPTERS_RESOURCE_KIND, chaptersOf, chapterTitleIssues, validateChaptersData } from './chapters'
 import {
@@ -581,6 +582,14 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 		if (isRecord(copy.expression) && Array.isArray(copy.expression.effects)) {
 			copy.expression = { ...copy.expression, effects: copy.expression.effects.map((effect, at) => isRecord(effect) && Object.hasOwn(effect, 'operationId') ? { ...effect, operationId: keyed(effect.operationId, `${path}/expression/effects/${at}/operationId`, 'operationPaths') } : effect) }
 		}
+		// 名詞、Lifecycle 的 `per`（17 §9.1）：`nounId` 寫名詞的 `key`、代號或 ID，`lifecycleId` 寫代號或 ID。
+		if (isRecord(copy.per)) {
+			copy.per = {
+				...copy.per,
+				...(Object.hasOwn(copy.per, 'nounId') ? { nounId: keyed(copy.per.nounId, `${path}/per/nounId`, 'nounPaths') } : {}),
+				...(Object.hasOwn(copy.per, 'lifecycleId') ? { lifecycleId: ref(copy.per.lifecycleId, `${path}/per/lifecycleId`) } : {}),
+			}
+		}
 		// 只有操作有 `params`、`outcomes`（D463）。
 		if (Object.hasOwn(copy, 'params')) copy.params = nounList(copy.params, `${path}/params`)
 		if (Object.hasOwn(copy, 'outcomes')) copy.outcomes = outcomes(copy.outcomes, `${path}/outcomes`)
@@ -753,6 +762,8 @@ class Batch {
 	private readonly pendingLoosen = new Map<string, ReadonlyMap<string, Readonly<{ name: string; path: string }>>>()
 	/** 名詞的 `onlyIf` 用傳輸值寫的值（暫時 ID → 寫的值，{@link resolveNounConditions}）；每次改寫名詞時重記。 */
 	private readonly pendingConditions = new Map<string, Readonly<{ written: ReadonlyMap<string, string>; path: string }>>()
+	/** 名詞的 `initial`（key 檢視，{@link resolveInitials}）；每次改寫名詞時重記。 */
+	private readonly pendingInitials = new Map<string, Readonly<{ index: number; input: unknown }>>()
 	/** `onlyIf` 用 `key` 寫的欄位（配發的 ID → 寫的 `key`）：診斷的位置換回作者寫的（{@link writtenPath}）。 */
 	private readonly onlyIfKeys = new Map<string, string>()
 	/**
@@ -1081,7 +1092,7 @@ class Batch {
 				ids.set(entry.placeholder, found.id)
 				continue
 			}
-			const nounPlace = (path: string) => path.endsWith('/nounId') ? 'a shape anchor names the noun whose fields it is about (11 §7.3)' : /\/returns\/\d+$/u.test(path) ? 'an outcome\'s returns name nouns (11 §2)' : /\/choices\/\d+(?:\/noun)?$/u.test(path) ? 'an outcome\'s choices name nouns: [{ noun: <key> }] (11 §2, D524)' : 'an operation\'s params and changes name nouns (11 §2, D463)'
+			const nounPlace = (path: string) => path.endsWith('/per/nounId') ? 'per.nounId names the noun whose value says which subject it is (17 §1.1)' : path.endsWith('/nounId') ? 'a shape anchor names the noun whose fields it is about (11 §7.3)' : /\/returns\/\d+$/u.test(path) ? 'an outcome\'s returns name nouns (11 §2)' : /\/choices\/\d+(?:\/noun)?$/u.test(path) ? 'an outcome\'s choices name nouns: [{ noun: <key> }] (11 §2, D524)' : 'an operation\'s params and changes name nouns (11 §2, D463)'
 			for (const path of entry.nounPaths) {
 				if (found.status === 'ambiguous') issues.push({ code: 'semantic.ref_key_ambiguous', path, message: `${JSON.stringify(entry.key)} names more than one live noun (${found.matches.map(item => `${item.id} (${item.key})`).join(', ')}); names are unique ignoring case (D324, D341). Write the noun's internal ID, or rename all but one first.` })
 				else if (found.status === 'found') issues.push({ code: 'semantic.ref_key_unresolved', path, message: `${JSON.stringify(entry.key)} names the ${found.kind} ${found.id}; ${nounPlace(path)}.` })
@@ -1148,6 +1159,7 @@ class Batch {
 			}
 		}
 		for (const working of this.resources.values()) {
+			if (isRecord(working.data.per) && ids.has(working.data.per.nounId as string)) working.data = { ...working.data, per: { ...working.data.per, nounId: ids.get(working.data.per.nounId as string)! } }
 			if (working.kind === 'noun' && isRecord(working.data.type) && typeReferences(working.data.type).some(reference => ids.has(reference.target))) working.data = { ...working.data, type: swapOf(working.data.type) as JsonObject }
 			if (working.kind === LIFECYCLE_RESOURCE_KIND) continue
 			const kind = working.kind
@@ -1337,8 +1349,15 @@ class Batch {
 		this.pendingDefinedBy.delete(id)
 		this.pendingConditions.delete(id)
 		this.pendingLoosen.delete(id)
+		this.pendingInitials.delete(id)
 		if (!isRecord(input)) return input
 		let result: Data = input
+		// 一開始的值（17 §9.1）寫欄位的 `key` 和 enum 的傳輸值，型別可能沿用同一批的名詞：先拿掉，整批套用之後才換（{@link resolveInitials}）。
+		if (Object.hasOwn(input, INITIAL_FIELD)) {
+			const { [INITIAL_FIELD]: initial, ...rest } = input
+			this.pendingInitials.set(id, { index, input: initial })
+			result = rest as Data
+		}
 		if (Object.hasOwn(input, 'type')) {
 			const converted = nounTypeFromKeyView(input.type, working?.data.type, this.generateId)
 			if (converted.issues.length > 0) throw new SemanticBatchError('semantic.invalid_node', `Operation ${index} is refused: the noun type is not valid. Nothing was written.`, converted.issues.map(item => ({ ...item, path: `/operations/${index}/data${item.path}` })))
@@ -1421,6 +1440,34 @@ class Batch {
 			working.data = { ...working.data, type: type as JsonObject }
 		}
 		if (issues.length > 0) throw invalidNode('A noun\'s loosen names a field that does not resolve; nothing was written.', issues)
+	}
+
+	/**
+	 * 這一批名詞的 `initial`（17 §9.1，和例子列的一格同一種寫法）照整批套用之後的型別換成存放的形式，再檢查整份內容。欄位名稱、enum 值對不到時照寫的留著：對不到的是自己寫的型別就由內容檢查拒絕
+	 * （A 級），是沿用的名詞就照樣寫入、由 validate 報（B 級，`noun.initial_type`）。
+	 */
+	private async resolveInitials(): Promise<void> {
+		if (this.pendingInitials.size === 0) return
+		const world = new ExpressionWorld(await this.worldResources())
+		const issues: Diagnostic[] = []
+		for (const [noun, { index, input }] of this.pendingInitials) {
+			const working = this.resources.get(noun)
+			if (!working) continue
+			const base = `/operations/${index}/data`
+			const type = world.noun(noun)?.type
+			const converted = keyToStoredValue(input, exampleColumnInfo({ noun }, world, () => undefined))
+			const repeated = converted.problems.filter(problem => problem.repeated)
+			issues.push(...repeated.map(problem => ({ code: NOUN_INITIAL_INVALID, path: problem.at.reduce<string>((path, step) => jsonPointer(path, step), `${base}/${INITIAL_FIELD}`), message: problem.message })))
+			if (repeated.length > 0) continue
+			const initial = type ? normalizeInitial(converted.value, type, world) : converted.value
+			const keys = new Map(typeFieldsDeep(type ?? working.data.type as unknown as StoredNounType | undefined).map(field => [field.id, field.key]))
+			try { working.data = prepareSemanticData('noun', { ...working.data, [INITIAL_FIELD]: initial }, { id: noun, data: working.data }).data }
+			catch (error) {
+				if (!(error instanceof SemanticValidationError)) throw error
+				issues.push(...error.diagnostics.map(diagnostic => ({ ...diagnostic, path: `${base}${diagnostic.path.startsWith(`/${INITIAL_FIELD}/`) ? diagnostic.path.split('/').map(segment => keys.get(segment) ?? segment).join('/') : this.writtenPath(diagnostic.path)}` })))
+			}
+		}
+		if (issues.length > 0) throw invalidNode('The initial of a noun cannot be written as given; nothing was written.', issues)
 	}
 
 	/**
@@ -1693,6 +1740,7 @@ class Batch {
 	async resolveExpressions(): Promise<void> {
 		await this.resolveNounConditions()
 		await this.resolveLoosen()
+		await this.resolveInitials()
 		await this.resolveAnchorOutcomes()
 		await this.resolveAnchorFields()
 		await this.resolveRuleContent()

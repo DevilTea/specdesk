@@ -6,6 +6,7 @@ import { normalizeDecisionTable, type StoredDecisionTable } from './decision-tab
 import { normalizeExamples, type ExampleNumericLookup, type StoredExamples } from './examples'
 import { normalizeRuleExpression, type StoredRuleExpression } from './expression-format'
 import { normalizeFragments, stripOutputFields, type Fragment } from './fragments'
+import { INITIAL_FIELD, normalizeInitial } from './noun-state'
 import { normalizeStoredNounType, type StoredNounType } from './noun-type'
 import { withDefaultLists, type OperationInput } from './operation'
 import { compareRules, rankBetween } from './rule-rank'
@@ -236,6 +237,7 @@ function prepareWith(kind: SemanticResourceKind, input: unknown, current: Readon
 	Object.assign(data, mapFragmentSlots(kind, data, value => normalizeFragments(value as readonly Fragment[])))
 	// 數值寫成正規形式（D369）：名詞型別的範圍、公式型別的範圍和字面值（W-03d）。
 	if (kind === 'noun' && isRecord(data.type)) data.type = normalizeStoredNounType(data.type as unknown as StoredNounType) as unknown as JsonObject
+	if (kind === 'noun' && isRecord(data.type) && Object.hasOwn(data, INITIAL_FIELD)) data.initial = normalizeInitial(data.initial, data.type as unknown as StoredNounType)
 	if (kind === 'rule' && isRecord(data.expression)) data.expression = normalizeRuleExpression(data.expression as unknown as StoredRuleExpression)
 	if (kind === 'rule' && isRecord(data.decisionTable)) data.decisionTable = normalizeDecisionTable(data.decisionTable as unknown as StoredDecisionTable)
 	// 例子表的數值轉成正規形式（W-03f，D369）。
