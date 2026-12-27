@@ -594,8 +594,32 @@ class Shape {
   countedTexts(claim) {
     const c = this.cone(claim), ns = new Set([...c.kinds].filter(k => k[0] === 'N').map(k => k.slice(2)))
     for (const k of c.ops) { const m = this.info.get(k); if (!m) continue; for (const o of m.outcomes) for (const z of o.choices ?? []) if (z.fresh) ns.add(z.noun); for (const a of m.musts) for (const e of a.each ?? []) if (typeof e === 'string') ns.add(e) }
-    const all = [...ns].map(n => [n, this.base(this.nounType(n))])
-    return { huge: all.filter(([, t]) => t?.huge).map(z => z[0]), odd: all.filter(([, t]) => t?.odd).map(z => z[0]) }
+    const huge = [...ns].filter(n => this.base(this.nounType(n))?.huge)
+    // 算不出來的，和主張有關的地方用到就算（§1.1、D564 (4)(d)）：存下來的、清單的欄位、挑的值、for，和有地方讀的參數
+    for (const n of [...c.nouns, ...claim.for ?? []]) ns.add(n)
+    for (const k of c.ops) { const m = this.info.get(k); if (!m) continue; const read = this.readParams(m, claim, n => c.nouns.has(n)); for (const p of m.params) if (read.has(p) || this.blocksFresh(m, p)) ns.add(p); for (const o of m.outcomes) for (const z of o.choices ?? []) ns.add(z.noun) }
+    const odd = [...ns].flatMap(n => { const t = this.nounType(n); return t?.type === 'list' ? Object.entries(t.fields).filter(([, f]) => this.base(this.type(f))?.odd).map(([f]) => `${n}.${f}`) : this.base(t)?.odd ? [n] : [] })
+    return { huge, odd }
+  }
+  // 和主張有關的地方有沒有拿文字比先後（§5.1、§7）：還沒有對照過，準備的名字也試不出所有的先後，一律沒有查完
+  ordersText(claim) {
+    const c = this.cone(claim), ORDER = ['lt', 'lte', 'gt', 'gte']
+    const text = (x, al, d = 0) => {
+      if (d > 50 || x === null || typeof x !== 'object') return false
+      const one = t => { t = this.base(t); return t?.type === 'text' || t?.sig !== undefined }
+      if (x.literal) return x.literal.type === 'text'
+      if (x.op === 'if') return text(x.then, al, d + 1) || text(x.else, al, d + 1)
+      if (x.formula !== undefined) return text(this.forms.get(x.formula), al, d + 1)
+      if (x.noun !== undefined) return one(this.nounType(x.noun))
+      if (x.field !== undefined) return al[x.of] !== undefined && one(this.nounType(al[x.of])?.fields?.[x.field])
+      return false
+    }
+    let hit = false
+    const see = (x, al, hide) => this.visit(x, al, (y, a) => { if (ORDER.includes(y.op) && y.args.some(z => text(z, a))) hit = true }, hide)
+    for (const k of CLAIM_PARTS) if (claim[k]) see(claim[k], {})
+    for (const k of c.ops) for (const e of this.info.get(k)?.exprs ?? []) if (e.set === undefined || c.nouns.has(e.set)) { see(e.x, e.al, e.hide); if (e.cells && text(e.x, {}) && e.cells.flat().some(z => z !== null && typeof z === 'object')) hit = true }
+    for (const e of this.envs) if (c.lcs.has(e.lc)) for (const x of e.exprs) see(x, {})
+    return hit
   }
   nounType(key) { return this.type(this.nouns.get(key)?.type) }
   // ref 的底層型別是它指到的清單的識別欄位的型別
@@ -3801,6 +3825,7 @@ function truthIn(batch, claimKey, options, range, shape) {
   if (missing.length) return { verdict: 'undeclared', verdictIfGiven: 'undeclared', missing, reason: `沒有寫屬於誰：${missing.join('、')}`, ...none }
   const counted = shape.countedTexts(claim), assumes = counted.huge.length ? { assumes: counted.huge } : {}
   if (counted.odd.length) return { verdict: 'unfinished', verdictIfGiven: 'unfinished', reason: `算不出有幾個值：${counted.odd.join('、')}`, ...none }
+  if (shape.ordersText(claim)) return { verdict: 'unfinished', verdictIfGiven: 'unfinished', reason: '文字拿來比先後，還沒有對照過', ...none }
   const about = shape.about(claim)
   // 用名詞指出來的主體，每一個各問一次：和 for 一樣，那個名詞的每一個值各問一次
   const forNouns = uniq([...(claim.for ?? []), ...about.filter(k => k[0] === 'N').map(k => k.slice(2))])

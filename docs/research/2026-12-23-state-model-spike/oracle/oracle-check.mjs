@@ -2957,7 +2957,29 @@ const If = (condition, then, other) => ({ op: 'if', condition, then, else: other
     assumes(`文字 一直開得下去 ${what}`, a, ['UUID', '只寫 maxLength: 36'].includes(what) ? ['x'] : [])
   }
   tn('文字 看不懂的樣式', [...li(P('^a')), can], 'unfinished', { size: 1 })
-  tn('文字 看不懂的樣式，和值有幾個無關', [noun('s', P('^a'), { initial: 'a', ...sys }), noun('on', B, { initial: false, ...sys }), op('go', [], ok(['on'])), eff('go', { on: L(true) }), inv(eq(N('s'), L('a')))], 'holds')
+  tn('文字 看不懂的樣式，主張讀到存下來的', [noun('s', P('^a'), { initial: 'a', ...sys }), noun('on', B, { initial: false, ...sys }), op('go', [], ok(['on'])), eff('go', { on: L(true) }), inv(eq(N('s'), L('a')))], 'unfinished')
+  // 算不出有幾個值（§1.1）：兩個同型別的參數要不相等，實際可能只有一個值，那條走法不存在，所以「走得到」和反例都不說。沒有地方讀的參數不算用到
+  const odd = P('^a'), onOff = noun('on', B, { initial: false, ...sys }), two = [onOff, noun('r1', odd), noun('r2', odd)]
+  const cancel = g => [...two, op('cancel', ['r1', 'r2'], ok(['on']), no()), ...(g ? [cond('cancel', g)] : []), eff('cancel', { on: L(true) })]
+  tn('文字 看不懂的樣式，兩個參數要不相等，走得到', [...cancel(o('neq', N('r1'), N('r2'))), reach(N('on'))], 'unfinished')
+  tn('文字 看不懂的樣式，兩個參數要不相等，反例', [...cancel(o('neq', N('r1'), N('r2'))), inv(not(N('on')))], 'unfinished')
+  tn('文字 看不懂的樣式，參數沒有地方讀，走得到', [...cancel(null), reach(N('on'))], { v: 'holds', len: 1 })
+  tn('文字 看不懂的樣式，參數沒有地方讀，反例', [...cancel(null), inv(not(N('on')))], { v: 'fails', len: 1 })
+  tn('文字 看不懂的樣式，別的操作讀才算', [...cancel(null), op('look', ['r1'], ok(['on']), no()), cond('look', eq(N('r1'), L('ab'))), eff('look', { on: L(false) }), inv(not(N('on')))], 'unfinished')
+  tn('文字 看不懂的樣式，happens 的 with 讀', [...cancel(null), inv(not(hap('cancel', 'ok', { r1: L('ab') })))], 'unfinished')
+  tn('文字 看不懂的樣式，會擋住 fresh', [onOff, noun('r1', odd), noun('m', T, { initial: '', ...sys }), noun('x', T), op('mk', ['r1'], ok(['m'], { choices: [{ noun: 'x', fresh: true }] })), eff('mk', { m: N('x') }), inv(eq(N('m'), L('')))], 'unfinished')
+  tn('文字 看不懂的樣式，清單的欄位', [noun('ls', list('id', { id: int(1, 2), s: odd }), { initial: [], ...sys }), inv(eq(count('ls'), L(0)))], 'unfinished')
+  tn('文字 看不懂的樣式，for', [onOff, noun('r1', odd), claim({ kind: 'invariant', for: ['r1'], assert: not(N('on')) })], 'unfinished')
+  tn('文字 看不懂的樣式，和主張無關', [...cancel(o('neq', N('r1'), N('r2'))), noun('q', B, { initial: false, ...sys }), inv(not(N('q')))], 'holds')
+  // 文字比先後還沒有對照過（§5.1、§7）：一律沒有查完，有沒有樣式都一樣。例如 w > "zzzz" 傳 "zzzzz" 就會成立，準備的名字試不出來
+  for (const [k, ty] of [['沒有樣式', T], ['用不完', P('[a-z]+')], ['用得完', P('[a-c]')], ['看不懂', odd]]) {
+    const m = [noun('w', ty), noun('m', ty, { initial: 'b', ...sys }), op('s', ['w'], ok(['m'])), eff('s', { m: N('w') })]
+    tn(`文字 比先後，不變條件，${k}`, [...m, inv(o('gte', N('m'), L('b')))], 'unfinished')
+    tn(`文字 比先後，走得到，${k}`, [...m, reach(o('lt', N('m'), L('b')))], 'unfinished')
+    tn(`文字 比先後，在條件裡，${k}`, [noun('w', ty), op('s', ['w'], ok(), no()), cond('s', o('gt', N('w'), L('zzzz'))), inv(not(hap('s', 'ok')))], 'unfinished')
+  }
+  tn('文字 比先後，和主張無關', [noun('w', T), op('s', ['w'], ok(), no()), cond('s', o('gt', N('w'), L('zzzz'))), onOff, inv(not(N('on')))], 'holds')
+  tn('文字 比先後，清單的欄位', [noun('ls', list('id', { id: T }), { initial: [{ id: 'b' }], ...sys }), inv(some('ls', o('gte', F('id'), L('a'))))], 'unfinished')
   // 三個以上的值：清單放 2 筆，用不完 9 個值，不能說一直做得到；放得下的時候就看得到用完
   tn('文字 9 個值，清單放不下', [...li(P('[A-C][1-3]')), inv(not(has('xs', 'id', L('Z9'))))], 'unfinished', { size: 2 }) // Z9 不合樣式，永遠不會有；可是 9 個值沒有用完過
   tn('文字 用不完的，同一題', [...li(P('[A-C][1-3]+')), inv(not(has('xs', 'id', L('Z9'))))], 'holds', { size: 2 })

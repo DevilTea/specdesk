@@ -77,7 +77,7 @@ export function features(batch, claimKey) {
 
   // ── 主張 ──
   put(`主張 ${claim.kind}`, true)
-  for (const k of PARTS) if (claim[k]) { put(`主張 ${k}`, true); expr(claim[k], true, `主張 ${k}`) }
+  for (const k of PARTS) if (claim[k]) { put(`主張 ${k}`, true); if (typeof claim[k].predicate === 'string') put('引用另一個 Predicate', true); /* 整個部分就是引用，也是運算式裡的引用；錨點寫的 predicate 才不算 */ expr(claim[k], true, `主張 ${k}`) }
   if (claim.for) {
     put('主張 for', true)
     if (claim.for.length > 1) put('主張 for 兩個以上', true)
@@ -188,7 +188,7 @@ const T7 = [...['boolean', 'integer', 'integer min', 'integer max', 'integer min
   'outside increasing', 'outside fixed boolean', 'outside fixed enum', 'outside fixed integer', 'outside free boolean', 'outside free enum',
   '清單 有識別欄位', '清單 ordered', '清單 maxItems', '欄位 integer', '欄位 enum', '欄位 text', '欄位 instant', '欄位 ref', '欄位 可以沒有值',
   ...['all', 'any', 'not', 'if', 'isPresent', 'eq', 'neq', 'lt', 'lte', 'gt', 'gte', 'add', 'sub', 'exists', 'forall', 'count'].map(t => `運算 ${t}`), ...['exists', 'forall', 'count'].flatMap(t => [`運算 ${t} 有 where`, `運算 ${t} 有 holds`]),
-  'eq、neq 比 enum', 'eq、neq 比 integer', 'eq、neq 比 text', 'lt、lte、gt、gte 比 integer', 'lt、lte、gt、gte 比 instant', 'lt、lte、gt、gte 比 text', 'add、sub 算 integer', 'add、sub 算 duration 和 instant',
+  'eq、neq 比 enum', 'eq、neq 比 integer', 'eq、neq 比 text', 'lt、lte、gt、gte 比 integer', 'lt、lte、gt、gte 比 instant', 'add、sub 算 integer', 'add、sub 算 duration 和 instant',
   ...['boolean', 'integer', 'enum', 'text', 'duration', '沒有值'].map(t => `固定的值 ${t}`), '改清單 remove', '改清單 change', '改清單 add',
   ...['沒寫', '名詞', 'system', '另一份'].map(t => `Lifecycle per ${t}`), '好幾份 Lifecycle', '環境事件', '環境事件的條件 只有文字', '名詞 per system', '名詞 per 名詞', '名詞 per Lifecycle',
   'params', 'events', '一個結果好幾個事件 同一份', '一個結果好幾個事件 不同份', 'whenUnavailable', 'creates', 'whenExists', 'source environment', '好幾個成功結果', '漏寫 effect',

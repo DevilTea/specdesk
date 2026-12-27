@@ -9,7 +9,7 @@
 - `type`：
   - `{ type: "integer", min?, max? }`：`min`、`max` 是字串，例如 `"0"`。
   - `{ type: "boolean" }`、`{ type: "enum", values: [...] }`、`{ type: "text" }`、`{ type: "duration" }`、`{ type: "instant" }`。
-  - `text` 可以加 `pattern`（`"[A-Z]{3}"`，語法照 `packages/bedrock/docs/expression/wire-format.md`「文字的樣式」）、`maxLength`（數字或數字的字串，算 Unicode 碼位）。值有幾個照 17 章 §1.1 算；看不懂的樣式算不出來，相關的主張回 `unfinished`。整數可以加 `unit`，只影響型別檢查，這裡不看。
+  - `text` 可以加 `pattern`（`"[A-Z]{3}"`，語法照 `packages/bedrock/docs/expression/wire-format.md`「文字的樣式」）、`maxLength`（數字或數字的字串，算 Unicode 碼位）。值有幾個照 17 章 §1.1 算；看不懂的樣式算不出來，和主張有關的地方用到它（沒有地方讀的參數不算）時回 `unfinished`，已經找得到的反例也不回。和主張有關的地方拿文字比先後（`lt`、`lte`、`gt`、`gte`、決策表的區間）時也一律回 `unfinished`。整數可以加 `unit`，只影響型別檢查，這裡不看。
   - `{ type: "ref", list: "<清單名詞的 key>" }`：值是那份清單某一筆的識別欄位的值。
   - `{ type: "list", identity?: "<欄位>", ordered?: true, maxItems?, fields: { <欄位>: <型別> } }`。
   - `{ noun: "<另一個名詞的 key>" }`：型別和它相同。
