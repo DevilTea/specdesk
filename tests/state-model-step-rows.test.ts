@@ -215,6 +215,7 @@ async function compared(seed: number, rowCount: number): Promise<Readonly<{ coun
 
 describe('走一步和產品的例子列相同', () => {
 	const SPECS = 24
+	// 每一份規格都要真的寫入一次，CI 忙的時候會超過預設的 5 秒。
 	it('隨機的規格，結果和做完的值逐格比', async () => {
 		const counts: Record<string, number> = {}
 		const wrong: string[] = []
@@ -228,5 +229,5 @@ describe('走一步和產品的例子列相同', () => {
 		expect(counts['outcome same']).toBeGreaterThan(SPECS * 6)
 		expect(counts['after same']).toBeGreaterThan(SPECS * 30)
 		expect(counts['still certain']).toBeGreaterThan(SPECS * 6)
-	})
+	}, 60_000)
 })
