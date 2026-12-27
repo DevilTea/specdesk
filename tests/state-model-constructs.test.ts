@@ -155,6 +155,28 @@ describe('型別和運算的設定', () => {
 		expect([...constructsUsed(space.world, space.relevant(), claim, space.id('claims')).keys()]).toEqual(expect.arrayContaining(['op:if:decimal+integer', 'op:gte:integer+other']))
 	})
 
+	it('公式和決策表輸出宣告的型別', async () => {
+		const table = (type: Json) => rule('tmp:table', { decisionTable: { key: 'level', inputs: ['x'], outputs: [{ key: 'o', type }], hitPolicy: 'unique', rules: [{ key: 'low', when: { x: { lte: '2' } }, then: { o: '1' } }, { key: 'high', when: { x: { gt: '2' } }, then: { o: '2' } }] } })
+		const formula = (type: Json) => rule('tmp:sum', { expression: { formulas: { sum: { type, expression: plus('x') } } } })
+		const base = [number('x'), noun('small', { type: 'integer', min: '0', max: '9' }), ...does('go', { x: plus('x') })]
+		const sum = async (type: Json) => (await used([...base, formula(type)], always(cmp('gte', { op: 'coalesce', args: [{ formula: 'sum' }, int(0)] }, int(0))))).filter(item => item.startsWith('formula'))
+		expect(await sum(NUMBER)).toEqual(['formula:integer'])
+		expect(await sum({ ...NUMBER, min: '0', max: '9' })).toEqual(['formula.setting:integer.max', 'formula.setting:integer.min', 'formula:integer'])
+		expect(await sum({ ...NUMBER, optional: true })).toEqual(['formula.setting:integer.optional', 'formula:integer'])
+		expect(await sum({ noun: 'small' })).toEqual(['formula.setting:integer.max', 'formula.setting:integer.min', 'formula:borrowed', 'formula:integer'])
+		const level = async (type: Json) => (await used([...base, table(type)], always(cmp('gte', { output: 'level.o' }, int(0))))).filter(item => item.startsWith('table.output'))
+		expect(await level(NUMBER)).toEqual(['table.output:integer'])
+		expect(await level({ ...NUMBER, min: '0', max: '9' })).toEqual(['table.output.setting:integer.max', 'table.output.setting:integer.min', 'table.output:integer'])
+		expect(await level({ noun: 'small' })).toEqual(['table.output.setting:integer.max', 'table.output.setting:integer.min', 'table.output:borrowed', 'table.output:integer'])
+	})
+
+	it('決策表的欄讀合成的 Lifecycle 的一個 member，和讀整份的分開', async () => {
+		const table = (key: string, input: Json, column: string) => rule(`tmp:${key}`, { decisionTable: { key, inputs: [input], outputs: [{ key: 'o', type: { type: 'boolean' } }], hitPolicy: 'unique', rules: [{ key: 'on', when: { [column]: 'on' }, then: { o: true } }, { key: 'off', when: { [column]: 'off' }, then: { o: false } }] } })
+		const reads = async (output: string) => (await used([number('x'), pair('duo', SYSTEM), lamp('lamp', SYSTEM), table('member', { lifecycleId: 'tmp:duo', member: ['left'] }, 'left'), table('whole', { lifecycleId: 'tmp:lamp' }, 'lamp'), ...does('go', { x: plus('x') })], always(yes({ output })))).filter(item => /^table\.(?:input|cell)/u.test(item))
+		expect(await reads('member.o')).toEqual(['table.cell:value:lifecycle.member', 'table.input:lifecycle.member'])
+		expect(await reads('whole.o')).toEqual(['table.cell:value:lifecycle', 'table.input:lifecycle'])
+	})
+
 	it('決策表的操作欄', async () => {
 		const table = rule('tmp:table', { anchors: [{ operationId: 'go', kind: 'condition' }], decisionTable: { key: 'decides', inputs: [{ operation: true }, 'x'], outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy: 'unique', rules: [{ key: 'low', when: { operation: 'go', x: { lte: '2' } }, then: { result: 'done' } }, { key: 'high', when: { operation: 'go', x: { gt: '2' } }, then: { result: 'refused' } }] } })
 		expect(await used([number('x'), ...does('go', { x: plus('x') }), table])).toEqual(expect.arrayContaining(['table.input:operation', 'table.cell:value:operation']))
@@ -185,6 +207,41 @@ describe('不認得的寫法也有名稱', () => {
 		const space = await relevanceSpace(cleanup, [number('x'), ...does('go', { x: plus('x') })], POSITIVE)
 		const claim = { ...space.claim(), claim: { ...space.claim().claim, within: 'PT1H' } } as ReturnType<typeof space.claim>
 		expect([...constructsUsed(space.world, space.relevant(), claim, space.id('claims')).keys()]).toContain('claim.setting:within')
+	})
+
+	it('操作、結果的每一項、決策表的每一層和不是運算的節點', async () => {
+		const table = rule('tmp:table', { anchors: [{ operationId: 'go', kind: 'condition' }], decisionTable: { key: 'decides', inputs: ['x'], outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy: 'unique', rules: [{ key: 'low', when: { x: { lte: '2' } }, then: { result: 'done' } }, { key: 'high', when: { x: { gt: '2' } }, then: { result: 'refused' } }] } })
+		const rows = noun('rows', { type: 'list', fields: [field('v', NUMBER)] }, { initial: [], ...SYSTEM })
+		const formula = rule('tmp:sum', { expression: { formulas: { sum: { type: NUMBER, expression: plus('x') } } } })
+		const space = await relevanceSpace(cleanup, [
+			number('x'), rows, noun('step', NUMBER), lamp('lamp', SYSTEM), table, formula,
+			operation('go', [failure('refused'), outcome('done', { changes: ['x', 'rows'], choices: [{ noun: 'step', fresh: true }], events: [{ lifecycleId: 'tmp:lamp', event: 'turnOn', whenUnavailable: 'refused' }] })]),
+			effect('tmp:goEffect', 'go', 'done', { x: plus('x') }), effect('tmp:rowsEffect', 'go', 'done', { rows: { edit: { remove: { where: cmp('gt', { field: 'v' }, int(3)) }, add: [{ record: { v: int(1) } }] } } }),
+		], always(cmp('gte', { op: 'coalesce', args: [{ formula: 'sum' }, { op: 'count', list: 'rows', where: cmp('gt', { field: 'v' }, int(1)) }] }, int(0))))
+		const before = [...usedIn(space).keys()]
+		/** 每一個符合的物件都多一個欄位；多出來的名稱。 */
+		const marked = (name: string, matches: (value: Json, key: string) => boolean) => {
+			const mark = (value: unknown, key: string): unknown => {
+				if (Array.isArray(value)) return value.map(item => mark(item, key))
+				if (typeof value !== 'object' || value === null) return value
+				const inside = Object.fromEntries(Object.entries(value).map(([own, item]) => [own, mark(item, own)]))
+				return matches(value as Json, key) ? { ...inside, later: 1 } : inside
+			}
+			return [...usedIn(space, replaced(space, name, data => mark(data, '') as Json)).keys()].filter(item => !before.includes(item))
+		}
+		expect(marked('go', (_, key) => key === '')).toEqual(['operation.setting:later'])
+		expect(marked('go', (_, key) => key === 'outcomes')).toEqual(['outcome.setting:later'])
+		expect(marked('go', (_, key) => key === 'choices')).toEqual(['outcome.choice.setting:later'])
+		expect(marked('go', (_, key) => key === 'events')).toEqual(['outcome.event.setting:later'])
+		expect(marked('table', (_, key) => key === 'inputs')).toEqual(['table.input.setting:later'])
+		expect(marked('table', (_, key) => key === 'source')).toEqual(['table.input.source.setting:later'])
+		expect(marked('table', (_, key) => key === 'rules')).toEqual(['table.row.setting:later'])
+		expect(marked('table', (_, key) => key === 'outputs')).toEqual(['table.output.setting:later'])
+		expect(marked('goEffect', value => typeof value.noun === 'string')).toEqual(['read:noun.setting:later'])
+		expect(marked('rowsEffect', value => typeof value.field === 'string')).toEqual(['read:field.setting:later'])
+		expect(marked('rowsEffect', (_, key) => key === 'remove')).toEqual(['edit:remove.setting:later'])
+		expect(marked('rowsEffect', (_, key) => key === 'add')).toEqual(['edit:add.setting:later'])
+		expect(marked('sum', value => Object.hasOwn(value, 'expression') && Object.hasOwn(value, 'type'))).toEqual(['definition.setting:later'])
 	})
 
 	it('新的運算和形狀', async () => {

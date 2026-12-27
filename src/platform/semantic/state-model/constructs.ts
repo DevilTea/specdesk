@@ -17,7 +17,8 @@ import { enter, itemOf, nounPlace, placeField, visit, type Item } from './terms'
 /**
  * 沒有對照過的寫法（17 §7〔共識：D558〕）：主張牽連到的規格用到的每一種寫法，和用在哪裡。獨立的驗算比過的列在 {@link COMPARED}，沒有列到的一律是沒有對照過，主張就是沒有查完。
  *
- * 所以名稱照看到的內容組出來，不認得的也組得出一個名稱：以後加新的運算、型別或欄位，忘記改這裡只會多說沒有查完。
+ * 所以名稱照看到的內容組出來，不認得的也組得出一個名稱：以後加新的運算、型別、設定，或在下面看的每一種東西上加欄位（`*_WORDS` 沒有列的），忘記改這裡只會多說沒有查完。
+ * 不看的是 Lifecycle 模型裡面（只列種類）、錨點，和 `effect` 的 `outcome`、`set` 旁邊；這三種加了會影響結論的欄位，要記得在這裡加名稱。
  */
 export type Construct = string
 
@@ -36,9 +37,34 @@ export function notCompared(used: ReadonlyMap<Construct, readonly ConstructPlace
 const NOUN_WORDS: ReadonlySet<string> = new Set(['key', 'title', 'definition', 'notes', 'derivedFrom', 'type', 'definedBy', PER_FIELD, INITIAL_FIELD, OUTSIDE_FIELD])
 /** 型別的這些欄位另外看，或只是名稱。 */
 const TYPE_PARTS: ReadonlySet<string> = new Set(['type', 'fields', 'values', 'of', 'list', 'identity', 'key', 'title'])
+/** 操作、`choices` 的一項、`events` 的一項認得的欄位，在別的地方列名稱，或不影響結論。 */
+const OPERATION_WORDS: ReadonlySet<string> = new Set(['key', 'title', 'params', 'outcomes', 'notes', 'derivedFrom'])
+const CHOICE_WORDS: ReadonlySet<string> = new Set(['noun', 'fresh'])
+const EVENT_WORDS: ReadonlySet<string> = new Set(['lifecycleId', 'event', 'whenUnavailable'])
 const OUTCOME_WORDS: ReadonlySet<string> = new Set(['id', 'key', 'code', 'title', 'kind', 'changes', 'choices', 'events', 'creates', 'returns', 'source'])
 const CLAIM_WORDS: ReadonlySet<string> = new Set(['key', 'title', 'kind', 'for'])
 const TABLE_WORDS: ReadonlySet<string> = new Set(['id', 'key', 'title', 'inputs', 'outputs', 'hitPolicy', 'rules', 'guards'])
+const COLUMN_WORDS: ReadonlySet<string> = new Set(['id', 'source'])
+const SOURCE_WORDS: ReadonlySet<string> = new Set(['noun', 'formula', 'predicate', 'output', 'lifecycleId', 'member', 'operation'])
+const OUTPUT_WORDS: ReadonlySet<string> = new Set(['id', 'key', 'title', 'type'])
+const ROW_WORDS: ReadonlySet<string> = new Set(['id', 'key', 'title', 'when', 'then', 'why'])
+const GUARD_WORDS: ReadonlySet<string> = new Set(['event', 'output', 'values'])
+const DEFINITION_WORDS: ReadonlySet<string> = new Set(['key', 'title', 'type', 'expression', 'predicate'])
+/** 不是運算的節點，每一種認得的欄位；其他的列成設定。 */
+const LEAVES: readonly (readonly [kind: string, words: ReadonlySet<string>])[] = [
+	['noun', new Set(['noun', 'follow'])], ['field', new Set(['field', 'of', 'follow'])], ['formula', new Set(['formula', 'follow'])], ['predicate', new Set(['predicate'])],
+	['output', new Set(['output'])], ['position', new Set(['position'])], ['record', new Set(['record'])],
+]
+/** 改清單的寫法的每一層：`map`、`edit` 外面、`remove`、`change`、`add` 的一筆。 */
+const EDIT_WORDS = { map: new Set(['op', 'set', 'as']), edit: new Set(['edit']), remove: new Set(['where', 'as']), change: new Set(['where', 'set', 'as']), add: new Set(['record']) } as const
+const ORDER_WORDS: ReadonlySet<string> = new Set(['by', 'direction'])
+const STATE_WORDS: ReadonlySet<string> = new Set(['state', 'in'])
+const HAPPENS_WORDS: ReadonlySet<string> = new Set(['operationId', 'outcome', 'with'])
+
+/** 不認得的欄位，每一個列成 `<哪裡>.setting:<欄位>`。 */
+function unknownFields(at: string, value: unknown, words: ReadonlySet<string>, use: Use): void {
+	for (const field of isRecord(value) ? Object.keys(value) : []) if (!words.has(field)) use(`${at}.setting:${field}`)
+}
 
 /** `rule` 是寫這條主張的規則，位置用的。 */
 export function constructsUsed(world: ExpressionWorld, relevant: Relevant, claim: RuleClaim, rule: string): ReadonlyMap<Construct, readonly ConstructPlace[]> {
@@ -72,7 +98,11 @@ export function constructsUsed(world: ExpressionWorld, relevant: Relevant, claim
 	for (const id of tables) tableConstructs(world, id, construct => use(construct, { resource: world.decisionTable(id)?.rule ?? id, element: id }))
 	for (const id of new Set(reads.flatMap(item => [...item.definitions]))) {
 		const definition = world.definition(id)
-		expressionConstructs(world, bodyOf(world, id), undefined, construct => use(construct, { resource: definition?.rule ?? id, element: id }))
+		const at = (construct: Construct) => use(construct, { resource: definition?.rule ?? id, element: id })
+		const { formula, predicate } = definition?.element ?? {}
+		if (formula) typeConstructs(world, 'formula', formula.type, formulaValueType(world, formula), at)
+		unknownFields('definition', formula ?? predicate, DEFINITION_WORDS, at)
+		expressionConstructs(world, bodyOf(world, id), undefined, at)
 	}
 	for (const operation of parts) operationConstructs(world, operation, relevant, (construct, element) => use(construct, { resource: operation.operation.id, element }))
 	for (const { effect, entry, rule } of effects) {
@@ -103,7 +133,7 @@ function nounConstructs(world: ExpressionWorld, id: string, use: Use): void {
 	if (Object.hasOwn(data, PER_FIELD)) use(`noun.per:${perKind(data.per)}`)
 	if (Object.hasOwn(data, INITIAL_FIELD)) use(`noun.initial:${isRecord(data.initial) && data.initial.absent === true ? 'absent' : kind}`)
 	if (Object.hasOwn(data, OUTSIDE_FIELD)) use(`noun.outside:${String(data.outside)}:${kind}`)
-	for (const field of Object.keys(data)) if (!NOUN_WORDS.has(field)) use(`noun.setting:${field}`)
+	unknownFields('noun', data, NOUN_WORDS, use)
 }
 
 const perKind = (per: unknown): string => per === PER_SYSTEM ? PER_SYSTEM : isRecord(per) ? Object.keys(per).sort().join('+') : 'form'
@@ -142,14 +172,21 @@ function tableConstructs(world: ExpressionWorld, id: string, use: Use): void {
 	const table = world.decisionTable(id)?.table
 	if (!table) return use('table:missing')
 	use(`table.hit_policy:${String(table.hitPolicy)}`)
-	for (const field of Object.keys(table)) if (!TABLE_WORDS.has(field)) use(`table.setting:${field}`)
+	unknownFields('table', table, TABLE_WORDS, use)
+	for (const column of Array.isArray(table.inputs) ? table.inputs : []) {
+		unknownFields('table.input', column, COLUMN_WORDS, use)
+		if (isRecord(column)) unknownFields('table.input.source', column.source, SOURCE_WORDS, use)
+	}
+	for (const guard of Array.isArray(table.guards) ? table.guards : []) unknownFields('table.guard', guard, GUARD_WORDS, use)
 	const kinds = new Map(tableColumns(world.decisionTable(id)!).map(({ id: column, source }) => {
 		const from = columnSourceKind(source as StoredColumnSource)
 		const type = from === 'noun' ? world.noun(String(source.noun))?.type : from === 'formula' ? formulaTypeOf(world, String(source.formula)) : from === 'output' ? worldOutputs(world).get(String(source.output))?.type : undefined
-		return [column, `${from}${type === undefined ? '' : `:${String((type as Readonly<{ type?: unknown }>).type ?? 'other')}`}`] as const
+		// 合成的 Lifecycle 讀的是其中一個 member。
+		return [column, `${from}${from === 'lifecycle' && source.member !== undefined ? '.member' : ''}${type === undefined ? '' : `:${String((type as Readonly<{ type?: unknown }>).type ?? 'other')}`}`] as const
 	}))
 	for (const kind of kinds.values()) use(`table.input:${kind}`)
 	for (const row of Array.isArray(table.rules) ? table.rules : []) {
+		unknownFields('table.row', row, ROW_WORDS, use)
 		if (!isRecord(row) || !isRecord(row.when)) continue
 		for (const [column, cell] of Object.entries(row.when)) {
 			if (Array.isArray(cell)) use('table.cell:several')
@@ -157,8 +194,10 @@ function tableConstructs(world: ExpressionWorld, id: string, use: Use): void {
 		}
 	}
 	for (const output of Array.isArray(table.outputs) ? table.outputs : []) {
-		const type = isRecord(output) && isRecord(output.type) ? output.type : {}
-		use(`table.output:${type.outcome === true ? 'outcome' : typeof type.noun === 'string' ? 'borrowed' : String(type.type ?? 'other')}`)
+		unknownFields('table.output', output, OUTPUT_WORDS, use)
+		if (!isRecord(output)) use('table.output:other')
+		else if (isRecord(output.type) && output.type.outcome === true) use('table.output:outcome')
+		else typeConstructs(world, 'table.output', output.type, worldOutputs(world).get(String(output.id))?.type, use)
 	}
 }
 
@@ -172,6 +211,7 @@ function formulaTypeOf(world: ExpressionWorld, id: string): Readonly<{ type: str
 function operationConstructs(world: ExpressionWorld, parts: OperationParts, relevant: Relevant, use: (construct: Construct, element?: string) => void): void {
 	const { operation, conditions, outcomes, params } = parts
 	if (params.size > 0) use('operation.params')
+	unknownFields('operation', operation.data, OPERATION_WORDS, use)
 	for (const { kind, by, outcome } of conditions) use(`operation.${kind}:${by}`, outcome)
 	const tables = new Set(conditions.flatMap(part => part.by === 'table' ? [part.table] : []))
 	if (tables.size > 1) use('operation.tables:several')
@@ -179,7 +219,9 @@ function operationConstructs(world: ExpressionWorld, parts: OperationParts, rele
 	if (successes !== 1) use(`operation.successes:${successes === 0 ? 'none' : tables.size > 0 ? 'table' : 'undecided'}`)
 	for (const { outcome, limits, changes } of outcomes) {
 		const at = (construct: Construct) => use(construct, outcome.id)
-		for (const field of Object.keys(outcome)) if (!OUTCOME_WORDS.has(field)) at(`outcome.setting:${field}`)
+		unknownFields('outcome', outcome, OUTCOME_WORDS, at)
+		for (const event of outcome.events ?? []) unknownFields('outcome.event', event, EVENT_WORDS, at)
+		for (const choice of outcome.choices ?? []) unknownFields('outcome.choice', choice, CHOICE_WORDS, at)
 		if (outcome.source !== undefined) at(`outcome.source:${outcome.source}`)
 		if (outcome.creates !== undefined) at('outcome.creates')
 		if ((outcome.returns ?? []).length > 0) at('outcome.returns')
@@ -208,16 +250,21 @@ function entryConstructs(world: ExpressionWorld, noun: string | undefined, entry
 	const inside = (value: unknown, as: unknown) => expressionConstructs(world, value, item && { ...item, as }, use)
 	if (isListMap(entry)) {
 		use('edit:map')
+		unknownFields('edit:map', entry, EDIT_WORDS.map, use)
 		return inside(Object.values(isRecord(entry.set) ? entry.set : {}), entry.as)
 	}
 	if (!isListEdit(entry)) {
 		if (noun !== undefined && world.noun(noun)?.type?.type === 'list') use('edit:whole')
 		return expressionConstructs(world, entry, undefined, use)
 	}
+	unknownFields('edit', entry, EDIT_WORDS.edit, use)
 	const kinds = Object.keys(entry.edit)
 	for (const kind of kinds) use(`edit:${kind}`)
 	if (kinds.length > 1) use('edit:several_kinds')
 	const { remove, change, add } = entry.edit
+	unknownFields('edit:remove', remove, EDIT_WORDS.remove, use)
+	unknownFields('edit:change', change, EDIT_WORDS.change, use)
+	for (const item of Array.isArray(add) ? add : []) unknownFields('edit:add', item, EDIT_WORDS.add, use)
 	if (isRecord(remove)) inside(remove.where, remove.as)
 	if (isRecord(change)) inside([change.where, ...Object.values(isRecord(change.set) ? change.set : {})], change.as)
 	if (Array.isArray(add) && add.length > 1) use('edit:add_several')
@@ -235,13 +282,21 @@ function expressionConstructs(world: ExpressionWorld, value: unknown, items: Ite
 		if (Object.hasOwn(node, 'absent')) return use('literal:absent')
 		if (Array.isArray(node.follow)) use('read:follow')
 		if (typeof node.op === 'string') return operatorConstructs(world, node, scope, use)
-		if (Object.hasOwn(node, 'state')) return use(isRecord(node.state) && node.state.member !== undefined ? 'read:state.member' : 'read:state')
+		if (Object.hasOwn(node, 'state')) {
+			unknownFields('read:state', node, STATE_WORDS, use)
+			unknownFields('read:state', node.state, SOURCE_WORDS, use)
+			return use(isRecord(node.state) && node.state.member !== undefined ? 'read:state.member' : 'read:state')
+		}
 		if (isRecord(node.happens)) {
 			use('happens')
 			for (const field of ['outcome', 'with']) if (node.happens[field] !== undefined) use(`happens.${field}`)
-			return
+			unknownFields('happens', node, new Set(['happens']), use)
+			return unknownFields('happens', node.happens, HAPPENS_WORDS, use)
 		}
-		for (const leaf of ['noun', 'field', 'formula', 'predicate', 'output', 'position', 'record']) if (Object.hasOwn(node, leaf)) return use(`read:${leaf}`)
+		for (const [leaf, words] of LEAVES) if (Object.hasOwn(node, leaf)) {
+			unknownFields(`read:${leaf}`, node, words, use)
+			return use(`read:${leaf}`)
+		}
 		use(`form:${Object.keys(node).sort().join('+')}`)
 	})
 }
@@ -257,6 +312,7 @@ function operatorConstructs(world: ExpressionWorld, node: Readonly<Record<string
 		if (node.of !== undefined) use(`op:${String(op)}:of:${typeName(world, node.of, inner)}`)
 		const orders = Array.isArray(node.orderBy) ? node.orderBy : []
 		for (const order of orders) if (isRecord(order)) use(`op:${String(op)}.order:${String(order.direction ?? 'asc')}:${typeName(world, order.by, inner)}`)
+		for (const order of orders) unknownFields(`op:${String(op)}.order`, order, ORDER_WORDS, use)
 		if (orders.length > 1) use(`op:${String(op)}.order:several`)
 		return
 	}

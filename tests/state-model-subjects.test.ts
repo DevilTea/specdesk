@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { environmentEvents } from '../src/platform/semantic/state-model/parts'
+import { constructsUsed } from '../src/platform/semantic/state-model/constructs'
+import { flowsOf } from '../src/platform/semantic/state-model/flows'
 import { claimSubjectsOf, environmentTouches, operationTouches, ownerOf } from '../src/platform/semantic/state-model/subjects'
 import { ExpressionWorld } from '../src/platform/semantic/expression-world'
 import { cmp, effect, failure, field, int, type Json, lamp, lit, noun, operation, outcome, pair, predicated, rule, TEXT, yes } from './support/state-model'
@@ -178,7 +180,38 @@ describe('怎麼算用參數去找（D572 (3)(4)）', () => {
 		expect(await unclear('who', { op: 'exists', list: 'stops', holds: cmp('eq', { field: 'at' }, n('who')) }, own, ...does('park', { stops: { edit: { add: [{ record: { at: n('newId') } }] } } }, ['newId']))).toEqual([])
 	})
 
-	it('挑的值和參數一樣，只影響挑它的結果；fresh 的不算', async () => {
+	it('決策表的輸出：輸入讀到的識別欄位和參數都算', async () => {
+		const table = (key: string, input: string) => rule(`tmp:${key}`, { decisionTable: { key, inputs: [input], outputs: [{ key: 'o', type: NUMBER }], hitPolicy: 'unique', rules: [{ key: 'yes', when: { [input]: true }, then: { o: '1' } }, { key: 'no', when: { [input]: false }, then: { o: '2' } }] } })
+		const predicates = (values: Json) => rule('tmp:has', { expression: { predicates: Object.fromEntries(Object.entries(values).map(([key, predicate]) => [key, { predicate }])) } })
+		const hasA = inPeople(cmp('eq', ID, lit('text', 'a')))
+		const wanted = noun('wanted', NUMBER)
+		const TIER = { output: 'tier.o' }
+		expect(await unclear('wanted', cmp('eq', TIER, n('wanted')), wanted, predicates({ hasA }), table('tier', 'hasA'))).toEqual(FOUND)
+		// 寫成 `if` 一樣。
+		expect(await unclear('wanted', cmp('eq', { op: 'if', condition: { predicate: 'hasA' }, then: int(1), else: int(2) }, n('wanted')), wanted, predicates({ hasA }))).toEqual(FOUND)
+		// 隔著另一張表，和參數、識別欄位剛好反過來。
+		const again = rule('tmp:again', { decisionTable: { key: 'again', inputs: ['tier.o'], outputs: [{ key: 'o', type: NUMBER }], hitPolicy: 'unique', rules: [{ key: 'one', when: { 'tier.o': { lte: '1' } }, then: { o: '1' } }, { key: 'more', when: { 'tier.o': { gt: '1' } }, then: { o: '2' } }] } })
+		expect(await unclear('wanted', cmp('eq', { output: 'again.o' }, n('wanted')), wanted, predicates({ hasA }), table('tier', 'hasA'), again)).toEqual(FOUND)
+		const isB = cmp('eq', n('who'), lit('text', 'b'))
+		expect(await unclear('who', cmp('eq', TIER, { op: 'if', condition: { predicate: 'hasA' }, then: int(1), else: int(2) }), predicates({ hasA, isB }), table('tier', 'isB'))).toEqual(FOUND)
+		// 表的輸入和清單沒有關係的不算。
+		expect(await unclear('wanted', cmp('eq', TIER, n('wanted')), wanted, predicates({ old: cmp('gt', n('cap'), int(1)) }), table('tier', 'old'))).toEqual([])
+	})
+
+	it('用得完的 fresh 照樣算，用不完的不算（D572 (3)）', async () => {
+		const pick = (type: Json) => {
+			const seats = noun('seats', { type: 'list', identity: 'no', fields: [field('no', type)] }, { initial: [], ...SYSTEM })
+			const limit = rule('tmp:limit', { anchors: [{ operationId: 'go', kind: 'choice', outcome: 'done', predicate: 'limit' }], expression: { predicates: { limit: { predicate: { op: 'exists', list: 'seats', holds: cmp('eq', { field: 'no' }, n('seat')) } } } } })
+			return [seats, noun('seat', type), noun('newSeat', type), ...does('arrive', { seats: { edit: { add: [{ record: { no: n('newSeat') } }] } } }, ['newSeat']), operation('go', [failure('refused'), outcome('done', { changes: ['trips'], choices: [{ noun: 'seat', fresh: true }] })]), effect('tmp:goEffect', 'go', 'done', { trips: plus('trips') }), limit]
+		}
+		const why = async (type: Json) => (await touch(pick(type))).unclear
+		expect(await why({ type: 'integer', min: '1', max: '9' })).toEqual(['lookup: car seats'])
+		expect(await why({ type: 'text', maxLength: 2 })).toEqual(['lookup: car seats'])
+		expect(await why({ type: 'integer', min: '1' })).toEqual([])
+		expect(await why(TEXT)).toEqual([])
+	})
+
+	it('挑的值和參數一樣，只影響挑它的結果；用不完的 fresh 不算', async () => {
 		const go = (choice: Json) => [operation('go', [failure('refused'), outcome('done', { changes: ['trips'], choices: [choice] })]), effect('tmp:goEffect', 'go', 'done', { trips: plus('trips') }), rule('tmp:limit', { anchors: [{ operationId: 'go', kind: 'choice', outcome: 'done', predicate: 'limit' }], expression: { predicates: { limit: { predicate: inPeople(cmp('eq', ID, n('who'))) } } } })]
 		const { world, id } = await relevanceSpace(cleanup, [...BASE, ...go({ noun: 'who' })], ANY)
 		expect([...operationTouches(world, id('go')).unclear.values()].map(found => found.map(item => item.why))).toEqual([[], ['lookup']])
@@ -189,6 +222,21 @@ describe('怎麼算用參數去找（D572 (3)(4)）', () => {
 		const person = inPeople(cmp('eq', ID, n('who')))
 		expect((await touch([...does('go', { fails: plus('fails') }, ['who']), condition('go', person)])).unclear).toEqual(['lookup: account people'])
 		expect((await touch([...does('go', { fails: plus('fails') }, ['who', 'account']), condition('go', person)])).unclear).toEqual([])
+	})
+})
+
+describe('公式一層一層讀前一層兩次', () => {
+	it('每一層只走一次：40 層也算得完', async () => {
+		const small = { type: 'integer', min: '0', max: '9' }
+		const layers = Array.from({ length: 40 }, (_, at) => {
+			const before: Json = at === 0 ? n('cap') : { formula: `f${at - 1}` }
+			return [`f${at}`, { type: small, expression: at % 2 === 0 ? cmp('max', before, before) : { op: 'if', condition: cmp('gt', n('level'), int(2)), then: before, else: before } }]
+		})
+		const deep = [noun('level', small, { initial: '0', ...of('car') }), noun('wanted', small), rule('tmp:deep', { expression: { formulas: Object.fromEntries(layers) } }), ...does('go', { level: { formula: 'f39' } }, ['wanted']), condition('go', { op: 'exists', list: 'people', holds: cmp('eq', { op: 'min', args: [{ field: 'age' }, { formula: 'f39' }] }, n('wanted')) })]
+		const space = await relevanceSpace(cleanup, [...BASE, ...deep], { c: { kind: 'invariant', assert: cmp('gte', n('level'), int(0)) } })
+		expect(space.about().nouns).toContain('level')
+		expect(space.names(flowsOf(space.world).groupOf(space.id('level')).map(place => place.noun))).toEqual(['cap', 'level'])
+		expect(constructsUsed(space.world, space.relevant(), space.claim(), space.id('claims')).has('op:max:integer')).toBe(true)
 	})
 })
 

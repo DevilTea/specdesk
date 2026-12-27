@@ -5,11 +5,10 @@ import { refReferences } from '../noun-type'
 import { alwaysFits } from './fits'
 import { flowsOf } from './flows'
 import { environmentEvents, guardReads, operationParts, type EnvironmentEvent, type OperationParts } from './parts'
-import { valueSupply } from '../operation-choices'
 import { nounUses } from '../operation-returns'
 import { lifecycleTriggers } from '../operation-lifecycle'
 import type { Reads } from './reads'
-import { claimSubjectsOf, creatorsOf, environmentTouches, lifecycleSubject, operationTouches, ownerOf, type ClaimSubjects } from './subjects'
+import { claimSubjectsOf, creatorsOf, environmentTouches, lifecycleSubject, mayRunOut, operationTouches, ownerOf, type ClaimSubjects } from './subjects'
 
 /**
  * 哪些算相關（17 §6〔共識：D555〕）：從主張讀到的名詞和 Lifecycle、`happens` 的操作開始，照第 1 到 8 點反覆加，直到不再變多。和主張無關的篩掉的是**值**，不是碰到了誰。
@@ -87,8 +86,7 @@ export function relevantTo(world: ExpressionWorld, claim: RuleClaim): Relevant {
 	}
 	/** 用得完的 `fresh`：把同一組的值用掉的都相關。算不出有幾個值的照用得完的放。 */
 	const ofFresh = (noun: string) => {
-		const supply = valueSupply(world.noun(noun)?.type, world.lists)
-		if (supply !== 'runsOut' && supply !== 'unknown') return
+		if (!mayRunOut(world, noun)) return
 		for (const { noun: member } of flows.groupOf(noun)) {
 			if (ownerOf(world, member).kind !== 'none') put(nouns, member, 8, noun)
 			for (const operation of uses.choices.get(member) ?? []) if (operationParts(world, operation)?.outcomes.some(({ outcome }) => outcome.choices?.some(choice => choice.noun === member && choice.fresh))) put(operations, operation, 8, noun)

@@ -6,9 +6,10 @@ import { listChange, MAPPED_ITEM } from '../list-map'
 import { OUTSIDE_FIELD, PER_FIELD, PER_SYSTEM } from '../noun-state'
 import { finalSubject } from '../noun-state-check'
 import { refReferences } from '../noun-type'
+import { valueSupply } from '../operation-choices'
 import { nounUses } from '../operation-returns'
 import { effectReads, guardReads, operationParts, type EnvironmentEvent, type OperationParts, type OutcomePart } from './parts'
-import { readsOf, type Reads } from './reads'
+import { readsOf, tableColumns, type Reads } from './reads'
 import { itemOf, leaves, nounPlace, origins, placeField, visit, type Item, type Place } from './terms'
 
 /**
@@ -157,8 +158,8 @@ const COMPARISONS: ReadonlySet<unknown> = new Set(['eq', 'neq', 'gt', 'gte', 'lt
 /**
  * 每一個結果用參數（或它挑的值）去找其中一筆的清單，只列整個系統一份的（17 §1.3〔共識：D572 (3)(4)〕）：`ref` 型別的參數指的，或一個比較的一邊讀到參數、另一邊讀到清單的識別欄位或 `ref` 欄位。
  *
- * - 看兩邊各讀到什麼，不看寫法：經過 `foldCase`、`if`、公式、`record` 或參數裡的欄位都算。`neq`、大小也算：反過來就是相等，看不出來時寧可說不知道。
- * - 只有 `permission` 讀到的參數不算，那是做的人。`fresh` 挑的也不算：它和用過的值都不同，找不到已經有的那一筆。
+ * - 看兩邊各讀到什麼，不看寫法：經過 `foldCase`、`if`、公式、決策表的輸出、`record` 或參數裡的欄位都算。`neq`、大小也算：反過來就是相等，看不出來時寧可說不知道。
+ * - 只有 `permission` 讀到的參數不算，那是做的人。用不完的 `fresh` 也不算：它和用過的值都不同，找不到已經有的那一筆。用得完的只避開同一組的（{@link mayRunOut}），照樣算。
  */
 function systemLookups(world: ExpressionWorld, parts: OperationParts): (outcome: string) => readonly string[] {
 	const permissions = parts.conditions.filter(part => part.kind === 'permission').map(part => part.reads)
@@ -191,10 +192,16 @@ function systemLookups(world: ExpressionWorld, parts: OperationParts): (outcome:
 	}
 	const shared = lookups(params, others, parts.outcomes)
 	const byOutcome = new Map(own.map(({ part, reads }) => {
-		const picked = new Set((part.outcome.choices ?? []).filter(choice => !choice.fresh).map(choice => choice.noun))
+		const picked = new Set((part.outcome.choices ?? []).filter(choice => !choice.fresh || mayRunOut(world, choice.noun)).map(choice => choice.noun))
 		return [part.outcome.id, picked.size === 0 ? shared : [...shared, ...lookups(picked, reads, [part])]]
 	}))
 	return outcome => [...new Set(byOutcome.get(outcome) ?? shared)].sort()
+}
+
+/** `fresh` 挑這個名詞時，值用不用得完（17 §1.1）；算不出有幾個值的，照用得完的。 */
+export function mayRunOut(world: ExpressionWorld, noun: string): boolean {
+	const supply = valueSupply(world.noun(noun)?.type, world.lists)
+	return supply === 'runsOut' || supply === 'unknown'
 }
 
 export function bodyOf(world: ExpressionWorld, definition: string): unknown {
@@ -232,9 +239,12 @@ function sideOf(world: ExpressionWorld, side: unknown, items: Item | undefined, 
 			else if (typeof node.noun === 'string' || typeof node.field === 'string' || typeof node.formula === 'string') for (const place of origins(world, node, inner, [], [], look)) read(place)
 			else if (typeof node.predicate === 'string') look(bodyOf(world, node.predicate))
 			else if (typeof node.output === 'string') {
-				const table = worldOutputs(world).get(node.output)?.table.id
-				if (table !== undefined && readsOf(world, [{ table }], given).given.size > 0) taken = true
+				// 輸出是照輸入選的：每一個輸入讀到的都算。
+				const table = worldOutputs(world).get(node.output)?.table
+				for (const { source } of table ? tableColumns(table) : []) look(source)
 			}
+			// 這次給的清單有幾筆、有沒有，也是讀到這次給的。
+			else if (typeof node.list === 'string' && given.has(node.list)) taken = true
 			// 從一份清單取整筆的，沒有寫是哪個欄位。
 			else if (typeof node.list === 'string' && node.op === 'collect' && node.of === undefined) read(nounPlace(world, node.list))
 		})

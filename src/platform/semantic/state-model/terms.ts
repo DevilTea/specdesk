@@ -62,12 +62,12 @@ function listed(world: ExpressionWorld, list: unknown, items: Item | undefined, 
 /**
  * 這個運算式算出來的值，原封不動來自哪些地方：直接讀的、經過公式、`definedBy`、`if` 的任何一支得到的（17 §1.1）。算出來的（加減、`count`、比較）和寫死的不是。
  * `coalesce`、`min`、`max`、排序取第一筆，也是把其中一個的值原封不動給出來，一樣算；集合的運算把裡面的值照抄過去，也算。`steps` 是再往結果裡面走的欄位。
- * `onComputed` 給要知道「讀到什麼」的用：其他算出來的部分，和 `if` 的條件。
+ * `onComputed` 給要知道「讀到什麼」的用：其他算出來的部分，和 `if` 的條件。同一條公式只走一次，同一個 `onComputed` 也只叫一次。
  */
 export function origins(world: ExpressionWorld, value: unknown, items: Item | undefined = undefined, steps: readonly Step[] = [], seen: readonly string[] = [], onComputed?: Computed): readonly Place[] {
 	if (!isRecord(value)) return []
 	const into = [...stepsOf(world, value.follow), ...steps]
-	const formula = (id: string): readonly Place[] => seen.includes(id) ? [] : origins(world, world.definition(id)?.element.formula?.expression, undefined, into, [...seen, id], onComputed)
+	const formula = (id: string): readonly Place[] => formulaOrigins(world, id, into, seen, onComputed)
 	if (typeof value.noun === 'string') {
 		const computed = definitionGraph(world).computed(value.noun)
 		if (computed?.kind === 'formula') return formula(computed.target)
@@ -106,6 +106,28 @@ export function origins(world: ExpressionWorld, value: unknown, items: Item | un
 			onComputed?.(value, items)
 			return []
 	}
+}
+
+/** 走過的公式。`cut` 是碰到引用繞圈（B 級）的次數：繞圈時的答案和從哪裡走進來有關，不能記。 */
+type Walked = { readonly places: Map<string, readonly Place[]>; cut: number }
+const walked = new WeakMap<ExpressionWorld | Computed, Walked>()
+
+/** 公式讀不到外面那一筆，所以答案只看往結果裡面走哪幾步；一條公式讀前一條兩次、一層接一層時，不記著會每一層多一倍。 */
+function formulaOrigins(world: ExpressionWorld, id: string, steps: readonly Step[], seen: readonly string[], onComputed: Computed | undefined): readonly Place[] {
+	const owner = onComputed ?? world
+	let known = walked.get(owner)
+	if (!known) walked.set(owner, known = { places: new Map(), cut: 0 })
+	if (seen.includes(id)) {
+		known.cut++
+		return []
+	}
+	const key = JSON.stringify([id, ...steps.map(step => [step.id, step.key])])
+	const before = known.cut
+	const found = known.places.get(key)
+	if (found) return found
+	const places = [...new Map(origins(world, world.definition(id)?.element.formula?.expression, undefined, steps, [...seen, id], onComputed).map(place => [placeKey(place), place])).values()]
+	if (known.cut === before) known.places.set(key, places)
+	return places
 }
 
 /** 一個型別裡每一個不再有欄位的地方；清單的走進每一筆，純量的是空的路徑。 */

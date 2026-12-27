@@ -176,11 +176,30 @@ function literal(value: Readonly<Record<string, unknown>>): Value {
 	return { absent: false, any: [{ kind: 'literal', value: value.value }] }
 }
 
+/** 算過的公式，照條件縮小成什麼樣子分開記。繞圈（B 級）的不記，答案和從哪裡走進來有關。 */
+type Known = { readonly values: Map<string, Value>; cut: number }
+const formulas = new WeakMap<ExpressionWorld, Known>()
+const written = new WeakMap<ReadonlyMap<string, Value>, string>()
+
 function formula(world: ExpressionWorld, id: string, scope: Scope): Value {
 	const definition = world.definition(id)
-	if (scope.seen.includes(id) || !definition?.element.formula) return OTHER
+	if (!definition?.element.formula) return OTHER
+	let cache = formulas.get(world)
+	if (!cache) formulas.set(world, cache = { values: new Map(), cut: 0 })
+	if (scope.seen.includes(id)) {
+		cache.cut++
+		return OTHER
+	}
+	let narrow = written.get(scope.known)
+	if (narrow === undefined) written.set(scope.known, narrow = JSON.stringify([...scope.known].sort(([left], [right]) => left < right ? -1 : 1), (_, value: unknown) => typeof value === 'bigint' ? `${value}n` : value))
+	const key = `${id} ${narrow}`
+	const found = cache.values.get(key)
+	if (found) return found
+	const before = cache.cut
 	// 公式讀到的名詞和外面的是同一個值，條件縮小過的照樣算；讀不到外面那一筆。
-	return evaluate(world, definition.element.formula.expression, { ...scope, item: undefined, seen: [...scope.seen, id] })
+	const value = evaluate(world, definition.element.formula.expression, { ...scope, item: undefined, seen: [...scope.seen, id] })
+	if (cache.cut === before) cache.values.set(key, value)
+	return value
 }
 
 function along(world: ExpressionWorld, start: Place, follow: unknown): Value {
