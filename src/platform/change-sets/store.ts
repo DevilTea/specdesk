@@ -715,6 +715,13 @@ export class ChangeSetStore {
 		return events.some(event => event.action === 'change_set.opened') && events.every(harmless)
 	}
 
+	/** 操作紀錄裡寫著的、搬到旁邊保留的 ref（`keptRefs`）：資料庫知道的。沒寫著的是資料庫還原之後忘掉的，或搬到一半就中斷的。 */
+	async recordedKeptRefs(projectId: string, id: string): Promise<ReadonlySet<string>> {
+		const events = await this.#db.selectFrom('audit_log').select('details').where('scope', '=', 'project').where('project_id', '=', projectId).where('target_kind', '=', 'change_set').where('target_id', '=', id)
+			.where('action', 'in', ['change_set.restored', 'change_set.content_lost', 'change_set.local_stale', 'change_set.worktree_kept'] satisfies AuditAction[]).execute()
+		return new Set(events.flatMap(event => (JSON.parse(event.details ?? '{}') as Readonly<{ keptRefs?: readonly string[] }>).keptRefs ?? []))
+	}
+
 	/**
 	 * 資料目錄遺失（或 clone 壞掉、或本機的資料比資料庫舊）之後重建（23 §6）：一律回到草稿、寫入序號加一讓核准全部作廢
 	 * （D184）。衝突照備份重建（23 §3 第 7 點）。`contentLost` 時標成內容丟失（D208）：沒有備份、備份比資料庫記的 head 舊
@@ -744,7 +751,7 @@ export class ChangeSetStore {
 		backupSequence: number | null
 		/** 採用的備份簽進的寫入序號：寫入序號從它和資料庫兩者較大的接下去（23 §3 第 7 點〔推得：D182、D210〕）。 */
 		sequenceFloor?: number | null
-		/** 重建前搬到旁邊保留的 ref（留下來的 base、備份鏈）。 */
+		/** 搬到旁邊保留的 ref：重建前留下來的（base、備份鏈、資料庫不認得的衝突），和之前保留、操作紀錄沒有寫著的（{@link recordedKeptRefs}）。 */
 		keptRefs?: readonly string[]
 		foreignBackup: string | null
 		/** 保留的舊 worktree 裡沒有 commit 的變更被丟掉（寫入者不明或沒有權限，23 §5 第 5 點）。 */

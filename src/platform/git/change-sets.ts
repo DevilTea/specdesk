@@ -241,6 +241,29 @@ export async function changedPaths(session: GitSession, cwd: string, from: strin
 }
 
 /**
+ * `from..to` 裡有沒有 commit 把某個 Workspace 檔案改成 `snapshot` 裡的樣子（包括刪掉）。merge commit 只看和每一個 parent 都不同的檔案，從其中
+ * 一邊帶進來的看那一邊的 commit。不偵測改名。
+ */
+export async function matchesHistory(session: GitSession, cwd: string, input: Readonly<{ from: string; to: string; snapshot: string; workspacePath: string }>): Promise<boolean> {
+	const tree = check('list the snapshot', await session.run(['ls-tree', '-r', '-z', '--full-tree', input.snapshot, '--', input.workspacePath], { cwd }))
+	const present = new Map(tree.split('\0').filter(entry => entry !== '').map((entry) => {
+		const [mode, , object] = entry.slice(0, entry.indexOf('\t')).split(' ')
+		return [entry.slice(entry.indexOf('\t') + 1), `${mode} ${object}`] as const
+	}))
+	const log = check('read the target history', await session.run(['log', '--full-history', '-c', '--raw', '--no-abbrev', '--no-renames', '--no-ext-diff', '-z', '--format=', `${input.from}..${input.to}`, '--', input.workspacePath], { cwd })).split('\0')
+	for (let index = 0; index < log.length; index++) {
+		// `:<每個 parent 的 mode> <mode> <每個 parent 的物件> <物件> <狀態>`，前面有幾個冒號就有幾個 parent；下一段是路徑。
+		const header = /^\n*(:+)(.*)$/u.exec(log[index]!)
+		if (!header) continue
+		const parents = header[1]!.length
+		const fields = header[2]!.split(' ')
+		const mode = fields[parents]!
+		if (present.get(log[++index]!) === (mode === '000000' ? undefined : `${mode} ${fields[parents * 2 + 1]}`)) return true
+	}
+	return false
+}
+
+/**
  * worktree 裡的一個檔案換成 `commit` 的版本（`commit` 沒有那個檔案就刪掉）：採用目標分支的版本解衝突（23 §4 第 2 點）。
  * 呼叫端持有儲存引擎的鎖。
  */

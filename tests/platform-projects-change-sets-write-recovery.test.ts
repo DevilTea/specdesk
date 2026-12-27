@@ -482,11 +482,14 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 	async function snapshot(id: string) {
 		const row = await database.db.selectFrom('change_sets').selectAll().where('id', '=', id).executeTakeFirstOrThrow()
 		const authors = await database.db.selectFrom('change_set_authors').selectAll().where('change_set_id', '=', id).execute()
+		const conflicts = await database.db.selectFrom('change_set_conflicts').selectAll().where('change_set_id', '=', id).execute()
 		const events = (await database.db.selectFrom('audit_log').select('id').where('target_id', '=', id).execute()).map(event => event.id)
 		return async () => {
 			await database.db.updateTable('change_sets').set(row).where('id', '=', id).execute()
 			await database.db.deleteFrom('change_set_authors').where('change_set_id', '=', id).execute()
 			if (authors.length > 0) await database.db.insertInto('change_set_authors').values(authors).execute()
+			await database.db.deleteFrom('change_set_conflicts').where('change_set_id', '=', id).execute()
+			if (conflicts.length > 0) await database.db.insertInto('change_set_conflicts').values(conflicts).execute()
 			await database.db.deleteFrom('audit_log').where('target_id', '=', id).where('id', 'not in', events).execute()
 		}
 	}
@@ -586,6 +589,410 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		await lose(h, 'clone')
 		expect(await h.service.get(h.projectId, opened.id, h.admin)).toMatchObject({ changedPaths: [], contentLostAt: expect.any(String), contentResetAt: expect.any(String), salvagedPath: expect.stringMatching(/^salvage\//u) })
 		expect((await auditOf(h.projectId, 'change_set.content_lost'))[0]?.details).toMatchObject({ lostReason: 'unknown_writer', salvageDiscardedReason: 'unknown_writer', salvageDiscardedPaths: ['workspace.json'] })
+	})
+
+	/** 目標分支改掉 manifest 的記號（變更集沒改過時同步會帶進來，改過時是衝突）。 */
+	const moveTarget = (h: Awaited<ReturnType<typeof harness>>, marker: string) => pushToRemote(h.remote, workTree => editJson(join(workTree, '.specdesk', 'workspace.json'), (value) => { Object.assign(value, settingsMarked(marker)) }))
+	/** 變更集的 ref 和 worktree 不見了，clone 還在；再 fetch。 */
+	async function loseRef(h: Awaited<ReturnType<typeof harness>>, id: string) {
+		await h.registry.unload(h.projectId)
+		await rm(join(h.layout.worktrees, id), { recursive: true, force: true })
+		git(h.clone, 'worktree', 'prune')
+		git(h.clone, 'update-ref', '-d', `refs/specdesk/change-sets/${id}`)
+		await quietly(async () => { await h.fetcher.fetchNow(h.projectId) })
+	}
+
+	/** note 的標題（目標分支改掉它）。 */
+	const moveNote = (h: Awaited<ReturnType<typeof harness>>, title: string) => pushToRemote(h.remote, workTree => editJson(join(workTree, ...NOTE), (value) => { value.title = title }))
+	const writeNote = (h: Awaited<ReturnType<typeof harness>>, id: string, title: string) => h.service.write(h.projectId, id, h.admin, { categories: ['config'], run: engine => renameNote(engine, title) })
+	const reasonsOf = async (h: Awaited<ReturnType<typeof harness>>) => (await auditOf(h.projectId, 'change_set.content_lost')).map(event => event.details?.lostReason)
+
+	it('marks the content lost when the clone breaks a second time, whatever the first rebuild kept: nothing proves that nobody wrote (D208, D548)', async () => {
+		// 兩種情況的寫入都已經哪裡都沒有痕跡，第一次看不出來；第一次重建之後同步過，資料庫記的 head 也不見了。
+		for (const kept of ['an older copy of the worktree', 'the synced worktree'] as const) {
+			const h = await harness()
+			await withoutBackups(h)
+			const opened = await h.service.open(h.projectId, { title: kept }, h.admin)
+			const older = await readFile(join(h.layout.worktrees, opened.id, '.specdesk', 'workspace.json'))
+			const restore = await snapshot(opened.id)
+			await writeMarker(h, opened.id, 'zh-TW')
+			await h.registry.unload(h.projectId)
+			await restore()
+			if (kept === 'an older copy of the worktree') await writeFile(join(h.layout.worktrees, opened.id, '.specdesk', 'workspace.json'), older)
+			else await rm(join(h.layout.worktrees, opened.id), { recursive: true, force: true })
+			await lose(h, 'clone')
+			expect(await lostAt(h, opened.id), kept).toBeNull()
+			moveTarget(h, 'de-DE')
+			await h.fetcher.fetchNow(h.projectId)
+			if (kept === 'an older copy of the worktree') await rm(join(h.layout.worktrees, opened.id), { recursive: true, force: true })
+			else await restore()
+			await lose(h, 'clone')
+			expect(await lostAt(h, opened.id), kept).not.toBeNull()
+		}
+	}, HEAVY_SERVER_SUITE_TIMEOUT_MS * 2)
+
+	it('does not take a kept worktree with an unresolved conflict for the whole content when the database does not know the conflict (D208, D176)', async () => {
+		for (const how of ['the write itself', 'another write', 'a target that went back'] as const) {
+			const h = await harness()
+			await withoutBackups(h)
+			const opened = await h.service.open(h.projectId, { title: how }, h.admin)
+			if (how === 'the write itself') await writeMarker(h, opened.id, 'zh-TW')
+			else await writeNote(h, opened.id, '寫過的')
+			const restore = await snapshot(opened.id)
+			if (how !== 'the write itself') await writeMarker(h, opened.id, 'zh-TW')
+			for (const marker of how === 'a target that went back' ? ['de-DE', 'en-US'] : ['de-DE']) {
+				moveTarget(h, marker)
+				await h.fetcher.fetchNow(h.projectId)
+			}
+			expect((await h.service.get(h.projectId, opened.id, h.admin)).conflicts, how).toHaveLength(1)
+			await h.registry.unload(h.projectId)
+			await restore()
+			// worktree 裡衝突的資源是目標分支的版本，我方版本跟著 clone 不見了。
+			await lose(h, 'clone')
+			expect(await h.service.get(h.projectId, opened.id, h.admin), how).toMatchObject({ available: true, conflicts: [], contentLostAt: expect.any(String), contentResetAt: null })
+			expect(await reasonsOf(h), how).toEqual(['unknown_conflict'])
+		}
+	}, HEAVY_SERVER_SUITE_TIMEOUT_MS * 3)
+
+	it('still takes a kept worktree for the whole content when the target never had what it holds (D208)', async () => {
+		const h = await harness()
+		await withoutBackups(h)
+		const opened = await h.service.open(h.projectId, { title: '救得回來' }, h.admin)
+		await writeMarker(h, opened.id, 'zh-TW')
+		moveNote(h, '目標改的')
+		await h.fetcher.fetchNow(h.projectId)
+		// 同步過、資料庫也知道；clone 壞掉時目標分支又前進，連同一個資源也改了。
+		moveNote(h, '目標又改的')
+		moveTarget(h, 'de-DE')
+		await lose(h, 'clone')
+		const after = await h.service.get(h.projectId, opened.id, h.admin)
+		expect(after).toMatchObject({ contentLostAt: null, conflicts: [{ path: 'workspace.json' }] })
+		expect(manifestAt(h.clone, (await store.conflicts(opened.id))[0]!.oursCommit)).toMatchObject(settingsMarked('zh-TW'))
+	})
+
+	it('marks a forgotten write that only a conflict ref still holds, once, and keeps it from being overwritten by the next conflict (D208, D176)', async () => {
+		const h = await harness()
+		await withoutBackups(h)
+		const opened = await h.service.open(h.projectId, { title: '只剩衝突的 ref' }, h.admin)
+		const restore = await snapshot(opened.id)
+		await writeMarker(h, opened.id, 'zh-TW')
+		moveTarget(h, 'de-DE')
+		await h.fetcher.fetchNow(h.projectId)
+		await h.registry.unload(h.projectId)
+		await restore()
+		await loseRef(h, opened.id)
+		expect(await h.service.get(h.projectId, opened.id, h.admin)).toMatchObject({ changedPaths: [], conflicts: [], contentLostAt: expect.any(String) })
+		const [event] = await auditOf(h.projectId, 'change_set.content_lost')
+		expect(event?.details).toMatchObject({ lostReason: 'unknown_ref' })
+		const kept = (event!.details!.keptRefs as string[]).find(ref => ref.endsWith('/conflicts/1/ours'))!
+		// 之後的寫入再衝突，用同一個編號，不蓋掉保留的。
+		await writeMarker(h, opened.id, 'ja-JP')
+		moveTarget(h, 'fr-FR')
+		await h.fetcher.fetchNow(h.projectId)
+		expect((await h.service.get(h.projectId, opened.id, h.admin)).conflicts).toHaveLength(1)
+		expect(manifestAt(h.clone, kept)).toMatchObject(settingsMarked('zh-TW'))
+		// 操作紀錄寫著的不再標：處理過這次的衝突之後 ref 又不見，沒有東西丟失。
+		await h.service.acceptTarget(h.projectId, opened.id, { path: 'workspace.json' }, h.admin)
+		await loseRef(h, opened.id)
+		await loseRef(h, opened.id)
+		expect(await reasonsOf(h)).toEqual(['unknown_ref'])
+	})
+
+	it('does not mark conflicts the database knows were resolved, or that a later backup has seen, although their refs stay (D208, D176)', async () => {
+		for (const how of ['the database knows', 'the adopted backup is newer', 'the local backup is newer'] as const) {
+			const h = await harness()
+			const opened = await h.service.open(h.projectId, { title: how }, h.admin)
+			await backedUp(h, opened.id)
+			const restore = await snapshot(opened.id)
+			await writeMarker(h, opened.id, 'zh-TW')
+			await backedUp(h, opened.id)
+			moveTarget(h, 'de-DE')
+			await h.fetcher.fetchNow(h.projectId)
+			await backedUp(h, opened.id)
+			await h.service.acceptTarget(h.projectId, opened.id, { path: 'workspace.json' }, h.admin)
+			// head 沒有變，等記進資料庫的備份裡已經沒有衝突。
+			await eventually(async () => {
+				const record = await store.get(h.projectId, opened.id)
+				return record?.backupPendingCommit === null && parseBackupMessage(git(h.clone, 'show', '-s', '--format=%B', record.backupCommit!))?.conflicts.length === 0
+			}, 'the backup without the conflict')
+			let running = h
+			if (how !== 'the database knows') {
+				await h.close()
+				await restore()
+				if (how === 'the local backup is newer') git(h.remote.path, 'update-ref', '-d', `refs/specdesk/change-sets/${opened.id}`)
+				running = await reopen(h)
+			}
+			expect(git(h.clone, 'for-each-ref', '--format=%(refname)', `refs/specdesk/conflicts/${opened.id}/`), how).toContain('/1/ours')
+			await loseRef(running, opened.id)
+			expect(await running.service.get(running.projectId, opened.id, running.admin), how).toMatchObject({ available: true, changedPaths: [], conflicts: [], contentLostAt: null })
+			// 只有資料庫不認得的衝突搬開，知道的留在原來的 ref。
+			expect(git(h.clone, 'for-each-ref', '--format=%(refname)', `refs/specdesk/conflicts/${opened.id}/`).includes('/1/ours'), how).toBe(how === 'the database knows')
+		}
+	}, HEAVY_SERVER_SUITE_TIMEOUT_MS * 3)
+
+	it('does not mark a local backup that is older than the adopted one, although the database knows neither (D208, D210)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: '本機比較舊' }, h.admin)
+		await backedUp(h, opened.id)
+		const restore = await snapshot(opened.id)
+		await writeMarker(h, opened.id, 'zh-TW')
+		const older = await backedUp(h, opened.id)
+		await writeMarker(h, opened.id, 'ja-JP')
+		await backedUp(h, opened.id)
+		await h.close()
+		await restore()
+		git(h.clone, 'update-ref', `refs/specdesk/backups/${opened.id}`, older)
+		const h2 = await reopen(h)
+		await loseRef(h2, opened.id)
+		const after = await h2.service.get(h2.projectId, opened.id, h2.admin)
+		expect(after).toMatchObject({ changedPaths: ['workspace.json'], contentLostAt: null })
+		expect(manifestAt(h.clone, after.headCommit)).toMatchObject(settingsMarked('ja-JP'))
+	})
+
+	it('marks again what an earlier rebuild already lost, although the adopted backup was made after it (D208, D176)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: '重建時就少了' }, h.admin)
+		await backedUp(h, opened.id)
+		const restore = await snapshot(opened.id)
+		await writeNote(h, opened.id, '寫過的')
+		await writeMarker(h, opened.id, 'zh-TW')
+		moveTarget(h, 'de-DE')
+		await h.fetcher.fetchNow(h.projectId)
+		await backedUp(h, opened.id)
+		git(h.remote.path, 'update-ref', '-d', `refs/specdesk/change-sets/${opened.id}`)
+		// 衝突的我方版本沒有重建回來，標了；之後的備份接在這次重建後面，裡面已經沒有衝突。
+		await loseRef(h, opened.id)
+		expect(await reasonsOf(h)).toEqual(['conflicts'])
+		await backedUp(h, opened.id)
+		await h.close()
+		await restore()
+		const h2 = await reopen(h)
+		await loseRef(h2, opened.id)
+		expect(await h2.service.get(h2.projectId, opened.id, h2.admin)).toMatchObject({ changedPaths: [TEST_NOTE_PATH], conflicts: [], contentLostAt: expect.any(String), contentResetAt: null })
+		expect(await reasonsOf(h2)).toEqual(['unknown_ref'])
+	})
+
+	it('does not mark refs set aside earlier that only hold what the database knows, although it forgot that they were set aside (D208)', async () => {
+		const h = await harness()
+		await withoutBackups(h)
+		const opened = await h.service.open(h.projectId, { title: '搬開過' }, h.admin)
+		await writeMarker(h, opened.id, 'zh-TW')
+		moveTarget(h, 'de-DE')
+		await h.fetcher.fetchNow(h.projectId)
+		await h.service.acceptTarget(h.projectId, opened.id, { path: 'workspace.json' }, h.admin)
+		await writeNote(h, opened.id, '寫過的')
+		const restore = await snapshot(opened.id)
+		// 本機的 ref 比資料庫舊：連同解決過的衝突整個搬開，再重建。
+		await h.registry.unload(h.projectId)
+		git(h.clone, 'update-ref', `refs/specdesk/change-sets/${opened.id}`, `refs/specdesk/change-sets/${opened.id}^`)
+		await quietly(async () => {
+			await h.service.read(h.projectId, opened.id, h.admin, async () => {}).catch(() => {})
+			await h.fetcher.fetchNow(h.projectId)
+		})
+		expect(git(h.clone, 'for-each-ref', '--format=%(refname)', `refs/specdesk/stale/${opened.id}/`)).toMatch(/\/conflicts\/1\/ours\n/u)
+		await h.registry.unload(h.projectId)
+		await restore()
+		await loseRef(h, opened.id)
+		expect(await h.service.get(h.projectId, opened.id, h.admin)).toMatchObject({ available: true, conflicts: [], contentLostAt: null })
+	})
+
+	it('cannot tell when the target was rewritten after the base, so it marks what it took from a kept worktree (D208)', async () => {
+		const h = await harness()
+		await withoutBackups(h)
+		// 改寫的是沒有碰 Workspace 的 commit：從目標分支的歷史看不出 worktree 同步過沒有。
+		pushToRemote(h.remote, workTree => writeFileSync(join(workTree, 'README.md'), 'moved on\n'))
+		await h.fetcher.fetchNow(h.projectId)
+		const opened = await h.service.open(h.projectId, { title: '目標改寫過' }, h.admin)
+		await writeMarker(h, opened.id, 'zh-TW')
+		// base 還在另一條分支上，重新 clone 之後找得到。
+		git(h.remote.path, 'branch', 'before', 'main')
+		rewriteTarget(h)
+		await lose(h, 'clone')
+		expect(await lostAt(h, opened.id)).not.toBeNull()
+		expect(await reasonsOf(h)).toEqual(['unknown_conflict'])
+	})
+
+	it('marks again when the database forgot the mark too and only a kept ref still holds the write, but not on every rebuild (D208)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: '標過又忘了' }, h.admin)
+		await backedUp(h, opened.id)
+		const restore = await snapshot(opened.id)
+		await writeMarker(h, opened.id, 'zh-TW')
+		await backedUp(h, opened.id)
+		await h.close()
+		await restore()
+		git(h.remote.path, 'update-ref', '-d', `refs/specdesk/change-sets/${opened.id}`)
+		const h2 = await reopen(h)
+		await withoutBackups(h2)
+		await loseRef(h2, opened.id)
+		expect(await reasonsOf(h2)).toEqual(['unknown_ref'])
+		await h2.registry.unload(h2.projectId)
+		await restore()
+		expect(await reasonsOf(h2)).toEqual([])
+		await loseRef(h2, opened.id)
+		await loseRef(h2, opened.id)
+		expect(await reasonsOf(h2)).toEqual(['unknown_ref'])
+		expect(await lostAt(h2, opened.id)).not.toBeNull()
+	})
+
+	it('still marks a forgotten write that a sync had turned into a conflict, although the kept worktree only holds the target version (D208, D176)', async () => {
+		const h = await harness()
+		await withoutBackups(h)
+		const opened = await h.service.open(h.projectId, { title: '藏在衝突裡' }, h.admin)
+		const restore = await snapshot(opened.id)
+		await writeMarker(h, opened.id, 'zh-TW')
+		moveTarget(h, 'de-DE')
+		await h.fetcher.fetchNow(h.projectId)
+		expect((await h.service.get(h.projectId, opened.id, h.admin)).conflicts).toHaveLength(1)
+		await restore()
+		// 我方版本只在 clone 裡，worktree 看起來和沒有人寫過、只是同步過一樣。
+		await lose(h, 'clone')
+		const lost = await h.service.get(h.projectId, opened.id, h.admin)
+		expect(lost).toMatchObject({ changedPaths: [], conflicts: [], contentLostAt: expect.any(String) })
+		expect(JSON.parse(await readFile(join(h.layout.root, lost.salvagedPath!, '.specdesk', 'workspace.json'), 'utf8'))).toMatchObject(settingsMarked('de-DE'))
+	})
+
+	it('still marks a forgotten write that put a resource back to the target version, although the target has that content (D208)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: '改回去' }, h.admin)
+		await writeMarker(h, opened.id, 'zh-TW')
+		await backedUp(h, opened.id)
+		const restore = await snapshot(opened.id)
+		await withoutBackups(h)
+		await writeMarker(h, opened.id, 'en-US')
+		await restore()
+		await lose(h, 'clone')
+		// 重建之後又是他已經不要的內容，不會變成衝突，沒有標就看不出來。
+		expect(await h.service.get(h.projectId, opened.id, h.admin)).toMatchObject({ changedPaths: ['workspace.json'], conflicts: [], contentLostAt: expect.any(String), contentResetAt: null })
+	})
+
+	it('marks the content lost when only the local backup chain still holds a write the restored database forgot, and keeps the chain (D208)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: '只剩本機的備份' }, h.admin)
+		await backedUp(h, opened.id)
+		const restore = await snapshot(opened.id)
+		await writeMarker(h, opened.id, 'zh-TW')
+		const chain = await backedUp(h, opened.id)
+		await h.close()
+		await restore()
+		git(h.remote.path, 'update-ref', '-d', `refs/specdesk/change-sets/${opened.id}`)
+		const h2 = await reopen(h)
+		await loseRef(h2, opened.id)
+		expect(await h2.service.get(h2.projectId, opened.id, h2.admin)).toMatchObject({ available: true, changedPaths: [], contentLostAt: expect.any(String), contentResetAt: expect.any(String) })
+		const [event] = await auditOf(h.projectId, 'change_set.content_lost')
+		expect(event?.details).toMatchObject({ lostReason: 'unknown_ref', source: 'none' })
+		// 內容留在搬開的 ref 裡，沒有動。
+		const kept = (event!.details!.keptRefs as string[]).find(ref => ref.endsWith('/backup'))!
+		expect(git(h.clone, 'rev-parse', kept).trim()).toBe(chain)
+		expect(manifestAt(h.clone, kept)).toMatchObject(settingsMarked('zh-TW'))
+	})
+
+	it('marks a write only the local chain holds also when an older backup is adopted, and one that put the content back (D208)', async () => {
+		for (const [title, forgotten] of [['比較新的', 'ja-JP'], ['改回去的', 'en-US']] as const) {
+			const h = await harness()
+			const opened = await h.service.open(h.projectId, { title }, h.admin)
+			await writeMarker(h, opened.id, 'zh-TW')
+			const known = await backedUp(h, opened.id)
+			const restore = await snapshot(opened.id)
+			await writeMarker(h, opened.id, forgotten)
+			await backedUp(h, opened.id)
+			await h.close()
+			await restore()
+			git(h.remote.path, 'update-ref', `refs/specdesk/change-sets/${opened.id}`, known)
+			const h2 = await reopen(h)
+			await loseRef(h2, opened.id)
+			expect(await h2.service.get(h2.projectId, opened.id, h2.admin), title).toMatchObject({ changedPaths: ['workspace.json'], contentLostAt: expect.any(String), contentResetAt: null })
+			expect((await auditOf(h.projectId, 'change_set.content_lost'))[0]?.details, title).toMatchObject({ lostReason: 'unknown_ref', source: 'backup' })
+		}
+	}, HEAVY_SERVER_SUITE_TIMEOUT_MS * 2)
+
+	it('marks a forgotten write that the local chain only holds as our side of a conflict (D208, D176)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: '只在備份的衝突裡' }, h.admin)
+		await backedUp(h, opened.id)
+		const restore = await snapshot(opened.id)
+		await writeMarker(h, opened.id, 'zh-TW')
+		moveTarget(h, 'de-DE')
+		await h.fetcher.fetchNow(h.projectId)
+		// 備份的內容在衝突的資源上是目標分支的版本，和沒有人寫過一樣。
+		await backedUp(h, opened.id)
+		await h.close()
+		await restore()
+		git(h.remote.path, 'update-ref', '-d', `refs/specdesk/change-sets/${opened.id}`)
+		const h2 = await reopen(h)
+		await loseRef(h2, opened.id)
+		expect(await lostAt(h2, opened.id)).not.toBeNull()
+		expect((await auditOf(h.projectId, 'change_set.content_lost'))[0]?.details).toMatchObject({ lostReason: 'unknown_ref' })
+	})
+
+	it('does not mark a local backup the database forgot when it holds no more than the target or a conflict with the same write (D208, D548)', async () => {
+		for (const written of [false, true]) {
+			const h = await harness()
+			const opened = await h.service.open(h.projectId, { title: '備份沒有多的' }, h.admin)
+			if (written) await writeMarker(h, opened.id, 'zh-TW')
+			await backedUp(h, opened.id)
+			const restore = await snapshot(opened.id)
+			moveTarget(h, 'de-DE')
+			await h.fetcher.fetchNow(h.projectId)
+			const chain = await backedUp(h, opened.id)
+			await h.close()
+			await restore()
+			git(h.remote.path, 'update-ref', '-d', `refs/specdesk/change-sets/${opened.id}`)
+			// 目標分支之後又前進：備份裡是比較舊的目標分支的版本。
+			moveTarget(h, 'fr-FR')
+			const h2 = await reopen(h)
+			await loseRef(h2, opened.id)
+			expect((await store.get(h.projectId, opened.id))?.backupCommit).not.toBe(chain)
+			const after = await h2.service.get(h2.projectId, opened.id, h2.admin)
+			expect(after.contentLostAt, String(written)).toBeNull()
+			expect(after.conflicts.map(item => item.path)).toEqual(written ? ['workspace.json'] : [])
+		}
+	}, HEAVY_SERVER_SUITE_TIMEOUT_MS * 2)
+
+	it('compares the local chain only when the database does not know it, and marks one it cannot read (D208)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: '備份比較舊' }, h.admin)
+		await writeMarker(h, opened.id, 'zh-TW')
+		await backedUp(h, opened.id)
+		await withoutBackups(h)
+		await writeMarker(h, opened.id, 'ja-JP')
+		git(h.remote.path, 'update-ref', '-d', `refs/specdesk/change-sets/${opened.id}`)
+		// 備份鏈是資料庫記的那一個，只是比之後的寫入舊：資料庫記的 head 還在，沒有東西丟失。
+		await loseRef(h, opened.id)
+		expect(await h.service.get(h.projectId, opened.id, h.admin)).toMatchObject({ changedPaths: ['workspace.json'], contentLostAt: null })
+		const unreadable = git(h.clone, '-c', 'user.name=t', '-c', 'user.email=t@example.test', 'commit-tree', `refs/specdesk/change-sets/${opened.id}^{tree}`, '-m', 'no trailers').trim()
+		git(h.clone, 'update-ref', `refs/specdesk/backups/${opened.id}`, unreadable)
+		await loseRef(h, opened.id)
+		expect(await lostAt(h, opened.id)).not.toBeNull()
+	})
+
+	it('marks the content lost when its own backup reads as malformed, even when the database knows of no write (D208, D548)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: '備份壞掉' }, h.admin)
+		await backedUp(h, opened.id)
+		await withoutBackups(h)
+		const malformed = git(h.remote.path, 'commit-tree', `${git(h.remote.path, 'rev-parse', 'main').trim()}^{tree}`, '-m', 'no trailers').trim()
+		git(h.remote.path, 'update-ref', `refs/specdesk/change-sets/${opened.id}`, malformed)
+		await database.db.updateTable('change_sets').set({ backup_commit: malformed }).where('id', '=', opened.id).execute()
+		rewriteTarget(h)
+		await lose(h, 'everything')
+		expect(await lostAt(h, opened.id)).not.toBeNull()
+		expect((await auditOf(h.projectId, 'change_set.content_lost'))[0]?.details).toMatchObject({ lostReason: 'malformed_backup' })
+	})
+
+	it('does not say the content is back at the target version when the write the database knows is still there (D208)', async () => {
+		const h = await harness()
+		await withoutBackups(h)
+		const opened = await h.service.open(h.projectId, { title: '還有前一次寫入' }, h.admin)
+		await writeMarker(h, opened.id, 'zh-TW')
+		const restore = await snapshot(opened.id)
+		await writeMarker(h, opened.id, 'ja-JP')
+		await h.registry.unload(h.projectId)
+		await restore()
+		git(h.clone, 'update-ref', '-d', `refs/specdesk/change-sets/${opened.id}`)
+		await quietly(async () => { await h.fetcher.fetchNow(h.projectId) })
+		expect(await h.service.get(h.projectId, opened.id, h.admin)).toMatchObject({ changedPaths: ['workspace.json'], contentLostAt: expect.any(String), contentResetAt: null })
+		expect((await auditOf(h.projectId, 'change_set.content_lost'))[0]?.details).toMatchObject({ lostReason: 'unknown_writer', source: 'salvage' })
 	})
 
 	it('only trusts events that say nothing was written, not older ones that do not say (D548, D543)', async () => {
