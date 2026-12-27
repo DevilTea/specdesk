@@ -60,7 +60,7 @@ export const M=[
  ['§1.3','時間被期限擋住時，不能沒有人做事','',[["if(!s.$half&&(s.$last||(watch&&atoms.length)))push","if(false)push"]],[Q(93)]],
  ['§1.5','兩個條件給同一個失敗，一個確定不通過就算確定','',[["v=TOP;dim.add(i)}","v=TOP}"]],[Q(93)]],
  ['§1.5','決策表另一列給同一個結果、讀到不知道，還算確定','',[["if(un||to===undefined||may.size)","may.delete(to);if(un||to===undefined||may.size)"]],[Q(93)]],
- ['§5.1','主體由操作建立時，不看門檻','',[["miss=q.subjProbes.filter(p=>!hits?.includes(p))","miss=q.allBorn?[]:q.subjProbes.filter(p=>!hits?.includes(p))"]],[Q(93)]],
+ ['§5.1','主體由操作建立時，不看門檻','',[["miss=q.more?q.subjProbes.filter(p=>!hits?.includes(p)):[]","miss=q.allBorn?[]:q.subjProbes.filter(p=>!hits?.includes(p))"]],[Q(93)]],
  // ---- 2026-12-27 對照找到、已經修好的
  ['§3.2','不知道主體是不是都有了，還當成一定建立得了','',[["const canMake=(c,w,s,p,R,absent)=>{","const canMake=(c,w,s,p,R,absent)=>{return true;"]],[Q(94)]],
  ['§5.1','先少放資料時，建立的主體是不是已經有了當成知道','',[["w.inst[newS]==='*':!types.includes(newS))","w.inst[newS]==='*':false)"]],[[94001,500]]],
@@ -82,6 +82,7 @@ export const M=[
  ['§5.1','和設定加一這種算出來的數比，也不算限定','',[["if(v===undefined)ok=false;else K.push(v)","if(v===undefined)ok=ok&&y.args.some(z=>z.op==='add'&&!z.args.some(me));else K.push(v)"]],[[295001,1000]]],
  ['§1.2','沒有放進來的帳號，當成不存在','',[["rest=many&&duties.length?","rest=false?"]],[[295001,1000]]],
  ['§1.2','沒有放進來的帳號，當成不知道在什麼狀態','',[["w.onlyMay&&still(n)?","false?"]],[[1801,10]],1],
+ ['§2','for 列了指出主體的名詞，主張沒讀它的資料就不等它存在','',[["for(const S of byFor)about.add(S)\n","\n"]],[[295001,1000]]],
  ['§1.2','沒有名詞指出來的主體，當成只有放進來的那幾個','',[["away=on.filter(S=>!born.has(S)&&","away=on.filter(S=>S[0]==='N'&&!born.has(S)&&"]],[[301,100]],1],
  ['§5.3','沒有放進來的主體，沒寫一開始是多少的，當成和放進來的那一個一樣','',[["parse(T(n),D.nouns[n].initial):TOP:TOP;","parse(T(n),D.nouns[n].initial):TOP:w.onlyMay?s[n]:TOP;"]],[[295001,1000]]],
  ['§1.2','「沒有」也算一個主體','',[["named=n=>[","named=n=>false&&["]],[[295001,1000]]],
