@@ -458,6 +458,86 @@ describe('a target branch where some inputs have no value (D539)', () => {
 	}, 60_000)
 })
 
+describe('a property or an assume that reads the output of a decision table (D542)', () => {
+	/** `count` 到 4 是 name、不能改；5 以上是 plain、可以改。`both` 時 5 以上改成 name，兩個就會一起出現。 */
+	const table = (kind: 'apart' | 'both' | 'gap') => ({ key: 'pick', inputs: ['count'], outputs: [{ key: 'by', type: { type: 'enum', values: ['name', 'plain'] } }, { key: 'edit', type: { type: 'boolean' } }], hitPolicy: 'unique', rules: [
+		{ key: 'low', when: { count: { lte: '4' } }, then: { by: 'name', edit: false } },
+		...(kind === 'gap' ? [] : [{ key: 'high', when: { count: { gte: '5' } }, then: { by: kind === 'both' ? 'name' : 'plain', edit: true } }]),
+	] })
+	const isName = op('eq', { output: 'pick.by' }, { literal: { type: 'enum', value: 'name' } })
+	const canEdit = op('eq', { output: 'pick.edit' }, { literal: { type: 'boolean', value: true } })
+	const pick = (kind: 'apart' | 'both' | 'gap') => rule('tmp:pick', { decisionTable: table(kind) })
+	const property = (holds: unknown) => rule('tmp:p', { expression: { properties: { never: { holds } } } })
+	const NEVER = op('not', op('all', isName, canEdit))
+	/** 改 5 以上的那一條；從缺口補上時整張表重寫。 */
+	const to = (kind: 'both' | 'apart'): Change => ({ kind: 'rule', alias: 'tmp:pick', data: data => ({ ...data, decisionTable: table(kind) }) })
+	const lamp: SemanticOperation = { op: 'create', kind: 'lifecycle', alias: 'tmp:lamp', data: keyViewOf({ subject: { title: '燈', summary: '開關燈' }, model: { kind: 'fsm', id: 'lamp', initial: 'off', states: { off: { on: { turnOn: 'on' } }, on: { on: { turnOff: 'off' } } } } } as never) }
+	const lit = rule('tmp:lit', { anchors: [{ lifecycleId: 'tmp:lamp', state: 'on', kind: 'invariant', predicate: 'locked', assume: isName }], expression: { predicates: { locked: { predicate: op('not', canEdit) } } } })
+	const CLAIMS = [
+		['a property', 'property.counterexample', [property(NEVER)]],
+		['an anchor with an assume', 'anchor.assume_counterexample', [lamp, lit]],
+	] as const
+
+	it.each(CLAIMS)('does not block outputs the table never gives together: %s', async (_, __, claim) => {
+		const indexes = await sides([pick('apart'), ...claim], [{ kind: 'rule', alias: 'tmp:pick', data: data => ({ ...data, statement: '換過。' }) }])
+		expect(await contradictions(indexes.result)).toEqual([])
+		expect((await merged(indexes)).contradictions).toEqual([])
+	}, 60_000)
+
+	it.each(CLAIMS)('blocks when the table starts to give them, and not when it did on the target branch: %s', async (_, code, claim) => {
+		const broken = await sides([pick('apart'), ...claim], [to('both')])
+		expect(await origins(broken)).toEqual([[code, 'new']])
+		expect((await merged(broken)).contradictions.map(item => item.code)).toEqual([code])
+		// 目標分支的表同一組輸入也給這兩個值；改的是別的規則。
+		const before = await sides([pick('both'), ...claim], [{ kind: 'rule', alias: 'tmp:pick', data: data => ({ ...data, statement: '換過。' }) }])
+		expect(await origins(before)).toEqual([[code, 'before']])
+		expect((await merged(before)).contradictions).toEqual([])
+	}, 60_000)
+
+	it.each<readonly [string, string, (most: string) => Data, readonly SemanticOperation[]]>([
+		['a property', 'property.counterexample', most => ({ expression: { properties: { never: { holds: op('lt', { output: 'both.n' }, int(most)) } } } }), []],
+		['an anchor with an assume', 'anchor.assume_counterexample', most => ({ anchors: [{ lifecycleId: 'tmp:lamp', state: 'on', kind: 'invariant', predicate: 'low', assume: op('gte', { output: 'both.n' }, int('0')) }], expression: { predicates: { low: { predicate: op('lt', { output: 'both.n' }, int(most)) } } } }), [lamp]],
+	])('blocks a real one behind states that are never reached together (D355): %s', async (_, code, claim, more) => {
+		// 兩個開關只能一起切換；5 走不到，一起開的時候是 2。
+		const pair = { op: 'create', kind: 'lifecycle', alias: 'tmp:pair', data: keyViewOf({ subject: { title: '一對開關', summary: '一起切換。' }, model: { kind: 'composition', id: 'pair', defs: { toggle: { kind: 'fsm', id: 'toggle', initial: 'off', states: { off: { on: { flip: 'on' } }, on: { on: { flip: 'off' } } } } }, members: { left: 'toggle', right: 'toggle' }, events: { flipBoth: [{ member: 'left', event: 'flip' }, { member: 'right', event: 'flip' }] } } } as never) } as unknown as SemanticOperation
+		const both = rule('tmp:both', { decisionTable: { key: 'both', inputs: ['left', 'right'].map(member => ({ lifecycleId: 'tmp:pair', member: [member] })), outputs: [{ key: 'n', type: range('9') }], hitPolicy: 'first', rules: [{ key: 'odd', when: { left: 'on', right: 'off' }, then: { n: '5' } }, { key: 'on', when: { left: 'on' }, then: { n: '2' } }, { key: 'rest', when: {}, then: { n: '0' } }] } })
+		const change = (most: string): Change => ({ kind: 'rule', alias: 'tmp:p', data: (data, ids) => {
+			const { anchors, ...rest } = claim(most)
+			return { ...data, ...rest, ...(anchors ? { anchors: (anchors as Data[]).map(item => ({ ...item, lifecycleId: ids['tmp:lamp'] })) } : {}) }
+		} })
+		const broken = await sides([pair, both, ...more, rule('tmp:p', claim('9'))], [change('2')])
+		expect((await merged(broken)).contradictions.map(item => item.code)).toEqual([code])
+		const fine = await sides([pair, both, ...more, rule('tmp:p', claim('9'))], [change('5')])
+		expect(await contradictions(fine.result)).toEqual([])
+		expect((await merged(fine)).contradictions).toEqual([])
+	}, 60_000)
+
+	it('replays on a table too large to write out', async () => {
+		const large = (first: string) => rule('tmp:large', { decisionTable: { key: 'large', inputs: ['wide'], outputs: [{ key: 'n', type: range('999') }], hitPolicy: 'unique', rules: Array.from({ length: 700 }, (_, at) => ({ key: `r${at}`, when: { wide: String(at) }, then: { n: at === 0 ? first : String(at) } })) } })
+		const claim = rule('tmp:p', { expression: { properties: { never: { holds: op('gte', { output: 'large.n' }, int('1')) } } } })
+		const wide = noun('wide', range('699'))
+		const said = { kind: 'rule', alias: 'tmp:large', data: (data: Data) => ({ ...data, statement: '換過。' }) } as const
+		expect(await origins(await sides([wide, large('0'), claim], [said]))).toEqual([['property.counterexample', 'before']])
+		expect(await origins(await sides([wide, large('1'), claim], [{ kind: 'rule', alias: 'tmp:large', data: data => ({ ...data, decisionTable: (large('0') as unknown as { data: Data }).data.decisionTable }) }]))).toEqual([['property.counterexample', 'new']])
+	}, 60_000)
+
+	it.each(CLAIMS)('blocks when a gap of the table is filled with them: the rest was checked there: %s', async (_, code, claim) => {
+		const indexes = await sides([pick('gap'), ...claim], [to('both')])
+		const before = (await validateDerivedIndex(indexes.base)).filter(item => item.kind === 'checkIncomplete' && item.sampling)
+		expect(before.map(item => item.sampling!.settled)).toEqual([true])
+		expect(await origins(indexes)).toEqual([[code, 'unknown']])
+		expect((await merged(indexes)).contradictions.map(item => item.code)).toEqual([code])
+	}, 60_000)
+
+	it('replays the second inputs with the table of the target branch', async () => {
+		const next = { count: op('min', op('add', COUNT, int('1')), int('9')) }
+		const claim = rule('tmp:p', { expression: { properties: { stays: { followUp: next, holds: op('any', op('not', isName), op('eq', { output: 'pick.by', run: 'followUp' }, { literal: { type: 'enum', value: 'name' } })) } } } })
+		// 目標分支每一個 `count` 都是 name；分開之後 4 的下一個是 plain。
+		expect(await origins(await sides([pick('both'), claim], [to('apart')]))).toEqual([['property.counterexample', 'new']])
+		expect(await origins(await sides([pick('apart'), claim], [{ kind: 'rule', alias: 'tmp:p', data: data => ({ ...edited('properties', item => item)(data), statement: '換過。' }) }]))).toEqual([['property.counterexample', 'before']])
+	}, 60_000)
+})
+
 describe('a contradiction that needs a value which only the other effect reads (#355)', () => {
 	const RANGE = range('40000')
 	const [NEXT, LIM] = [{ noun: 'next' }, { noun: 'lim' }]
