@@ -21,6 +21,7 @@ import { matchesAnyBranchPattern } from '../../platform/workspace/branch-pattern
 import { REVIEW_ARCHIVE_SETTING_LIMITS, reviewArchiveSettingsOf } from '../../platform/workspace/settings'
 import { CREDENTIAL_FAILURES, fetchFailureCategory, type FetchOutcome } from './fetcher'
 import type { ProjectGitLock } from './git-lock'
+import { KeyedQueue } from './keyed-queue'
 import { projectDataLayout } from './layout'
 import { explicitRejection, type MergeService } from './merge'
 import { parseStoredRemote, type RemoteParseContext } from './setup'
@@ -108,6 +109,8 @@ export type ReviewArchiver = Readonly<{
 	cleanupObjects(projectId: string): Promise<'done' | 'busy'>
 	/** 實例守衛完成後開始排程。 */
 	start(ready?: Promise<void>): void
+	/** 開始關閉（同步）：不再開始新的歸檔。 */
+	beginClose(): void
 	close(): Promise<void>
 }>
 
@@ -284,7 +287,7 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 	/** 正在進行的歸檔的標記（D297）。 */
 	const activeClaims = new Set<string>()
 	/** 每個專案的歸檔和刪 blob 的鎖（D297）。 */
-	const objectLocks = new Map<string, Promise<unknown>>()
+	const objectLocks = new KeyedQueue('the review archive of project')
 	/** 正在歸檔（含排隊等鎖）的專案：這時候請求的路徑不等鎖，由歸檔自己刪。 */
 	const archiving = new Map<string, number>()
 	/** 設定讀不到而跳過、已經記過 log 的那一天（UTC 的日序）。 */
@@ -702,16 +705,8 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 	}
 
 	/** 同一個專案的歸檔和刪 blob 依序執行（程序內的鎖）。 */
-	async function exclusiveObjects<T>(projectId: string, work: () => Promise<T>): Promise<T> {
-		const previous = objectLocks.get(projectId) ?? Promise.resolve()
-		const current = previous.catch(() => undefined).then(work)
-		objectLocks.set(projectId, current)
-		try {
-			return await current
-		}
-		finally {
-			if (objectLocks.get(projectId) === current) objectLocks.delete(projectId)
-		}
+	function exclusiveObjects<T>(projectId: string, work: () => Promise<T>): Promise<T> {
+		return objectLocks.run(projectId, work)
 	}
 
 	/**
@@ -832,6 +827,12 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 		timer.unref?.()
 	}
 
+	function beginClose(): void {
+		closed = true
+		if (timer !== undefined) clearTimeout(timer)
+		timer = undefined
+	}
+
 	return Object.freeze({
 		runProject,
 		archiveFinalizedThreads,
@@ -853,10 +854,9 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 				schedule()
 			}, () => {})
 		},
+		beginClose,
 		async close() {
-			closed = true
-			if (timer !== undefined) clearTimeout(timer)
-			timer = undefined
+			beginClose()
 			await running
 		},
 	})

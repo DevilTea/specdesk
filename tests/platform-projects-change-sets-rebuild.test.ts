@@ -482,7 +482,12 @@ describe.each(TEST_DATABASE_KINDS)('rebuilding change sets from their backups on
 		const restart = async () => {
 			await h.registry.unload(h.projectId)
 			h.holder.merges = h.makeMerges()
-			await quietly(() => h.holder.merges!.recoverOnStartup())
+			await quietly(async () => {
+				await h.holder.merges!.recoverOnStartup()
+				// 變更集的補齊和重建在 fetch 佇列外面做（D544），啟動的復原不等它：等它做完再檢查。
+				await h.fetcher.stopFetch(h.projectId)
+				h.fetcher.resumeFetch(h.projectId)
+			})
 		}
 		/** 已經 merge：直接標成已 merge，沒有重建過，核准沒有作廢過。 */
 		const merged = async () => {

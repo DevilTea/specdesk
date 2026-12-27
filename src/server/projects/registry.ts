@@ -105,6 +105,6 @@ export function createProjectRuntimeRegistry(options: ProjectRuntimeRegistryOpti
 	})
 }
 
-function closedError(): ProjectRuntimeError {
+export function closedError(): ProjectRuntimeError {
 	return new ProjectRuntimeError('project.runtime_closed', 'The project runtime has been closed.')
 }

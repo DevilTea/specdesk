@@ -1,6 +1,6 @@
 import { getPlatformConfig } from '../../src/platform/config'
 import { INSTANCE_LEASE_HEARTBEAT_MS, INSTANCE_LEASE_TTL_MS, InstanceGuardError, releaseDataDirectoryGuard, startInstanceGuard, startInstanceGuardRetrying, type InstanceGuardStartOptions } from '../../src/platform/instance-guard'
-import { runServerShutdown, onServerShutdown } from '../../src/server/shutdown'
+import { runServerShutdown, onServerShutdown, stopOnSignals } from '../../src/server/shutdown'
 import { diagnostics } from '../../src/logging/diagnostics'
 
 /**
@@ -18,7 +18,7 @@ const DEV_RELOAD_RETRY_MS = INSTANCE_LEASE_TTL_MS + INSTANCE_LEASE_HEARTBEAT_MS
  * 不 listen、不開資料庫、不碰任何專案。資料庫租約在 `03-database.ts` 的 migration 之前取得。
  *
  * - 這裡註冊唯一的 `close` hook，依後進先出的順序執行各 plugin 登記的關閉工作（`src/server/shutdown.ts`）：
- *   專案 runtime → 資料庫租約 → 資料庫 → 資料目錄。
+ *   專案 runtime → 資料庫租約 → 資料庫 → 資料目錄。收到停止訊號的當下先停掉正在算和正在等的工作（`stopOnSignals`）。
  * - 執行中失去資料庫租約（被其他實例接手，或太久沒續約成功）時立刻以狀態碼 2 結束，不執行關閉工作：
  *   其他實例可能已經在寫入，這個實例不能再寫任何東西。資料目錄的鎖由作業系統在程序結束時釋放。
  * - `nuxt dev`（`import.meta.dev`）一樣取得兩部分。Nitro 的開發伺服器重新載入時，新的 worker 在舊的 worker
@@ -30,6 +30,8 @@ const DEV_RELOAD_RETRY_MS = INSTANCE_LEASE_TTL_MS + INSTANCE_LEASE_HEARTBEAT_MS
 export default defineNitroPlugin((nitroApp) => {
 	if (import.meta.prerender) return
 	nitroApp.hooks.hook('close', () => runServerShutdown())
+	// `nuxt dev` 的 worker 由 Nitro 的開發伺服器關閉，不走停止訊號。
+	if (!import.meta.dev) stopOnSignals()
 	const config = getPlatformConfig()
 	const options: InstanceGuardStartOptions = {
 		dataDirectory: config.home,

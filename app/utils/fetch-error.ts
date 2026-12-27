@@ -27,8 +27,8 @@ export type FetchErrorDetails = Readonly<{
 	/** Domain status reported in the body (e.g. 'conflict', 'blocked', 'failed'). */
 	status?: string
 	/**
-	 * The server was momentarily busy (`503 persistence.busy`): nothing was read or changed and the
-	 * same request can simply be tried again.
+	 * The server was momentarily busy (`503 persistence.busy`) or shutting down while it answered a read
+	 * (`503 project.runtime_closed`): nothing was changed and the same request can simply be tried again.
 	 */
 	transient?: boolean
 	/**

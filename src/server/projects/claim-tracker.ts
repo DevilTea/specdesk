@@ -51,7 +51,7 @@ export function createClaimTracker(options: ClaimTrackerOptions): ClaimTracker {
 		catch (error) {
 			// 關閉了，或 Git 資料暫時讀不到：之後的同步、validate 或 merge 會再要。
 			releaseClaims(changeSetOwner(id))
-			if (!(error instanceof ChangeSetError)) log.warn(`specdesk: could not queue the checks of change set ${id}: ${error instanceof Error ? error.message : String(error)}`)
+			if (!stopped && !(error instanceof ChangeSetError)) log.warn(`specdesk: could not queue the checks of change set ${id}: ${error instanceof Error ? error.message : String(error)}`)
 		}
 	}
 

@@ -1,3 +1,5 @@
+import { LOCK_WAIT_LIMIT_MS, lockWaitExpired } from './keyed-queue'
+
 /**
  * 專案寫入的閘門（P0-06）：請求一開始檢查過專案狀態，寫入可能在那之後很久才發生（例如 body 慢慢送來）。為了讓
  * 封存（29 §7、D185 的「設成唯讀」）之後一定沒有寫入落地：
@@ -10,6 +12,8 @@
  *
  * 閘門在程序內（以專案為單位的讀寫鎖，寫者優先）；伺服器是單一實例（D191、D194），CLI 不寫 Workspace 內容
  * （D193）。
+ *
+ * 等的時間有上限（`keyed-queue.ts` 的 `LOCK_WAIT_LIMIT_MS`）：超過就離開隊伍、丟出 `persistence.lock_busy`，`run` 不會執行。
  */
 export interface ProjectWriteGate {
 	shared<T>(projectId: string, run: () => Promise<T>): Promise<T>
@@ -19,7 +23,9 @@ export interface ProjectWriteGate {
 type Waiter = { exclusive: boolean; resolve: () => void }
 type Lock = { readers: number; writer: boolean; waiters: Waiter[] }
 
-export function createProjectWriteGate(): ProjectWriteGate {
+export function createProjectWriteGate(options: Readonly<{ what?: string; waitMs?: number }> = {}): ProjectWriteGate {
+	const what = options.what ?? 'the write gate of project'
+	const waitMs = options.waitMs ?? LOCK_WAIT_LIMIT_MS
 	const locks = new Map<string, Lock>()
 	const lockOf = (projectId: string): Lock => {
 		let lock = locks.get(projectId)
@@ -47,7 +53,22 @@ export function createProjectWriteGate(): ProjectWriteGate {
 		const lock = lockOf(projectId)
 		// 寫者優先：已經有人在等時排在後面，封存不會被源源不絕的寫入餓死。
 		if (lock.waiters.length === 0 && free(lock, exclusive)) take(lock, exclusive)
-		else await new Promise<void>(resolve => lock.waiters.push({ exclusive, resolve }))
+		else {
+			await new Promise<void>((resolve, reject) => {
+				const waiter: Waiter = { exclusive, resolve: () => {
+					clearTimeout(timer)
+					resolve()
+				} }
+				const timer = setTimeout(() => {
+					lock.waiters.splice(lock.waiters.indexOf(waiter), 1)
+					reject(lockWaitExpired(what, projectId, waitMs))
+					// 離開的可能是擋在前面的寫者：後面等的重新看一次。
+					drain(projectId, lock)
+				}, waitMs)
+				timer.unref()
+				lock.waiters.push(waiter)
+			})
+		}
 		try {
 			return await run()
 		}
