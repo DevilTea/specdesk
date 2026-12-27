@@ -142,7 +142,7 @@ export function operationValue(index: DerivedIndex, id: string): string | undefi
 		kind: 'operation',
 		deleted: resource.deleted,
 		params: data.params,
-		outcomes: operationOutcomes(data).map(outcome => ({ id: outcome.id, key: outcome.key, code: outcome.code, kind: outcome.kind, source: outcome.source, changes: outcome.changes, returns: outcome.returns, choices: outcome.choices, events: outcome.events, creates: outcome.creates })),
+		outcomes: operationOutcomes(data).map(outcome => ({ id: outcome.id, key: outcome.key, code: outcome.code, kind: outcome.kind, source: outcome.source, changes: outcome.changes, returns: outcome.returns, choices: outcome.choices, events: outcome.events, creates: outcome.creates, whenExists: outcome.whenExists })),
 	})
 }
 

@@ -34,6 +34,8 @@ import { readsStateOf, type StatefulSource } from './state-values'
  *   「好幾個不可用」（D494、D493 (2) 之後的推得）。
  * - **事件在可達的快照不可用又沒有 `whenUnavailable`**（{@link operationAvailabilityFindings}，D463 (3)）：未完成，報在操作的那個事件上。同樣依序判斷（D494）：
  *   從每個可達的快照照 `events` 的順序走，走到這個事件時不可用才報。同一個結果 `creates` 這份 Lifecycle 時從初始狀態開始走（D493 (3)），不看其他可達的快照。
+ * - **要建立的主體已經有了**（`whenExists`，17 §1.4 第 3 點、D557 (4)）：在事件不可用換完之後才看。一次呼叫看不出那一個是不是已經有了，兩種都可能，所以 {@link resolveUnavailable} 不換；
+ *   哪些結果可能因此變成別的由 {@link creatorsOf}、{@link leadsTo} 說。推出的 guard 不用看：換成的結果不觸發事件，區域只會少，不會多。
  */
 
 /** 可達的一個快照：狀態 key（編譯名稱）、葉子狀態，以及每個可用的公開事件（元素 ID）走到的快照（列的位置）。 */
@@ -217,6 +219,19 @@ export function replacementsFrom(operation: WorldOperation, starts: Iterable<str
 		for (const event of outcome.events ?? []) if (event.whenUnavailable !== undefined) queue.push(event.whenUnavailable)
 	}
 	return found
+}
+
+/** 換掉之後會因為要建立的主體已經有了、再換成這個結果的結果（寫了 `whenExists` 指到它，17 §1.4 第 3 點）。 */
+export function creatorsOf(operation: WorldOperation, outcome: string): readonly string[] {
+	return operation.outcomes.filter(item => item.whenExists === outcome && item.id !== outcome).map(item => item.id)
+}
+
+/**
+ * 從 `start` 出發可不可能最後是 `target`：照 `whenUnavailable` 走得到它，或走得到一個 `whenExists` 指到它的結果。主體已經有了只換一次（17 §1.4 第 3 點），所以 `whenExists` 不接著往下走。
+ */
+export function leadsTo(operation: WorldOperation, start: string, target: string): boolean {
+	const reached = replacementsFrom(operation, [start])
+	return reached.has(target) || creatorsOf(operation, target).some(id => reached.has(id))
 }
 
 /**

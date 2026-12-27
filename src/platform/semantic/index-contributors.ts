@@ -36,6 +36,7 @@ import { lifecycleTriggers, operationAvailabilityFindings, operationHasCondition
 import { rankTieFindings } from './rank-ties'
 import { replaceable } from './list-map'
 import { choiceCheckFindings } from './choice-checks'
+import { createsFindings } from './operation-creates'
 import { effectResultFindings } from './effect-results'
 import { choiceAnchorFindings, choiceFindings, nounsReadByAnchor, unpickedByEffect, unsourcedNouns } from './operation-choices'
 import { effectConflictFindings, effectValueFindings, invariantProofFindings } from './operation-conclusions'
@@ -352,6 +353,8 @@ async function checkOperation(resource: IndexedResource, index: DerivedIndex, co
 		for (const finding of operationAvailabilityFindings(indexWorld(index), resource.id)) found.push({ ...finding, file: resource.file, node: resource.id })
 		// 別的操作改了這個操作回傳的名詞，或反過來（D515，`operation-returns.ts`）。
 		for (const finding of [...returnedElsewhereFindings(indexWorld(index), resource.id), ...computedParamFindings(indexWorld(index), resource.id)]) found.push({ ...finding, file: resource.file, node: resource.id })
+		// `creates` 建立的是哪一個主體、`whenExists`（17 §1.2、§1.4，`operation-creates.ts`）。
+		for (const finding of createsFindings(indexWorld(index), resource.id)) found.push({ ...finding, file: resource.file, node: resource.id })
 		// 系統自己挑的值（D524，`operation-choices.ts`）。
 		for (const finding of choiceFindings(indexWorld(index), resource.id)) found.push({ ...finding, file: resource.file, node: resource.id })
 		// 列在 `changes`、`returns`、沒有寫怎麼算的名詞（`operation-returns.ts`）。
@@ -1143,6 +1146,8 @@ export const LIFECYCLE_INDEX_CONTRIBUTOR: IndexContributor = Object.freeze({
 	// 條件事件沒有 condition Rule（P1-18，11 §7.3、§7.4，D232、D241）：要看錨定它的 Rule。
 	checksReferrers: true,
 	targetReferrerKinds: PER_TARGET_REFERRERS,
+	// 操作的 `creates` 讀到它的 `per` 指到的名詞（`operation-creates.ts` 的訊息）。
+	followedRelations: [LIFECYCLE_PER_RELATION],
 	check: async (resource: IndexedResource, index: DerivedIndex, context: ValidationContext) => [...perFindings(indexWorld(index), 'lifecycle', resource.data.per, id => index.resolveTarget(id)[0]).map(finding => ({ ...finding, level: resource.deleted ? 'warning' as const : 'error' as const, file: resource.file, node: resource.id })), ...conditionEventFindings(resource, index, event => triggeringOperations(index, resource.id, event)), ...await lifecycleCheckFindings(resource, index, context)],
 })
 

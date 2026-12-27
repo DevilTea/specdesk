@@ -47,9 +47,13 @@ export async function refusedState(cleanup: string[], operations: readonly Seman
 	return refusalOf(write(engine, operations))
 }
 
-/** 整個 Workspace 的診斷，順便確認每個檔案各自驗證（寫入時的回應）的答案一樣。 */
-export async function findings({ engine }: StateSpace): Promise<readonly ValidationDiagnostic[]> {
+/**
+ * 整個 Workspace 的診斷，順便確認每個檔案各自驗證（寫入時的回應）的答案一樣。`whole` 不比各自驗證：只有一個操作觸發事件、那個結果又沒有 Rule 給出時，Lifecycle 的
+ * `lifecycle.state_unreachable_under_guards` 本來就只有整個驗證時才報（和狀態模型無關，加上這些欄位之前也是）。
+ */
+export async function findings({ engine }: StateSpace, options?: Readonly<{ whole: true }>): Promise<readonly ValidationDiagnostic[]> {
 	const full = await validate(engine)
+	if (options?.whole) return full
 	for (const file of new Set((await indexOf(engine)).resources.map(item => item.file))) {
 		clearFocusedCache()
 		expect(await engine.withReadLock(() => validateResources(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX, [file])), file).toEqual(full.filter(item => item.file === file))

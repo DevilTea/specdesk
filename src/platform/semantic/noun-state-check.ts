@@ -27,6 +27,12 @@ export function isStoredNoun(world: ExpressionWorld, noun: WorldNoun): boolean {
 	return nounUses(world).changes.has(noun.id) || Object.hasOwn(noun.data, INITIAL_FIELD) || Object.hasOwn(noun.data, OUTSIDE_FIELD)
 }
 
+/** 訊息裡怎麼稱呼一份 Lifecycle：主體的名稱（它沒有整個 Workspace 的 `key`），讀不到時是 ID。 */
+export function lifecycleName(world: ExpressionWorld, id: string): string {
+	const title = world.lifecycle(id)?.model?.doc.subject.title
+	return title === undefined ? id : JSON.stringify(title)
+}
+
 /** 這份 `per` 指得對不對。`resolve` 是衍生索引的節點：種類和是不是已刪除。 */
 export function perFindings(world: ExpressionWorld, holder: 'noun' | 'lifecycle', per: unknown, resolve: (id: string) => Readonly<{ kind: string; deleted: boolean }> | undefined): readonly NounStateFinding[] {
 	const target = perTarget(per)
@@ -36,7 +42,7 @@ export function perFindings(world: ExpressionWorld, holder: 'noun' | 'lifecycle'
 	const at = { path: target.path, target: target.id }
 	if (node?.kind !== target.kind) return [{ code: `${holder}.per_target_missing`, message: `per names ${target.id}, ${node ? `a ${node.kind}, not a ${wanted}` : 'which does not exist'}. Name the ${wanted} that says whose data this is, or write "system" when the whole system has only one (17 §1.1).`, ...at }]
 	const noun = target.kind === 'noun' ? world.noun(target.id) : undefined
-	const shown = noun ? world.keyOf(noun.id) ?? noun.id : target.id
+	const shown = noun ? world.keyOf(noun.id) ?? noun.id : lifecycleName(world, target.id)
 	if (node.deleted) return [{ code: `${holder}.per_deleted`, message: `per names the ${wanted} ${shown}, which is deleted: restore it, or name another one (17 §1.1).`, ...at }]
 	if (noun && isStoredNoun(world, noun)) {
 		const changing = nounUses(world).changes.get(noun.id)
