@@ -145,7 +145,8 @@ import type { ProjectWriteGate } from './write-gate'
  *   寫入序號比採用的備份推出去時大（最後的寫入沒推上去）時標成內容丟失；只有沒有衝突的同步不算。原本的 worktree 還在時
  *   （clone 壞掉的情況）連同交易日誌搬到 `salvage/`，先復原日誌，再照它自己的 base 算出差異 replay 進重建的變更集（23 §6）；
  *   其中沒有 commit 的變更照 23 §5 第 5 點用進行中的寫入者當下的權限重新檢查，不通過就留在原地、記進操作紀錄。
- *   重建在變更集的鎖和寫入閘門裡進行，封存之後不重建。
+ *   重建在變更集的鎖和寫入閘門裡進行，封存之後不重建；merge 結果不明的變更集等結果確定才重建（D541）。備份裡有資料庫不知道的
+ *   寫入時，寫入者加進寫入紀錄（D541，{@link recordBackupAuthors}）。
  * - 資料目錄比資料庫舊（例如從比較舊的備份還原）：不倒退。本機的 ref 比資料庫記的 head 舊時，本機的資料搬到旁邊保留，
  *   改從遠端備份重建；資料庫沒有的變更集，worktree 和 ref 也搬到旁邊保留（23 §6〔推得〕）。
  * - 新的服務（資料庫也遺失，或在同一個 repo 建立新專案）：{@link ChangeSetService.listBackups} 列出遠端的備份（一次最多讀
@@ -953,7 +954,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 	}
 
 	function unavailable(): ChangeSetError {
-		return new ChangeSetError('change_set.unavailable', 'The change set\'s Git data is missing (for example after the data directory was lost); it is restored from its remote backup after the next fetch.')
+		return new ChangeSetError('change_set.unavailable', 'The change set\'s Git data is missing (for example after the data directory was lost); it is restored from its remote backup after the next fetch, or once the result of its merge is known if that is still unknown.')
 	}
 
 	/** worktree 在、而且是有效的 worktree；不然照 ref 重建。ref 也不見時丟出 `change_set.unavailable`。 */
@@ -1138,7 +1139,9 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 	 * 2. HEAD 和 ref 不同（其他情況）：同步已經移動 ref、worktree 還沒換，照 ref 重設 worktree；
 	 * 3. worktree 有還沒 commit 的變更（引擎寫完就崩潰）：照進行中的寫入找出寫入者，照實際改到的資源推出分類、用他現在的
 	 *    權限重新檢查，通過才補 commit（23 §5.5）；沒有權限、或不知道是誰寫的，就丟掉、記進操作紀錄；
-	 * 4. ref 或 base 和資料庫不同：照 Git 改正資料庫（只會往前），補上資料庫還沒記到的衝突，寫入序號加一（D182）。
+	 * 4. ref 或 base 和資料庫不同：照 Git 改正資料庫（只會往前），補上資料庫還沒記到的衝突，寫入序號加一（D182）。本機最後一個
+	 *    備份的寫入序號比資料庫大時，資料庫是比較舊的，備份列出的寫入者先加進寫入紀錄（D541，{@link recordBackupAuthors}），
+	 *    寫入序號從備份的接下去。
 	 */
 	async function reconcile(projectId: string, id: string, engine: FileNativePersistence, held = false): Promise<void> {
 		const store = await options.changeSets()
@@ -1208,7 +1211,10 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 				for (const path of conflicted) pending.push(conflictEntry(engine, workspacePath, path, { oursRef: conflictRef(id, n, 'ours'), oursCommit: ours, theirsCommit: base }))
 				syncCount = n
 			}
-			return { discarded, fixed: { head, base, syncCount, conflicts: pending } }
+			const chain = await resolveCommit(session, clone, backupChainRef(id))
+			const backup = chain === undefined ? undefined : parseBackupMessage((await commitTreeParentsMessage(session, clone, chain)).message)
+			if (backup?.sequence !== undefined && backup.sequence > record.writeSequence) await recordBackupAuthors(id, backup, false)
+			return { discarded, fixed: { head, base, syncCount, conflicts: pending, sequenceFloor: backup?.sequence ?? undefined } }
 		}))
 		if ('stale' in outcome && outcome.stale === true) {
 			await store.recordLocalStale(projectId, id, { localHead: outcome.localHead, databaseHead: record.headCommit, keptRef: outcome.keptRef, keptRefs: outcome.keptRefs, keptAt: outcome.keptAt, reason: 'older_than_database' })
@@ -1216,7 +1222,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		}
 		if (outcome.discarded) await store.recordDiscarded(projectId, id, { reason: outcome.discarded.reason, paths: [...outcome.discarded.paths] })
 		if (outcome.fixed) {
-			await store.recordRecovered(projectId, id, { expectedHead: record.headCommit, headCommit: outcome.fixed.head, baseCommit: outcome.fixed.base, syncCount: outcome.fixed.syncCount, conflicts: outcome.fixed.conflicts, reason: 'git and the database disagreed after an interruption' })
+			await store.recordRecovered(projectId, id, { expectedHead: record.headCommit, headCommit: outcome.fixed.head, baseCommit: outcome.fixed.base, syncCount: outcome.fixed.syncCount, conflicts: outcome.fixed.conflicts, sequenceFloor: outcome.fixed.sequenceFloor, reason: 'git and the database disagreed after an interruption' })
 			scheduleBackup(projectId, id)
 		}
 		else if (!outcome.discarded && record.pendingWriter) {
@@ -2338,14 +2344,15 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 
 	/**
 	 * 遠端有比本機新的、自己的備份（{@link flushBackup}）：本機的 ref 和 worktree 搬到旁邊保留（記進操作紀錄），變更集
-	 * 暫時無法使用，接著照遠端的備份重建（{@link rebuildMissing}）。鎖被持有時不等，下一次再試。
+	 * 暫時無法使用，接著照遠端的備份重建（{@link rebuildMissing}）。鎖被持有時不等，下一次再試。merge 結果不明時不搬，
+	 * 等結果確定（D541）；之後 fetch 會再排一次備份，走到這裡。
 	 */
 	async function adoptNewerBackup(projectId: string, id: string, remoteCommit: string): Promise<void> {
 		const done = await locks.tryRun(id, () => options.writeGate.shared(projectId, async () => {
 			if (!await stateAllows(projectId, 'changeset.manage')) return
 			const store = await options.changeSets()
 			const record = await store.get(projectId, id)
-			if (!record || record.state !== 'open') return
+			if (!record || record.state !== 'open' || record.mergePending !== null) return
 			await closeEngine(projectId, id)
 			const kept = await options.gitLock.shared(projectId, () => local(async (session) => {
 				const head = await resolveCommit(session, layoutOf(projectId).clone, changeSetRef(id))
@@ -2867,6 +2874,19 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 	}
 
 	/**
+	 * 重建採用的（或本機已經有內容的）備份裡有資料庫不知道的寫入時，把寫入者加進寫入紀錄（D541）。備份只列出寫入者、沒有分類，所以標成不知道寫過哪些分類
+	 * （`*`，算作改到的每個分類的作者，D178）。備份是資料庫記下的那一份（`recorded`）時，裡面的寫入資料庫都知道，只補整個不認得的人；
+	 * 不是時分不出哪些寫入是新的，裡面的每一個人都標，包括已經認得的。
+	 */
+	async function recordBackupAuthors(id: string, metadata: BackupMetadata, recorded: boolean): Promise<void> {
+		const store = await options.changeSets()
+		const known = recorded ? await store.authors(id) : []
+		for (const author of metadata.authors) {
+			if (!known.some(item => item.accountId === author.accountId && item.via === author.via)) await store.recordAuthors(id, author, [UNKNOWN_CATEGORY])
+		}
+	}
+
+	/**
 	 * 重建一個在 clone 裡找不到 Git 資料的開啟中變更集（呼叫端持有變更集的鎖、在寫入閘門裡；`backups` 是讀得到的遠端備份）。
 	 * 遠端的備份是不是自己的，先只看 ref 指到的 commit（23 §3 第 7 點〔推得：D87〕）：
 	 * - 是資料庫記的備份或正要推的備份：自己的；讀不到時維持「暫時無法使用」、下次再試；
@@ -2875,12 +2895,13 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 	 * 自己的備份照備份重建（只採用 Workspace 的變更、衝突照樣存在）；資料庫的寫入序號比那個備份推出去時大、資料庫的 head
 	 * 又不在備份裡時，最後的寫入沒推上去，標成內容丟失（D208；沒有衝突的同步不改寫入序號，不算）。沒有備份時內容回到目標
 	 * 分支的版本，標成內容丟失（D208）。舊的 worktree 目錄還在（clone 壞掉的情況）時搬到 `salvage/` 保留，照 {@link salvage}
-	 * 併進來。一律回到草稿、寫入序號加一（D184）。鎖住之後重新讀，已經放棄或 merge 的不重建。
+	 * 併進來。一律回到草稿、寫入序號加一（D184）。鎖住之後重新讀，已經放棄或 merge 的不重建；merge 結果不明的也不重建，等
+	 * 結果確定（D541）：內容和核准可能已經進目標分支。採用的備份裡資料庫不知道的寫入者見 {@link recordBackupAuthors}。
 	 */
 	async function rebuildOne(context: ProjectContext, projectId: string, id: string, backups: readonly FetchedBackup[]): Promise<void> {
 		const store = await options.changeSets()
 		const record = await store.get(projectId, id)
-		if (!record || record.state !== 'open') return
+		if (!record || record.state !== 'open' || record.mergePending !== null) return
 		const clone = layoutOf(projectId).clone
 		const worktree = worktreeOf(projectId, id)
 		await closeEngine(projectId, id)
@@ -2925,6 +2946,8 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			if (backup && remote) {
 				const base = await known(backup.metadata.baseCommit) ? backup.metadata.baseCommit : await known(record.baseCommit) ? record.baseCommit : target
 				if (!base) throw new ChangeSetError('change_set.target_missing', `The target branch ${record.targetBranch} of change set ${id} no longer exists.`)
+				// 建立 ref 之前先記（同 `recordAuthors`）：之後中斷時，內容已經在本機，不能少記寫入者。
+				await recordBackupAuthors(id, backup.metadata, exact)
 				let built
 				try { built = await materializeBackup(session, context, projectId, id, backup, base) }
 				finally { await deleteRef(session, clone, fetchedBackupRef(id)).catch(() => {}) }
@@ -3010,7 +3033,8 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		const clone = layoutOf(projectId).clone
 		const missing = await options.gitLock.shared(projectId, () => local(async (session) => {
 			const result: ChangeSetRecord[] = []
-			for (const record of open) if (await resolveCommit(session, clone, changeSetRef(record.id)) === undefined) result.push(record)
+			// merge 結果不明的等結果確定再重建（D541），不用讀它的備份。
+			for (const record of open) if (record.mergePending === null && await resolveCommit(session, clone, changeSetRef(record.id)) === undefined) result.push(record)
 			return result
 		}))
 		if (missing.length === 0) return
