@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { generateUuidV7 } from '../src/domain/uuid-v7'
 import { signMergeMessage } from '../src/platform/change-sets/signature'
 import { formatMergeMessage } from '../src/platform/change-sets/trailers'
-import { ChangeSetGitError, replayOnto } from '../src/platform/git/change-sets'
+import { ChangeSetGitError, matchesHistory, replayOnto } from '../src/platform/git/change-sets'
 import { combineWorkspace, findExternalCommits, gitMergeTree, planResourceMerge, withWholeAssets, workspacePathBlocked } from '../src/platform/git/branch-merge'
 import { SecretKeyring } from '../src/platform/secret-key'
 import { withGitSession } from '../src/platform/git/isolated-git'
@@ -116,8 +116,50 @@ async function history() {
 		const found = await findExternalCommits(session, dir, { target, source, workspacePath: '.specdesk', signer })
 		return [...new Set(found.flatMap(item => item.paths.map(path => path.slice('.specdesk/'.length))))].sort()
 	}, { temporaryDirectory: await sessionDirectory() })
-	return { c, flagged }
+	const matches = async (from: string, to: string, snapshot: string): Promise<boolean> => withGitSession({ kind: 'none' }, session => matchesHistory(session, dir, { from, to, snapshot, workspacePath: '.specdesk' }), { temporaryDirectory: await sessionDirectory() })
+	return { c, flagged, matches }
 }
+
+describe('whether a Workspace holds a version the target had after the base (D208, D176)', () => {
+	it('finds every version since the base, also one the target left again, one that went back and a deletion', async () => {
+		const { c, matches } = await history()
+		const base = c([], { p: '0', q: '0' })
+		const b = c([base], { p: '1', q: '0' })
+		const back = c([b], { p: '0', q: '0' })
+		const top = c([back], { p: '2', q: '0' })
+		const holding = (p: string, q = 'mine') => c([base], { p, q })
+		expect(await matches(base, top, holding('1'))).toBe(true)
+		expect(await matches(base, top, holding('2'))).toBe(true)
+		// 目標分支改過又改回去：和 base 一樣的也分不出來。
+		expect(await matches(base, top, holding('0'))).toBe(true)
+		expect(await matches(base, b, holding('0'))).toBe(false)
+		expect(await matches(base, top, holding('mine'))).toBe(false)
+		expect(await matches(top, top, holding('1'))).toBe(false)
+		const gone = c([base], { q: '0' } as Tree)
+		expect(await matches(base, gone, c([base], { q: 'mine' } as Tree))).toBe(true)
+		expect(await matches(base, gone, holding('mine'))).toBe(false)
+	})
+
+	it('reads a merge commit as the versions of its sides, plus what only the merge itself wrote', async () => {
+		const { c, matches } = await history()
+		const old = c([], { p: 'old', q: '0' })
+		const base = c([old], { p: '0', q: '0' })
+		const left = c([base], { p: '1', q: '0' })
+		// 從比較舊的 commit 開的分支：merge 裡的 p 是目標分支那一邊的，不算這個 merge 改的。
+		const right = c([old], { p: 'old', q: '2' })
+		const holding = (p: string, q = 'mine') => c([base], { p, q })
+		const plain = c([base, right], { p: '0', q: '2' })
+		expect(await matches(base, plain, holding('0'))).toBe(false)
+		expect(await matches(base, plain, holding('0', '2'))).toBe(true)
+		const written = c([left, right], { p: 'merged', q: '2' })
+		expect(await matches(base, written, holding('merged'))).toBe(true)
+		expect(await matches(base, written, holding('1'))).toBe(true)
+		expect(await matches(base, written, holding('mine'))).toBe(false)
+		// merge 採用另一邊的版本：這一邊曾經是目標分支，也要看。
+		const undone = c([left, c([base], { p: '0', q: '2' })], { p: '0', q: '2' })
+		expect(await matches(base, undone, holding('1'))).toBe(true)
+	})
+})
 
 describe('which merge commits change the Workspace (23 §5.1, efd17b01)', () => {
 	it('P2-1: a back-merge that keeps the source\'s old value against a signed target change is flagged', async () => {
