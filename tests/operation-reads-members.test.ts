@@ -51,6 +51,9 @@ const seal = (...states: string[]) => ({ state: { lifecycleId: 'tmp:parcel', mem
 const trip = (...states: string[]) => ({ state: { lifecycleId: 'tmp:parcel', member: ['trip'] }, in: states })
 const enough = { op: 'gte', args: [{ noun: 'approvals' }, int('2')] }
 const APPROVALS = noun('approvals', { type: 'integer', min: '0', max: '9' })
+/** 決策表算出的數，同時看封條和 `source`：在封條好的時候不是狀態就決定的，也寫不成剩下的條件。 */
+const gradedBy = (source: string, cell: unknown) => rule('t', { decisionTable: { key: 'gradedTable', inputs: [{ lifecycleId: 'tmp:parcel', member: ['seal'] }, source], outputs: [{ key: 'points', type: { type: 'integer', min: '0', max: '9' } }], hitPolicy: 'first', rules: [{ key: 'good', when: { seal: 'intact', [source]: cell }, then: { points: '5' } }, { key: 'other', then: { points: '0' } }] } })
+const graded = { op: 'gte', args: [{ output: 'gradedTable.points' }, int('2')] }
 
 /** 包裹：封條（intact -damage-> broken -repair-> intact）和行程（waiting -send-> sent -inspect-> inspected；inspected 收到 send 留在原地）。`drop` 同時送到兩邊。`conditions` 是條件事件（有決策表的 guard）。 */
 const parcel = (options: Readonly<{ repair?: boolean; drop?: boolean; conditions?: readonly string[] }> = {}) => keyViewOf({ subject: { title: '包裹', summary: '封條和行程' }, model: {
@@ -250,8 +253,84 @@ describe('an example row (D355, D493)', () => {
 		expect([of('openThen'), of('decidedThen')]).toEqual([[], ['example.mismatch']])
 	})
 
+	describe('a value worked out from the state and the params', () => {
+		const urgent = is({ noun: 'urgent' }, true)
+		const high = { op: 'gte', args: [{ formula: 'score' }, int('2')] }
+		const branch = (test: unknown, then: unknown, otherwise: unknown) => ({ op: 'if', condition: test, then, else: otherwise })
+		const score = (expression: unknown) => rule('d', { expression: { formulas: { score: { type: { type: 'integer', min: '0', max: '9' }, expression } } } })
+		/** `send` 有參數 `urgent`、條件是 `predicate` 時，走 `events` 的一列報了哪些。 */
+		const row = async (predicate: unknown, extra: readonly SemanticOperation[], events: readonly string[] = ['damage', 'send']) => {
+			const { engine, ids } = await workspace([APPROVALS, noun('urgent', { type: 'boolean' }), { ...SEND, data: { ...(SEND as { data: object }).data, params: ['urgent'] } } as SemanticOperation, ...extra, condition('ok', 'sendParcel', 'refused', predicate),
+				{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: 's', given: ['開始'], when: ['看看'], then: ['結束'], demonstrates: ['tmp:base'], eventPath: { lifecycleId: 'tmp:parcel', events }, examples: { inputs: ['approvals'], expects: [], rows: [{ title: 'r', source: 'requirement', values: { approvals: '0' }, expect: {} }] } } } as SemanticOperation])
+			const list = await validate(engine)
+			expect(list.filter(item => item.level === 'error').map(item => item.message)).toEqual([])
+			return list.filter(item => item.file === `semantic/scenarios/${ids['tmp:s']}.json` && item.code.startsWith('example.')).map(item => item.code)
+		}
+		const hurried = score(branch(all(seal('intact'), urgent), int('5'), int('0')))
+
+		it('contradicts the row where the state alone already decides against it', async () => {
+			// 壞了的時候 score 一定是 0，封條也不是好的：不管參數是什麼都寄不出去。
+			expect(await row(all(seal('intact'), high), [hurried])).toEqual(['example.mismatch'])
+			expect(await row(all(high, seal('intact')), [hurried])).toEqual(['example.mismatch'])
+			expect(await row(high, [hurried])).toEqual(['example.mismatch'])
+			expect(await row(not(any(seal('broken'), high)), [hurried])).toEqual(['example.mismatch'])
+			// 狀態沒有決定時照參數的規則：不限。
+			expect(await row(high, [hurried], ['send'])).toEqual([])
+			expect(await row(any(high, seal('broken')), [hurried])).toEqual([])
+		})
+
+		it('works the state out inside nested values', async () => {
+			expect(await row({ op: 'gte', args: [{ op: 'add', args: [{ formula: 'score' }, int('1')] }, int('3')] }, [hurried])).toEqual(['example.mismatch'])
+			expect(await row({ op: 'gte', args: [{ op: 'add', args: [{ formula: 'score' }, int('2')] }, int('2')] }, [hurried])).toEqual([])
+			expect(await row({ op: 'eq', args: [{ formula: 'score' }, int('5')] }, [hurried])).toEqual(['example.mismatch'])
+			const nested = score(branch(seal('intact'), branch(urgent, int('5'), int('3')), branch(seal('broken'), int('1'), branch(urgent, int('5'), int('3')))))
+			expect(await row(high, [nested])).toEqual(['example.mismatch'])
+			expect(await row(high, [nested], ['send'])).toEqual([])
+		})
+
+		const GRADED = gradedBy('urgent', true)
+
+		it('says a value that cannot be worked out was not checked instead of passing in silence (D523)', async () => {
+			expect(await row(graded, [GRADED])).toEqual(['example.not_evaluable'])
+			// 不必知道它就決定了的照樣判斷，先後都是。
+			expect(await row(all(graded, seal('intact')), [GRADED])).toEqual(['example.mismatch'])
+			expect(await row(all(seal('intact'), graded), [GRADED])).toEqual(['example.mismatch'])
+			expect(await row(any(graded, seal('broken')), [GRADED])).toEqual([])
+		})
+
+		it('keeps the order of evaluation where an earlier part has no value', async () => {
+			const NOTE = noun('note', { type: 'integer', min: '0', max: '9', optional: true })
+			const divided = (by: unknown, from: unknown = int('6')) => ({ op: 'gte', args: [{ op: 'div', args: [from, by], scale: 0, rounding: 'floor' }, int('1')] })
+			const level = score(branch(seal('intact'), int('2'), int('0')))
+			const slow = is({ noun: 'urgent' }, false)
+			// 壞了的時候除以零：排在前面時整條求不出值，排在後面時不會求到它。
+			expect(await row(all(divided({ formula: 'score' }), seal('intact'), urgent), [level])).toEqual(['example.not_evaluable'])
+			expect(await row(all(seal('intact'), divided({ formula: 'score' }), urgent), [level])).toEqual(['example.mismatch'])
+			expect(await row(not(all(divided({ formula: 'score' }), seal('intact'), urgent)), [level])).toEqual(['example.not_evaluable'])
+			expect(await row(all(divided({ formula: 'score' }), urgent), [level])).toEqual(['example.not_evaluable'])
+			// 被除數要看名詞也一樣：除數在這個狀態是零。
+			expect(await row(not(all(divided({ formula: 'score' }, { noun: 'approvals' }), seal('intact'), urgent)), [level])).toEqual(['example.not_evaluable'])
+			// 代不出來的也看得出一定求不出值。
+			expect(await row(not(all(divided({ formula: 'score' }, { output: 'gradedTable.points' }), seal('intact'))), [level, GRADED])).toEqual(['example.not_evaluable'])
+			const picked = { op: 'if', condition: urgent, then: int('6'), else: int('3') }
+			expect(await row(divided({ formula: 'score' }, picked), [level])).toEqual(['example.not_evaluable'])
+			expect(await row(divided({ formula: 'score' }, picked), [level], ['send'])).toEqual([])
+			// 前面的可能沒有值：不能說整條一定不成立（反過來是一定成立）。
+			const noted = { op: 'gte', args: [{ noun: 'note' }, int('1')] }
+			expect(await row(not(all(noted, seal('intact'), urgent)), [NOTE])).toEqual(['example.not_evaluable'])
+			// 看參數又看狀態的比較自己可能沒有值時，由它前面問過的條件看，不算不確定。
+			const mixed = { op: 'gte', args: [{ op: 'add', args: [{ noun: 'note' }, { formula: 'score' }] }, int('1')] }
+			expect(await row(all({ op: 'isPresent', args: [{ noun: 'note' }] }, mixed, urgent), [NOTE, level])).toEqual([])
+			// 先問過有沒有值的一定求得出。
+			expect(await row(all({ op: 'isPresent', args: [{ noun: 'note' }] }, noted, seal('intact'), urgent), [NOTE])).toEqual(['example.mismatch'])
+			expect(await row(all(slow, seal('intact')), [])).toEqual(['example.mismatch'])
+			// 壞了的時候公式的值超出宣告的範圍，求不出值：不能拿那個值來比。
+			expect(await row(high, [score(branch(all(seal('intact'), urgent), int('5'), int('12')))])).toEqual(['example.not_evaluable'])
+		})
+	})
+
 	it('leaves a value of the state and the params open too', async () => {
-		// 分數同時看狀態和參數，代不出來：讀到參數的投影掉（11 §7.4），不是求不出。
+		// 分數同時看狀態和參數，封條好的時候要看參數才知道：讀到參數的投影掉（11 §7.4），不是求不出。
 		const { engine, ids } = await workspace([APPROVALS, noun('urgent', { type: 'boolean' }), { ...SEND, data: { ...(SEND as { data: object }).data, params: ['urgent'] } } as SemanticOperation,
 			rule('d', { expression: { predicates: { hurried: { predicate: all(seal('intact'), is({ noun: 'urgent' }, true)) } }, formulas: { score: { type: { type: 'integer', min: '0', max: '9' }, expression: { op: 'if', condition: { predicate: 'hurried' }, then: int('5'), else: int('0') } } } } }), condition('ok', 'sendParcel', 'refused', { op: 'gte', args: [{ formula: 'score' }, int('2')] }),
 			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: 's', given: ['開始'], when: ['看看'], then: ['結束'], demonstrates: ['tmp:base'], eventPath: { lifecycleId: 'tmp:parcel', events: ['send'] }, examples: { inputs: ['approvals'], expects: [], rows: [{ title: 'r', source: 'requirement', values: { approvals: '3' }, expect: {} }] } } } as SemanticOperation])
@@ -354,9 +433,18 @@ describe('the guard abstraction (D405, D463 (4))', () => {
 		const high = { op: 'gte', args: [{ formula: 'score' }, int('2')] }
 		const { result, codes } = await analyze([noun('urgent', { type: 'boolean' }), score, params(SEND), params(INSPECT), condition('a', 'sendParcel', 'refused', high), condition('b', 'inspectParcel', 'skipped', not(high))], parcel({ drop: false }))
 		expect([result.applied, codes]).toEqual([true, []])
-		// 不是這個操作的參數時還是一個固定的值，代不出來就說沒有查完。
+		// 不是這個操作的參數時還是一個固定的值：急件的寄出之後封條壞了，分數就是 0，照樣能檢查。
 		const fixed = await analyze([noun('urgent', { type: 'boolean' }), score, SEND, INSPECT, condition('a', 'sendParcel', 'refused', high), condition('b', 'inspectParcel', 'skipped', not(high))], parcel({ drop: false }))
-		expect([fixed.result.applied, fixed.codes]).toEqual([false, ['lifecycle.guard_check_incomplete']])
+		expect([fixed.result.applied, fixed.codes]).toEqual([true, []])
+		// 封條壞不了時走不到。
+		const kept = await analyze([noun('urgent', { type: 'boolean' }), score, SEND, INSPECT, condition('a', 'sendParcel', 'refused', high), condition('b', 'inspectParcel', 'skipped', all(seal('intact'), not(high)))], parcel({ drop: false }))
+		expect([kept.result.applied, kept.codes]).toEqual([true, ['unreachable trip=inspected']])
+		// 代不出來的：讀到參數的投影掉，只會放寬；沒有參數的說沒有查完。
+		const [first, second] = [condition('a', 'sendParcel', 'refused', graded), condition('b', 'inspectParcel', 'skipped', not(graded))]
+		const open = await analyze([noun('urgent', { type: 'boolean' }), gradedBy('urgent', true), params(SEND), params(INSPECT), first, second], parcel({ drop: false }))
+		expect([open.result.applied, open.codes]).toEqual([true, []])
+		const stuck = await analyze([noun('urgent', { type: 'boolean' }), gradedBy('urgent', true), SEND, INSPECT, first, second], parcel({ drop: false }))
+		expect([stuck.result.applied, stuck.codes]).toEqual([false, ['lifecycle.guard_check_incomplete']])
 	})
 
 	it('keeps the params of one operation apart from another that reads the same Predicate', async () => {
@@ -377,8 +465,7 @@ describe('the guard abstraction (D405, D463 (4))', () => {
 	})
 
 	it('says the check did not finish when the value in a state cannot be worked out', async () => {
-		const score = rule('d', { expression: { predicates: { intact: { predicate: seal('intact') } }, formulas: { score: { type: { type: 'integer', min: '0', max: '9' }, expression: { op: 'if', condition: { predicate: 'intact' }, then: { noun: 'approvals' }, else: int('0') } } } } })
-		const { result, codes, messages } = await analyze([APPROVALS, score, SEND, INSPECT, condition('ok', 'sendParcel', 'refused', { op: 'gte', args: [{ formula: 'score' }, int('2')] }), condition('bad', 'inspectParcel', 'skipped', { op: 'lt', args: [{ formula: 'score' }, int('2')] })])
+		const { result, codes, messages } = await analyze([APPROVALS, gradedBy('approvals', { gte: '2' }), SEND, INSPECT, condition('ok', 'sendParcel', 'refused', graded), condition('bad', 'inspectParcel', 'skipped', not(graded))])
 		expect([result.applied, codes]).toEqual([false, ['lifecycle.guard_check_incomplete']])
 		expect(messages.join('\n')).toContain('changes with the state of this Lifecycle')
 	})

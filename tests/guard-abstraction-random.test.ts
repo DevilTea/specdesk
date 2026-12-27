@@ -4,16 +4,18 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { buildDerivedIndex, clearDerivedIndexCache } from '../src/platform/derived-index/index'
 import type { WorkspaceSnapshot } from '../src/platform/derived-index/snapshot'
+import { analyzeExamples } from '../src/platform/semantic/examples-check'
 import { guardAbstraction } from '../src/platform/semantic/guard-abstraction'
 import { indexLifecycleResolver, indexWorld } from '../src/platform/semantic/index-contributors'
 import { lifecycleCompiledName } from '../src/platform/semantic/lifecycle-elements'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
 import { rng, type Rng } from './support/random-spec'
 
-// guard 抽象的小型窮舉對照（11 §7.4，D405、D463 (4)、D503 (3)）：走得到的狀態和路徑不能說成走不到。
+// guard 抽象和例子列的小型窮舉對照（11 §7.4，D405、D463 (4)、D503 (3)、D523）：走得到的狀態和路徑不能說成走不到；例子列走的路徑成立得了的不能說矛盾，狀態就決定不成立的不能安靜通過。
 // 隨機的小規格：一份合成的 Lifecycle（環境事件改 `seal`、操作觸發的事件改 `trip`），條件和決策表的 guard 讀狀態、名詞、Predicate、公式、決策表的輸出和由定義算出的名詞。
 // 對照的一邊照規格的意思直接算（下面的 `evaluate`，不用產品的求值和抽象）：名詞的每一組值固定在整條路徑上（D405），參數每次呼叫各自取值（D463 (1)），從開頭走遍事件。
 // 條件求不出值（表沒有答案）時對照當成不知道會不會發生、不走過去，所以對照說走得到的一定走得到。
+// 例子列另外用「名詞都不知道」算一次：這樣還是不成立的，就是狀態決定的。
 // `GUARD_RANDOM_CASES` 調大規格的數量，`GUARD_RANDOM_SEED` 換種子。
 const CASES = Number(process.env.GUARD_RANDOM_CASES ?? 150)
 const SEED = Number(process.env.GUARD_RANDOM_SEED ?? 1)
@@ -21,7 +23,11 @@ const SEED = Number(process.env.GUARD_RANDOM_SEED ?? 1)
 afterEach(() => clearDerivedIndexCache())
 
 type Node = Readonly<Record<string, unknown>>
-type Value = boolean | number
+/** 名詞沒給值。 */
+const NONE: unique symbol = Symbol('none')
+/** 不知道是什麼值（可能是求不出）。 */
+const OPEN: unique symbol = Symbol('open')
+type Value = boolean | number | typeof NONE | typeof OPEN
 /** 一條路徑上固定的名詞值、這一刻的狀態，和這次呼叫的參數（蓋過名詞）。 */
 type Moment = Readonly<{ nouns: ReadonlyMap<string, Value>; states: ReadonlyMap<string, string> }>
 type Table = Readonly<{ inputs: readonly Node[]; rules: readonly Readonly<{ when: readonly (Value | string | undefined)[]; then: readonly boolean[] }>[] }>
@@ -40,7 +46,7 @@ type Spec = Readonly<{
 	outputs: ReadonlyMap<string, Readonly<{ table: Table; at: number }>>
 }>
 
-/** 運算式（存放格式）的值；求不出時是 undefined。 */
+/** 運算式（存放格式）的值；求不出時是 undefined。照順序求值，前面的決定了後面的不求。有 {@link OPEN} 時，算得出來的表示不管它是什麼都不會是別的值。 */
 function evaluate(spec: Pick<Spec, 'definitions' | 'outputs'>, node: Node, moment: Moment): Value | undefined {
 	const of = (item: unknown) => evaluate(spec, item as Node, moment)
 	if (node.literal) {
@@ -57,14 +63,24 @@ function evaluate(spec: Pick<Spec, 'definitions' | 'outputs'>, node: Node, momen
 	}
 	if (node.op === 'if') {
 		const condition = of(node.condition)
-		return condition === undefined ? undefined : of(condition ? node.then : node.else)
+		return condition === undefined || condition === OPEN ? condition : of(condition ? node.then : node.else)
+	}
+	if (node.op === 'all' || node.op === 'any') {
+		let open = false
+		for (const item of node.args as readonly unknown[]) {
+			const value = of(item)
+			if (value === undefined) return open ? OPEN : undefined
+			if (value === OPEN) open = true
+			else if (value === (node.op === 'any')) return value
+		}
+		return open ? OPEN : node.op === 'all'
 	}
 	const args = (node.args as readonly unknown[]).map(of)
-	if (args.includes(undefined)) return undefined
-	const [left, right] = args as unknown as readonly [Value, Value]
+	if (node.op === 'isPresent') return args[0] === undefined || args[0] === OPEN ? args[0] : args[0] !== NONE
+	if (args.includes(undefined) || args.includes(NONE)) return undefined
+	if (args.includes(OPEN)) return OPEN
+	const [left, right] = args as unknown as readonly [number, number]
 	switch (node.op) {
-		case 'all': return args.every(Boolean)
-		case 'any': return args.some(Boolean)
 		case 'not': return !left
 		case 'eq': return left === right
 		case 'neq': return left !== right
@@ -75,11 +91,15 @@ function evaluate(spec: Pick<Spec, 'definitions' | 'outputs'>, node: Node, momen
 	}
 }
 
-/** 第一條符合的規則給的輸出；欄求不出或沒有規則符合時是 undefined。 */
-function decide(spec: Pick<Spec, 'definitions' | 'outputs'>, table: Table, moment: Moment): readonly boolean[] | undefined {
+/** 第一條符合的規則給的輸出；欄求不出或沒有規則符合時是 undefined。不知道哪一條符合時，每個輸出是 {@link OPEN}，除非每一條可能的都一樣。 */
+function decide(spec: Pick<Spec, 'definitions' | 'outputs'>, table: Table, moment: Moment): readonly Value[] | undefined {
 	const values = table.inputs.map(input => input.lifecycleId === undefined ? evaluate(spec, input, moment) : moment.states.get((input.member as readonly string[])[0]!))
 	if (values.includes(undefined)) return undefined
-	return table.rules.find(rule => rule.when.every((cell, at) => cell === undefined || cell === values[at]))?.then
+	const possible = table.rules.filter(rule => rule.when.every((cell, at) => cell === undefined || values[at] === OPEN || cell === values[at]))
+	const certain = possible.findIndex(rule => rule.when.every((cell, at) => cell === undefined || cell === values[at]))
+	if (possible.length === 0) return undefined
+	const reached = possible.slice(0, certain + 1 || undefined)
+	return reached[0]!.then.map((value, at) => (certain >= 0 || reached.length === 0) && reached.every(rule => rule.then[at] === value) ? value : OPEN)
 }
 
 function generate(r: Rng): Spec {
@@ -102,7 +122,8 @@ function generate(r: Rng): Spec {
 	const amount = noun('amount', INT)
 	const flag = noun('flag', BOOL)
 	const urgent = noun('urgent', BOOL)
-	nouns.set(amount, [0, 1, 2]).set(flag, [false, true]).set(urgent, [false, true])
+	const note = noun('note', { ...INT, max: '1', optional: true })
+	nouns.set(amount, [0, 1, 2]).set(flag, [false, true]).set(urgent, [false, true]).set(note, [NONE, 0, 1])
 	const int = (value: number) => ({ literal: { type: 'integer', value: String(value) } })
 	const bool = (value: boolean) => ({ literal: { type: 'boolean', value } })
 
@@ -129,6 +150,8 @@ function generate(r: Rng): Spec {
 		const kind = r.n(depth > 0 ? 10 : 6)
 		if (kind < 2) return inState()
 		if (kind < 4 && predicates.length > 0) return { predicate: r.pick(predicates) }
+		// 可以不給的名詞：先問過有沒有給，或直接比（沒給時求不出值）。
+		if (kind < 5 && r.chance(.3)) return r.chance(.3) ? { op: 'gte', args: [{ noun: note }, int(1)] } : { op: 'all', args: [{ op: 'isPresent', args: [{ noun: note }] }, { op: 'gte', args: [{ noun: note }, int(r.n(2))] }] }
 		if (kind < 5) return { op: r.pick(['eq', 'neq']), args: [r.pick(booleans), bool(r.chance(.5))] }
 		if (kind < 6) return { op: r.pick(['gte', 'lt', 'eq', 'neq']), args: [r.chance(.2) ? { op: 'add', args: [r.pick(integers), int(1)] } : r.pick(integers), int(r.n(3))] }
 		if (kind < 9) return { op: r.pick(['all', 'any']), args: [condition(depth - 1), condition(depth - 1)] }
@@ -164,6 +187,8 @@ function generate(r: Rng): Spec {
 	const sealIn = predicate(inState())
 	// 只看狀態的公式：拿去比較時狀態就決定得出來。
 	const level = formula({ op: 'if', condition: inState(), then: int(r.n(3)), else: int(r.n(3)) })
+	// 同時看狀態和參數（別的操作是名詞）的公式：有的狀態就決定了，有的要看參數。
+	const hurried = formula({ op: 'if', condition: { op: 'all', args: [inState(), { op: 'eq', args: [{ noun: urgent }, bool(true)] }] }, then: int(1 + r.n(2)), else: int(r.n(2)) })
 	if (r.chance(.5)) predicate(condition(1))
 	if (r.chance(.3)) formula({ op: 'if', condition: condition(0), then: { noun: amount }, else: { op: 'if', condition: { op: 'eq', args: [{ noun: urgent }, bool(true)] }, then: int(r.n(3)), else: int(r.n(3)) } })
 	if (r.chance(.5)) {
@@ -205,7 +230,7 @@ function generate(r: Rng): Spec {
 		// 狀態和別的值一起決定的條件要常出現：狀態代進去之後剩下那個值；參數每次呼叫各自取值。
 		// 沒有參數時換成好幾個地方共用的 Predicate（決策表的 guard 也有它的欄，見 `guard`）。
 		const other = params.length > 0 ? { op: 'eq', args: [{ noun: urgent }, bool(true)] } : { predicate: enough }
-		const mixed = (value: boolean) => [{ op: 'all', args: [r.chance(.5) ? inState() : { op: r.pick(['gte', 'lt', 'eq', 'neq']), args: [{ formula: level }, int(r.n(3))] }, value ? other : { op: 'not', args: [other] }] }]
+		const mixed = (value: boolean) => [{ op: 'all', args: [r.chance(.5) ? inState() : { op: r.pick(['gte', 'lt', 'eq', 'neq']), args: [{ formula: r.chance(.5) ? level : hurried }, int(r.n(3))] }, value ? other : { op: 'not', args: [other] }] }]
 		const conditions = mirror ? r.chance(.6) ? mixed(false) : [{ op: 'not', args: [mirror.conditions[0]] }] : r.chance(.6) ? mixed(true) : Array.from({ length: 1 + r.n(2) }, () => condition(2))
 		for (const node of conditions) {
 			const predicateId = uid()
@@ -249,6 +274,9 @@ function indexOf(spec: Spec) {
 
 const combinations = (names: readonly string[], values: ReadonlyMap<string, readonly Value[]>): readonly ReadonlyMap<string, Value>[] => names.reduce<readonly ReadonlyMap<string, Value>[]>((all, name) => all.flatMap(item => values.get(name)!.map(value => new Map([...item, [name, value]]))), [new Map()])
 
+/** 觸發事件的一個操作在這一刻會不會觸發它；`moment` 已經帶了參數。條件照順序看。決定結果的表沒有答案時不知道（表的缺口另外報，推出的 guard 當成都可能）。 */
+const triggered = (spec: Spec, trigger: Trigger, moment: Moment): Value | undefined => trigger.table ? decide(spec, trigger.table, moment)?.[0] ?? OPEN : evaluate(spec, { op: 'all', args: trigger.conditions }, moment)
+
 /** 照規格的意思走遍每一組名詞值的事件序列（最多 `depth` 步）：走得到的狀態和路徑。 */
 function walk(spec: Spec, depth: number): Readonly<{ states: ReadonlySet<string>; paths: ReadonlyMap<string, readonly string[]> }> {
 	const states = new Set<string>()
@@ -260,10 +288,7 @@ function walk(spec: Spec, depth: number): Readonly<{ states: ReadonlySet<string>
 			const known = occurs.get(key)
 			if (known !== undefined) return known
 			const found = event.guard ? decide(spec, event.guard, { nouns, states: at })?.[0] === true
-				: event.triggers ? event.triggers.some(trigger => combinations(trigger.params, spec.nouns).some(params => {
-						const moment = { nouns: new Map([...nouns, ...params]), states: at }
-						return trigger.table ? decide(spec, trigger.table, moment)?.[0] === true : trigger.conditions.every(condition => evaluate(spec, condition, moment) === true)
-					}))
+				: event.triggers ? event.triggers.some(trigger => combinations(trigger.params, spec.nouns).some(params => triggered(spec, trigger, { nouns: new Map([...nouns, ...params]), states: at }) === true))
 					: true
 			occurs.set(key, found)
 			return found
@@ -307,5 +332,59 @@ describe('the guard abstraction of small random specs', () => {
 		expect(seen.wrong).toEqual([])
 		// 對照真的有比到東西。
 		if (process.env.GUARD_RANDOM_SEED === undefined) expect([seen.applied > CASES / 2, seen.unreachable > CASES / 5, seen.paths > CASES]).toEqual([true, true, true])
-	})
+	}, Number(process.env.GUARD_RANDOM_TIMEOUT ?? 120_000))
+
+	it('never contradicts an example row that can happen, and never lets one the state rules out pass in silence', async () => {
+		const random = rng(SEED + 1)
+		const seen = { steps: 0, mismatches: 0, unanswered: 0, ruledOut: 0, wrong: [] as string[] }
+		for (let at = 0; at < CASES; at++) {
+			const spec = generate(random)
+			const index = await indexOf(spec)
+			const world = indexWorld(index)
+			const names = [...spec.nouns.keys()]
+			const values = combinations(names, spec.nouns)
+			const columns = names.map((noun, order) => ({ id: `01900000-0000-7000-8001-${String(order).padStart(12, '0')}`, source: { noun } }))
+			for (let turn = 0; turn < 3; turn++) {
+				// 照狀態圖走幾步，不管條件。
+				const path: Spec['events'][number][] = []
+				const states = [new Map([[spec.seal.member, spec.seal.initial], [spec.trip.member, spec.trip.initial]])]
+				while (path.length < 4) {
+					const now = states.at(-1)!
+					const open = spec.events.filter(event => event.machine.moves.get(now.get(event.machine.member)!)!.has(event.event))
+					if (open.length === 0) break
+					const event = random.pick(open)
+					path.push(event)
+					states.push(new Map([...now, [event.machine.member, event.machine.moves.get(now.get(event.machine.member)!)!.get(event.event)!]]))
+				}
+				const rows = values.map((row, order) => ({ id: `01900000-0000-7000-8002-${String(order).padStart(12, '0')}`, source: 'requirement', values: Object.fromEntries(columns.map(({ id, source }) => {
+					const value = row.get(source.noun)!
+					return [id, value === NONE ? null : typeof value === 'number' ? String(value) : value as boolean]
+				})), expect: {} }))
+				const result = await analyzeExamples({ title: 's', given: [], when: [], then: [], demonstrates: [], eventPath: { lifecycleId: spec.lifecycle, events: path.map(item => item.id) }, examples: { inputs: columns, expects: [], rows } } as never, false, { world, lifecycles: (id: string) => world.lifecycle(id), lifecycleDomains: indexLifecycleResolver(index), fixture: () => undefined } as never)
+				expect(result.usable).toBe(true)
+				for (const [step, event] of path.entries()) {
+					if (!event.triggers) continue
+					const moment = { nouns: new Map<string, Value>(names.map(name => [name, OPEN])), states: states[step]! }
+					const ruledOut = event.triggers.every(trigger => [false, undefined].includes(triggered(spec, trigger, moment) as false | undefined))
+					const about = result.findings.filter(item => new RegExp(`at step ${step}\\b`, 'u').test(item.message))
+					for (const [order, nouns] of values.entries()) {
+						const found = about.filter(item => `${item.path}/`.includes(`/rows/${order}/`)).map(item => item.code)
+						const results = event.triggers.flatMap(trigger => combinations(trigger.params, spec.nouns).map(params => triggered(spec, trigger, { nouns: new Map([...nouns, ...params]), states: states[step]! })))
+						const happens = results.includes(true)
+						// 沒有參數時這一列就決定了；有參數時不試各種參數合起來成不成立，只有狀態就決定的才一定要報。
+						const fixed = event.triggers.every(trigger => trigger.params.length === 0) && !results.includes(OPEN)
+						seen.steps++
+						if (ruledOut) seen.ruledOut++
+						if (found.includes('example.mismatch')) seen.mismatches++
+						else if (found.length > 0) seen.unanswered++
+						const where = `case ${at}, ${path.map(item => item.key).join(' ')}, step ${step}, row ${order}`
+						if (happens && found.includes('example.mismatch')) seen.wrong.push(`contradicted: ${where}`)
+						if ((ruledOut || (fixed && !happens)) && found.length === 0) seen.wrong.push(`silent: ${where}`)
+					}
+				}
+			}
+		}
+		expect(seen.wrong.slice(0, 10)).toEqual([])
+		if (process.env.GUARD_RANDOM_SEED === undefined) expect([seen.steps > CASES * 20, seen.mismatches > CASES * 5, seen.ruledOut > CASES * 5]).toEqual([true, true, true])
+	}, Number(process.env.GUARD_RANDOM_TIMEOUT ?? 120_000))
 })

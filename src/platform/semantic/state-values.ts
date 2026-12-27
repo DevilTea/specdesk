@@ -3,6 +3,7 @@ import { isRecord } from '../../domain/validation'
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { compareDecimals, isDecimalString, NO_VALUE, type StoredInput } from './decision-table'
 import type { LifecycleDomainResolver } from './decision-table-check'
+import { conditionDefined, definedSource } from './definedness'
 import { definitionGraph } from './definition-graph'
 import { nounsReadBy, statesReadBy } from './examples-check'
 import { closureOf, formulaValueType, prepareEvaluation, prepareStateCondition, type PreparedEvaluation, type StateVariable } from './expression-compile'
@@ -22,13 +23,20 @@ import { allOf, anyOf, FALSE, notOf, TRUE } from './stored-conditions'
  * - `value`：狀態就決定了值。
  * - `condition`：狀態代進去之後剩下的條件（存放格式的 Predicate，不再讀這份 Lifecycle），例如「同步沒有衝突，而且核准數至少 2」在沒有衝突的狀態剩下「核准數至少 2」。
  *   剩下的條件讀的是名詞，照 D405 在整條路徑上不變。
- * - `unknown`：寫不出來（例如公式同時用狀態和名詞算出一個數）。用的一方要說沒有查完，不能猜；來源還讀操作的參數時照「讀到參數的投影掉」處理（11 §7.4），不必說沒有查完。
+ * - `unknown`：寫不出來（例如決策表同時用狀態和名詞算出一個數），或在這個狀態求不出值。用的一方要說沒有查完，不能猜；只有 guard 抽象在來源還讀操作的參數時可以投影掉（11 §7.4），那只會放寬。
+ *
+ * `doubt`：正式求值時，前面的部分求不出值就整條求不出，不會看到後面決定結果的那一部分；這裡沒有求前面的，又證不出它一定有值時寫出原因。它只會讓「成立」「不成立」變成求不出。
  */
-export type SourceAtState = Readonly<{ status: 'value'; value: StoredInput } | { status: 'condition'; condition: unknown } | { status: 'unknown'; reason: string }>
+export type SourceAtState = Readonly<({ status: 'value'; value: StoredInput } | { status: 'condition'; condition: unknown }) & { doubt?: string } | { status: 'unknown'; reason: string }>
 
 export type StatefulSource = Readonly<{ kind: 'noun' | 'formula' | 'predicate' | 'output'; target: string }>
 
 const startOf = ({ kind, target }: StatefulSource) => ({ kind: kind === 'noun' || kind === 'output' ? kind : 'definition' as const, id: target })
+
+/** 在這個狀態一定求不出值（例如除以零）。和「寫不出來」（undefined）不同：前面都成立（`any` 是都不成立）時，整條也求不出。 */
+const FAILS = Symbol('has no value in this state')
+/** 代進狀態之後可以往裡面看的運算；其他的（逐筆的運算、沿 ref 讀）不看。 */
+const OPERATIONS: readonly unknown[] = Object.freeze(['add', 'sub', 'mul', 'div', 'round', 'min', 'max'])
 
 /** 這個來源讀不讀這份 Lifecycle 的狀態（沿定義、輸出讀到也算）。 */
 export const readsStateOf = (world: ExpressionWorld, source: StatefulSource, lifecycleId: string): boolean => statesReadBy(world, startOf(source)).some(state => state.lifecycleId === lifecycleId)
@@ -71,6 +79,7 @@ export async function sourceAtState(world: ExpressionWorld, source: StatefulSour
 	/** 正在代換的定義和輸出：循環（B 級，由依賴圖報）上沒有值。 */
 	const visiting = new Set<string>()
 	let blocked: string | undefined
+	let doubt: string | undefined
 	const block = (reason: string): undefined => {
 		blocked ??= reason
 		return undefined
@@ -113,13 +122,62 @@ export async function sourceAtState(world: ExpressionWorld, source: StatefulSour
 	}
 
 	/** 只讀這份 Lifecycle 狀態的一個比較（不讀名詞、決策表的輸出）：直接求值。不是這種、或求不出值時是 undefined。 */
-	const comparedByState = (condition: unknown): boolean | undefined => {
+	const comparedByState = (condition: unknown): boolean | 'failed' | undefined => {
 		const prepared = preparedConditionOf(world, condition)
 		const inputs = prepared && stateInputs(prepared.states)
 		return inputs && prepared.evaluate(inputs)
 	}
 
-	/** 狀態代進條件之後剩下什麼；寫不出來時是 undefined（原因在 `blocked`）。 */
+	/** 求得出值的條件（`definedness.ts`）在這個狀態是不是一定成立；不一定時記在 `doubt`，一定不成立時是 {@link FAILS}。 */
+	const answered = async (defined: unknown, what: string): Promise<typeof FAILS | undefined> => {
+		if (defined === TRUE) return undefined
+		const before = blocked
+		const holds = await reduced(defined)
+		blocked = before
+		if (holds === FALSE) {
+			block(`${what} has no value there`)
+			return FAILS
+		}
+		if (holds !== TRUE) doubt ??= `${what} may have no value there`
+		return undefined
+	}
+
+	/** 狀態代進一個值的運算式之後剩下什麼（不再讀這份 Lifecycle）；條件由狀態決定的 `if` 直接取那一支。寫不出來時是 undefined，求不出值時是 {@link FAILS}。 */
+	const settled = async (value: unknown): Promise<unknown> => {
+		if (!isRecord(value) || !readsState({ op: 'isPresent', args: [value] })) return value
+		if (value.op === 'if') {
+			const condition = await reduced(value.condition)
+			if (condition === undefined || condition === FAILS) return condition
+			if (condition === TRUE || condition === FALSE) return settled(condition === TRUE ? value.then : value.else)
+			const [then, otherwise] = [await settled(value.then), await settled(value.else)]
+			// 只有一支求不出值時，整個求不求得出看條件，這裡不寫。
+			return then === undefined || otherwise === undefined || then === FAILS || otherwise === FAILS ? block('one side of an if has no value that can be worked out there') : { ...value, condition, then, else: otherwise }
+		}
+		const from = valueSource(value)
+		const computed = from?.kind === 'noun' ? definitionGraph(world).computed(from.target) : undefined
+		const formula = from?.kind === 'formula' ? from.target : computed && computed.kind !== 'output' && world.definition(computed.target)?.kind === 'formula' ? computed.target : undefined
+		if (formula !== undefined) {
+			const key = `definition:${formula}`
+			if (visiting.has(key)) return block(`${nameOf({ kind: 'formula', target: formula })} depends on itself`)
+			visiting.add(key)
+			// 展開之後不再檢查宣告的範圍，所以先問它在這個狀態求不求得出。
+			const result = await answered(definedSource(world, { formula }), nameOf({ kind: 'formula', target: formula })) ?? await settled(world.definition(formula)?.element.formula?.expression)
+			visiting.delete(key)
+			return result
+		}
+		if (OPERATIONS.includes(value.op)) {
+			const parts: unknown[] = []
+			for (const item of Array.isArray(value.args) ? value.args : [value.arg]) {
+				const part = await settled(item)
+				if (part === undefined || part === FAILS) return part
+				parts.push(part)
+			}
+			return Array.isArray(value.args) ? { ...value, args: parts } : { ...value, arg: parts[0] }
+		}
+		return block('it combines the state with other values in a way that is not worked out state by state')
+	}
+
+	/** 狀態代進條件之後剩下什麼；寫不出來時是 undefined（原因在 `blocked`），求不出值時是 {@link FAILS}。 */
 	const reduced = async (condition: unknown): Promise<unknown> => {
 		if (!isRecord(condition) || !readsState(condition)) return condition
 		if (isRecord(condition.state)) {
@@ -129,15 +187,25 @@ export async function sourceAtState(world: ExpressionWorld, source: StatefulSour
 			return condition.in.includes(state) ? TRUE : FALSE
 		}
 		if (typeof condition.predicate === 'string') return truthOf({ kind: 'predicate', target: condition.predicate })
-		if ((condition.op === 'all' || condition.op === 'any' || condition.op === 'not') && Array.isArray(condition.args)) {
+		if (condition.op === 'not' && Array.isArray(condition.args)) {
+			const part = await reduced(condition.args[0])
+			return part === undefined || part === FAILS ? part : notOf(part)
+		}
+		if ((condition.op === 'all' || condition.op === 'any') && Array.isArray(condition.args)) {
+			// 照順序看，和求值一樣：有一項決定了（`all` 是不成立、`any` 是成立）就是它，後面的不看；前面還沒定的要求得出值，才輪得到它。
+			const [decides, passes] = condition.op === 'all' ? [FALSE, TRUE] : [TRUE, FALSE]
 			const parts: unknown[] = []
-			for (const item of condition.args) {
+			for (const [index, item] of condition.args.entries()) {
 				const part = await reduced(item)
-				if (part === undefined) return undefined
+				if (part === FAILS) return FAILS
+				if (part === decides) return parts.every(before => before === passes) ? decides : await answered(conditionDefined(world, { op: condition.op, args: condition.args.slice(0, index) }), 'a part before the one that decides') ?? decides
 				parts.push(part)
 			}
-			return condition.op === 'all' ? allOf(parts) : condition.op === 'any' ? anyOf(parts) : notOf(parts[0])
+			return parts.includes(undefined) ? undefined : condition.op === 'all' ? allOf(parts) : anyOf(parts)
 		}
+		// 只看狀態的比較（例如「只看狀態的公式」至少 1）：狀態代進去直接求值。
+		const compared = comparedByState(condition)
+		if (compared !== undefined) return ofCompared(compared)
 		// 一個讀狀態的值和字面值相等（`eq`、`neq`、`in`）：看那個值在這個狀態是什麼。
 		if ((condition.op === 'eq' || condition.op === 'neq' || condition.op === 'in') && Array.isArray(condition.args) && condition.args.length === 2) {
 			const [left, right] = condition.args as unknown as readonly [unknown, unknown]
@@ -148,16 +216,41 @@ export async function sourceAtState(world: ExpressionWorld, source: StatefulSour
 			const [read, wanted] = literals(right) !== undefined ? [left, literals(right)!] : [right, condition.op === 'in' ? undefined : literals(left)]
 			const from = valueSource(read)
 			if (from && wanted) {
+				const before = blocked
 				const options = await optionsOf(from)
-				if (options === undefined) return undefined
-				const equal = anyOf(options.filter(option => wanted.some(value => sameValue(option.value, value))).map(option => option.when))
-				return condition.op === 'neq' ? notOf(equal) : equal
+				if (options !== undefined) {
+					const equal = anyOf(options.filter(option => wanted.some(value => sameValue(option.value, value))).map(option => option.when))
+					return condition.op === 'neq' ? notOf(equal) : equal
+				}
+				if (from.kind !== 'output') blocked = before
 			}
 		}
-		// 只看狀態的比較（例如「只看狀態的公式」至少 1）：狀態代進去直接求值。
-		const holds = comparedByState(condition)
-		if (holds !== undefined) return holds ? TRUE : FALSE
+		// 其他的比較：狀態代進兩邊的值；只剩字面值時直接求值，還看名詞的是剩下的條件。
+		if (COMPARISONS.includes(condition.op) && Array.isArray(condition.args) && condition.args.length === 2) {
+			const parts: unknown[] = []
+			for (const item of condition.args) {
+				const part = await settled(item)
+				if (part === undefined || part === FAILS) return part
+				parts.push(part)
+			}
+			const left = { ...condition, args: parts }
+			const nouns = nounsInCondition(world, left)
+			// 還看名詞的比較也可能在這個狀態一定求不出（例如除數是只看狀態的零）；不一定的由它自己求值時看。
+			if (nouns !== undefined && nouns.size > 0) {
+				const before = doubt
+				const fails = await answered(conditionDefined(world, condition), 'a value it compares')
+				doubt = before
+				return fails ?? left
+			}
+			const known = comparedByState(left)
+			if (known !== undefined) return ofCompared(known)
+		}
 		return block('it combines the state with other values in a way that is not worked out state by state')
+	}
+	const ofCompared = (compared: boolean | 'failed'): unknown => {
+		if (compared !== 'failed') return compared ? TRUE : FALSE
+		block('a value it compares cannot be computed there')
+		return FAILS
 	}
 
 	const truthOf = async (from: StatefulSource): Promise<unknown> => {
@@ -183,7 +276,7 @@ export async function sourceAtState(world: ExpressionWorld, source: StatefulSour
 		}
 		if (from.kind === 'predicate') {
 			const holds = await truthOf(from)
-			return holds === undefined ? undefined : [{ value: true, when: holds }, { value: false, when: notOf(holds) }]
+			return holds === undefined || holds === FAILS ? undefined : [{ value: true, when: holds }, { value: false, when: notOf(holds) }]
 		}
 		if (from.kind === 'formula') {
 			const known = evaluated(from.target)
@@ -201,7 +294,7 @@ export async function sourceAtState(world: ExpressionWorld, source: StatefulSour
 		if (undecided !== FALSE) failed = true
 		for (const option of failed ? [] : facts.options!) {
 			const when = await reduced(option.region)
-			if (when === undefined) {
+			if (when === undefined || when === FAILS) {
 				failed = true
 				break
 			}
@@ -211,21 +304,24 @@ export async function sourceAtState(world: ExpressionWorld, source: StatefulSour
 		return failed || options.length === 0 ? block(`${nameOf(from)} has no single answer that can be worked out there`) : options
 	}
 
+	const doubts = () => doubt === undefined ? {} : { doubt }
 	if (source.kind === 'predicate') {
 		const holds = await truthOf(source)
-		return holds === undefined ? unknown(blocked!) : holds === TRUE || holds === FALSE ? { status: 'value', value: holds === TRUE } : { status: 'condition', condition: holds }
+		return holds === undefined || holds === FAILS ? unknown(blocked!) : holds === TRUE || holds === FALSE ? { status: 'value', value: holds === TRUE, ...doubts() } : { status: 'condition', condition: holds, ...doubts() }
 	}
 	const options = await optionsOf(source)
 	if (options === undefined) return unknown(blocked!)
 	const certain = options.find(option => option.when === TRUE)
-	if (certain) return { status: 'value', value: certain.value }
+	if (certain) return { status: 'value', value: certain.value, ...doubts() }
 	// boolean 的值還看名詞時，寫成「它是真的」的條件。
 	if (options.every(option => typeof option.value === 'boolean')) {
 		const holds = anyOf(options.filter(option => option.value === true).map(option => option.when))
-		return holds === TRUE || holds === FALSE ? { status: 'value', value: holds === TRUE } : { status: 'condition', condition: holds }
+		return holds === TRUE || holds === FALSE ? { status: 'value', value: holds === TRUE, ...doubts() } : { status: 'condition', condition: holds, ...doubts() }
 	}
 	return unknown(`${nameOf(source)} also depends on other values there`)
 }
+
+const COMPARISONS: readonly unknown[] = Object.freeze(['eq', 'neq', 'lt', 'lte', 'gt', 'gte'])
 
 /** 直接讀的一個值（`{ noun }`、`{ formula }`、`{ output }`）。 */
 function valueSource(value: unknown): StatefulSource | undefined {

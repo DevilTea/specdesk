@@ -26,6 +26,12 @@ export function definedSource(world: ExpressionWorld, source: Readonly<Record<st
 	return nodeOf(world, source, { outside: [] }).ok
 }
 
+/** 一個條件（不屬於任何定義、不在逐筆求值的地方）求得出的條件；證得出一定求得出時是永遠成立。 */
+export function conditionDefined(world: ExpressionWorld, condition: unknown): unknown {
+	const ok = predicateDefined(world, condition)
+	return ok === TRUE || alwaysHolds(world, ok) ? TRUE : ok
+}
+
 /** 一個運算式（不在逐筆求值的地方）求得出而且有值的條件。 */
 export function valueDefined(world: ExpressionWorld, value: unknown): unknown {
 	const scope: Scope = { outside: [] }

@@ -894,9 +894,9 @@ const LOOSE_CONDITION_NAME = 'looseCondition'
 
 /**
  * 只看 Lifecycle 狀態的一個條件（不屬於任何定義）：編譯一次，之後給狀態（{@link stateInputKey} → 狀態的元素 ID）求值。讀到名詞或決策表的輸出、編譯不過時是 undefined；
- * 求不出值（例如除以零）時 `evaluate` 回 undefined。
+ * 求不出值（例如除以零）時 `evaluate` 回 `failed`，輸入不對時是 undefined。
  */
-export function prepareStateCondition(world: ExpressionWorld, condition: unknown): Readonly<{ states: ReadonlyMap<string, StateVariable>; evaluate: (inputs: Readonly<Record<string, unknown>>) => boolean | undefined }> | undefined {
+export function prepareStateCondition(world: ExpressionWorld, condition: unknown): Readonly<{ states: ReadonlyMap<string, StateVariable>; evaluate: (inputs: Readonly<Record<string, unknown>>) => boolean | 'failed' | undefined }> | undefined {
 	const closure = closureOf(world, [], storedPredicateReferences(condition, '', ''))
 	if (closure.problems.length > 0 || closure.outputs.size > 0 || [...closure.nouns].some(id => !closure.typeOnly.has(id))) return undefined
 	const compiled = compileDefinitions(world, closure, undefined, { predicates: { [LOOSE_CONDITION_NAME]: condition } })
@@ -907,7 +907,7 @@ export function prepareStateCondition(world: ExpressionWorld, condition: unknown
 		if (issues.length > 0) return undefined
 		const evaluated = evaluateExpression(data, converted, { formulas: [], predicates: [LOOSE_CONDITION_NAME] })
 		const result = evaluated.success ? evaluated.predicates[LOOSE_CONDITION_NAME] : undefined
-		return result?.status === 'value' ? result.value : undefined
+		return result?.status === 'value' ? result.value : result?.status === 'failed' ? 'failed' : undefined
 	} }
 }
 
