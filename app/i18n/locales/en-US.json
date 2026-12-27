@@ -2661,6 +2661,7 @@
       "otherSelected": "Other scenario: ",
       "otherOption": "Other scenario: {title}",
       "onlyRelated": "Related only",
+      "noneRelated": "This scenario uses none of the items listed here.",
       "constraints": "Constraints from other features",
       "constraintOf": "Belongs to “{feature}”",
       "nouns": "Nouns",

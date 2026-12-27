@@ -128,6 +128,8 @@ const effects = (feature: string): readonly SemanticOperation[] => [
 	{ op: 'create', kind: 'operation', alias: 'tmp:issuePass', data: { key: 'issuePass', title: '發訪客證', outcomes: [{ key: 'issued', code: 'ISSUED', title: '已發', kind: 'success', choices: [{ noun: 'passNumber', fresh: true }, 'gate'] }, { key: 'closed', code: 'CLOSED', title: '不在開放時間', kind: 'failure' }] } },
 	rule('tmp:openHours', feature, '開放時間才發訪客證。', { anchors: [{ operationId: 'issuePass', kind: 'condition', outcome: 'closed' }] }),
 	scenario('tmp:afterHours', '下班後來領', ['tmp:openHours'], { when: ['呼叫 {{ref:issuePass}}'], then: ['看到不在開放時間'] }),
+	// 示範 Feature 本身、什麼都沒引用的情境：「只看相關」時一個項目都不剩（D550 (3)）。
+	scenario('tmp:lookAround', '只是來看看', [feature]),
 	rule('tmp:gateChoice', feature, '只在東門領。', {
 		anchors: [{ operationId: 'issuePass', kind: 'choice', outcome: 'issued', predicate: 'eastGate' }],
 		expression: { predicates: { eastGate: { predicate: { op: 'eq', args: [{ noun: 'gate' }, { literal: { type: 'enum', value: 'east' } }] } } } },
@@ -1273,6 +1275,52 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 				const none = node.locator('[data-spec-rule-example-kind="none"]')
 				await none.waitFor({ timeout: 15_000 })
 				expect((await none.innerText()).trim()).toBe(labels.none)
+			}
+		}
+		finally { await close(context, page) }
+	}, 120_000)
+
+	it('says that a scenario uses none of the listed items instead of leaving empty headings, in a status that is there beforehand, on desktop and phone, in both languages (D550 (3))', async () => {
+		const { context, page } = await signedIn()
+		try {
+			await context.addInitScript(() => localStorage.setItem('specdesk.workbench.specMode', 'reading'))
+			for (const { locale, message } of [
+				{ locale: 'zh-TW', message: '這個情境沒有用到這裡列的項目。' },
+				{ locale: 'en-US', message: 'This scenario uses none of the items listed here.' },
+			]) {
+				await context.addInitScript(value => localStorage.setItem('specdesk.workbench.locale', value), locale)
+				for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+					await page.setViewportSize(viewport)
+					const node = await openNode(page, ids.x!, 'effects')
+					const groups = node.locator('[data-spec-feature-group]')
+					await node.locator('[data-spec-feature-group="operations"]').waitFor({ timeout: 15_000 })
+					const status = node.locator('[data-spec-feature-none-related]')
+					// 內容變了螢幕閱讀器才會念：元素先在畫面上，是空的。
+					expect(await status.getAttribute('role')).toBe('status')
+					expect((await status.textContent())?.trim()).toBe('')
+					await status.evaluate(element => element.setAttribute('data-test-same', ''))
+					if (viewport.width < 640) {
+						await node.locator('[data-spec-feature-select]').click()
+						await page.getByRole('option', { name: '只是來看看' }).click()
+					}
+					else {
+						await node.locator('[data-spec-feature-menu]').click()
+						await page.getByRole('menuitem', { name: '只是來看看' }).click()
+					}
+					// 只選情境時項目都還在，沒有這句話。
+					await node.locator('[data-spec-feature-relation="none"]').first().waitFor()
+					expect(await groups.count()).toBeGreaterThan(1)
+					expect((await status.textContent())?.trim()).toBe('')
+					await node.locator('[data-spec-feature-only-related]').click()
+					await expect.poll(() => groups.count()).toBe(0)
+					expect((await status.innerText()).trim()).toBe(message)
+					expect(await status.getAttribute('data-test-same')).toBe('')
+					expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0)
+					// 關掉「只看相關」就回來。
+					await node.locator('[data-spec-feature-only-related]').click()
+					await expect.poll(() => groups.count()).toBeGreaterThan(1)
+					expect((await status.textContent())?.trim()).toBe('')
+				}
 			}
 		}
 		finally { await close(context, page) }

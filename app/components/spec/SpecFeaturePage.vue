@@ -60,6 +60,19 @@ const constraints = computed(() => (page.value?.constraints ?? []).filter(rule =
 const nouns = computed(() => (page.value?.nouns ?? []).filter(noun => shown('noun', noun.id)))
 const lifecycles = computed(() => (page.value?.lifecycles ?? []).filter(lifecycle => shown('lifecycle', lifecycle.id)))
 const operations = computed(() => (page.value?.operations ?? []).filter(operation => shown('operation', operation.id)))
+/**
+ * 規則那兩組：「只看相關」把整組收起來時不留空的標題；這個 Feature 沒有自己的 Rule 時照樣寫「沒有規則」。
+ */
+const ruleGroups = computed(() => [
+	{ key: 'rules', title: t('spec.node.feature.rules'), items: rules.value, all: page.value?.rules.length ?? 0 },
+	{ key: 'constraints', title: t('spec.featurePage.constraints'), items: constraints.value, all: page.value?.constraints.length ?? 0 },
+].filter(item => item.items.length > 0 || (item.key === 'rules' && item.all === 0)))
+/** 頁上列了項目，但是「只看相關」之後一個都不剩。 */
+const noneRelated = computed(() => {
+	const all = page.value
+	return all !== undefined && [all.rules, all.constraints, all.nouns, all.lifecycles, all.operations].some(items => items.length > 0)
+		&& [rules, constraints, nouns, lifecycles, operations].every(items => items.value.length === 0)
+})
 const steps = computed(() => specStepGroups(scenario.value ? props.view.readingText?.scenarioSteps?.[scenario.value.id] : undefined))
 
 const MARK_ICONS: Readonly<Record<RuleMark, string>> = { verified: 'i-lucide-circle-check', mismatch: 'i-lucide-circle-x', partial: 'i-lucide-circle-dashed', text_only: 'i-lucide-text' }
@@ -352,9 +365,18 @@ const itemClass = (kind: FeatureItemKind, id: string) => relation(kind, id) === 
       </div>
     </section>
 
+    <!-- 「只看相關」之後一個都不剩：元素一直都在，內容變了螢幕閱讀器才會念 -->
+    <p
+      role="status"
+      :class="noneRelated ? 'text-sm text-muted' : 'sr-only'"
+      data-spec-feature-none-related
+    >
+      {{ noneRelated ? t('spec.featurePage.noneRelated') : '' }}
+    </p>
+
     <!-- 規則：自己的照 rank，和其他功能的約束 -->
     <section
-      v-for="group in [{ key: 'rules', title: t('spec.node.feature.rules'), items: rules, all: page?.rules.length ?? 0 }, { key: 'constraints', title: t('spec.featurePage.constraints'), items: constraints, all: page?.constraints.length ?? 0 }].filter(item => item.all > 0 || item.key === 'rules')"
+      v-for="group in ruleGroups"
       :key="group.key"
       class="space-y-2"
       :data-spec-feature-group="group.key"
@@ -477,7 +499,7 @@ const itemClass = (kind: FeatureItemKind, id: string) => relation(kind, id) === 
             class="underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
             :data-spec-node-link="noun.id"
           >
-            <bdi>{{ noun.title || noun.key }}</bdi>
+            <bdi>{{ noun.title || noun.key || noun.id }}</bdi>
           </ULink>
           <span
             v-if="relation('noun', noun.id) === 'used'"
@@ -560,7 +582,7 @@ const itemClass = (kind: FeatureItemKind, id: string) => relation(kind, id) === 
             class="underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
             :data-spec-node-link="operation.id"
           >
-            <bdi>{{ operation.title || operation.key }}</bdi>
+            <bdi>{{ operation.title || operation.key || operation.id }}</bdi>
           </ULink>
           <span
             v-if="relation('operation', operation.id) === 'used'"

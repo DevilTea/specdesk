@@ -2661,6 +2661,7 @@
       "otherSelected": "其他情境：",
       "otherOption": "其他情境：{title}",
       "onlyRelated": "只看相關",
+      "noneRelated": "這個情境沒有用到這裡列的項目。",
       "constraints": "其他功能的約束",
       "constraintOf": "屬於「{feature}」",
       "nouns": "名詞",

@@ -24,7 +24,7 @@ import { featureKeyScenariosOf, LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD } fro
  * - `rules`：自己的 Rule（照 `rank`）；`constraints`：`constrains` 指向這個 Feature 或它的 Rule 的其他 Feature 的 Rule，另列一組，依所屬的
  *   Feature 的 ID、再照 `rank`；示範那些 Rule 的 Scenario 不算進情境（D460 (7)）。
  * - `nouns`：自己的 Rule（statement、公式、Predicate、決策表）和情境（步驟、例子欄）直接引用的名詞，不遞移展開；`lifecycles`：自己的 Rule
- *   錨定或決策表條件指到的，加上情境的 `eventPath` 和例子表狀態欄指到的（D460 (7)）；`operations`：自己的 Rule 錨定的操作（D550 (3)）。
+ *   錨定或決策表條件指到的，加上情境的 `eventPath` 和例子表狀態欄指到的（D460 (7)）；`operations`：自己的 Rule 錨定的，加上情境的 `when` 引用的操作（D550 (3)）。
  * - 每個情境的 `strong`（情境 `demonstrates` 的 Rule）、`weak`（錨點落在情境的 `eventPath` 上、不是強關聯的 Rule，畫面帶「路徑經過」，
  *   D460 (8)）、`nouns`（步驟和例子欄引用的名詞）、`lifecycles`（`eventPath` 和例子表狀態欄的 Lifecycle）、
  *   `operations`（`when` 引用的操作，D490）；`path` 是 `eventPath` 在狀態圖上的路徑，
@@ -221,7 +221,10 @@ export async function featurePage(index: DerivedIndex, source: SemanticSource, f
 	const keyed = (ids: ReadonlySet<string>) => [...ids].map(id => ({ id, title: text(resources.get(id)!.data.title), key: text(resources.get(id)!.data.key) }))
 		.sort((a, b) => collator.compare(a.title, b.title) || compareCodeUnits(a.key, b.key) || compareCodeUnits(a.id, b.id))
 	const nouns = keyed(nounIds)
-	const operations = keyed(new Set(ownRules.flatMap(rule => referenced(rule.id, name => RULE_OPERATION_RELATIONS.has(name), operationOf))))
+	const operations = keyed(new Set([
+		...ownRules.flatMap(rule => referenced(rule.id, name => RULE_OPERATION_RELATIONS.has(name), operationOf)),
+		...Object.values(scenarios).flatMap(scenario => scenario.operations),
+	]))
 	const lifecycleIds = new Set([
 		...ownRules.flatMap(rule => referenced(rule.id, name => RULE_LIFECYCLE_RELATIONS.has(name), lifecycleOf)),
 		...Object.values(scenarios).flatMap(scenario => scenario.lifecycles),

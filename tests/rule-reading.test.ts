@@ -15,7 +15,7 @@ import { indexSemanticSource, indexWorld } from '../src/platform/semantic/index-
 import { clearNameCache } from '../src/platform/semantic/names'
 import { readSemanticNodeById } from '../src/platform/semantic/reads'
 import { ruleReadingExample } from '../src/platform/semantic/rule-reading'
-import { expressionWorkspace, indexOf, ORDER_NOUNS, ORDER_RULES, write } from './support/expressions'
+import { expressionWorkspace, indexOf, ORDER_NOUNS, ORDER_RULES, revisionOf, write } from './support/expressions'
 import { keyViewOf } from './support/lifecycle-elements'
 
 // 驗收依據：RFC 11 §6「節點檢視的分層和兩種模式」〔共識：D435 (4)〕〔推得：D439 (7)〕。Rule 在閱讀模式第 2 層的一個例子，依內容的種類：
@@ -169,6 +169,69 @@ describe('one example for a Rule in reading mode (D435 (4), D439 (7))', () => {
 		const shown: SemanticOperation = { op: 'create', kind: 'scenario', alias: 'tmp:accepts', data: { title: '刷卡', when: ['顧客結帳'], then: ['接受'], demonstrates: ['tmp:accepted'], examples: { inputs: ['paymentMethod'], expects: ['accepted'], rows: [row('刷卡', { paymentMethod: 'card' }, { accepted: true })] } } }
 		const { index, ids } = await workspace([ANCHORED[0]!, PAYMENT, reads, shown])
 		expect((await example(index, ids.accepted!)).kind).toBe('anchor')
+	})
+
+	/** 有錨點的 Rule：折價券大於 0。 */
+	const hasCoupon = (alias: string): SemanticOperation => ({ op: 'create', kind: 'rule', alias: `tmp:${alias}`, data: { parent: 'tmp:order', statement: '有折價券。', anchors: [{ lifecycleId: 'tmp:door', event: 'open', kind: 'permission' }],
+		expression: { predicates: { [alias]: { title: '有折價券', predicate: { op: 'gt', args: [{ noun: 'coupon' }, { literal: { type: 'money', currency: 'TWD', value: '0' } }] } } } } } })
+	const couponRow = (demonstrates: string, inputs: readonly string[], expects: readonly string[], values: JsonObject = {}): SemanticOperation => ({ op: 'create', kind: 'scenario', alias: 'tmp:coupons', data: { title: '折價券', when: ['顧客結帳'], then: ['看到折價'], demonstrates: [demonstrates],
+		examples: { inputs: [...inputs], expects: [...expects], rows: [row('用一張', { coupon: '1', ...values }, Object.fromEntries(expects.map(key => [key, true])))] } } })
+
+	it('takes the row of a Scenario that demonstrates the Rule also when the table expects nothing of it, but not a row of another Rule (D439 (7), D550 (8))', async () => {
+		const { engine, index, ids } = await workspace([ANCHORED[0]!, hasCoupon('used'), hasCoupon('other'), couponRow('tmp:used', ['coupon'], [])])
+		expect(await example(index, ids.used!)).toMatchObject({ kind: 'values', scenario: { id: ids.coupons }, inputs: [{ label: '折價券金額', value: '1' }], results: [{ label: '有折價券', value: true }] })
+		// 別條 Rule 有例子不算。
+		expect(await example(index, ids.other!)).toEqual({ kind: 'none' })
+		// 示範它的 Scenario 刪除之後也不算。
+		await write(engine, [{ op: 'delete', id: ids.coupons! }], { [ids.coupons!]: await revisionOf(engine, 'scenario', ids.coupons!) })
+		expect(await example(await indexOf(engine), ids.used!)).toEqual({ kind: 'none' })
+	})
+
+	it('does not count the rows another Rule is computed on as an example of this one (D550 (8))', async () => {
+		const { index, ids } = await workspace([ANCHORED[0]!, hasCoupon('used'), hasCoupon('other'), couponRow('tmp:used', ['coupon'], ['used'])])
+		expect((await example(index, ids.used!)).kind).toBe('values')
+		expect(await example(index, ids.other!)).toEqual({ kind: 'none' })
+	})
+
+	it('falls back to the anchors, not to "no example yet", when the example table or the definition has an error (D550 (8))', async () => {
+		const { engine, ids } = await workspace([ANCHORED[0]!, hasCoupon('used'), couponRow('tmp:used', ['coupon', 'paymentMethod'], ['used'], { paymentMethod: 'card' })])
+		const file = (directory: string, id: string) => join(engine.worktreeRoot, '.specdesk', `semantic/${directory}/${id}.json`)
+		// 繞過服務改壞的檔案：公式的型別不對。
+		const before = await readFile(file('rules', ids.used!), 'utf8')
+		const broken = JSON.parse(before, (key, value: unknown) => key === 'literal' ? { type: 'boolean', value: true } : value) as JsonObject
+		await writeFile(file('rules', ids.used!), `${JSON.stringify(broken, null, '\t')}\n`)
+		clearDerivedIndexCache()
+		expect((await example(await indexOf(engine), ids.used!)).kind).toBe('anchor')
+		// 例子表有 error：輸入欄的名詞不見了。
+		await writeFile(file('rules', ids.used!), before)
+		await rm(file('nouns', ids.paymentMethod!))
+		clearDerivedIndexCache()
+		expect((await example(await indexOf(engine), ids.used!)).kind).toBe('anchor')
+	})
+
+	it('names a deleted operation, and lists an anchor whose outcome is gone apart from one that names none (D550 (9))', async () => {
+		const outcomes = [{ key: 'done', code: 'DONE', title: '完成', kind: 'success' }, { key: 'refused', code: 'REFUSED', title: '拒絕', kind: 'failure' }]
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'operation', alias: 'tmp:submit', data: { key: 'submitOrder', title: '送出訂單', outcomes } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:stock', data: { parent: 'tmp:order', statement: '庫存不夠時不能下單。', anchors: [{ operationId: 'tmp:submit', kind: 'condition', outcome: 'refused' }, { operationId: 'tmp:submit', kind: 'effect', outcome: 'done' }] } },
+		])
+		await write(engine, [{ op: 'delete', id: ids.submit! }], { [ids.submit!]: await revisionOf(engine, 'operation', ids.submit!) })
+		expect(await example(await indexOf(engine), ids.stock!)).toEqual({ kind: 'anchor', fragments: [
+			{ at: 'operation', anchorKind: 'condition', operationId: ids.submit, operationTitle: '送出訂單', outcome: '拒絕' },
+			{ at: 'operation', anchorKind: 'effect', operationId: ids.submit, operationTitle: '送出訂單', outcome: '完成' },
+		] })
+		// 繞過服務改壞的檔案：一個錨點沒寫結果，一個的結果不存在；兩個都沒有結果的名稱，但是不是同一件事。
+		const file = join(engine.worktreeRoot, '.specdesk', `semantic/rules/${ids.stock}.json`)
+		const rule = JSON.parse(await readFile(file, 'utf8')) as JsonObject
+		const [condition, effect] = rule.anchors as JsonObject[]
+		const bare = { ...condition }
+		delete bare.outcome
+		await writeFile(file, `${JSON.stringify({ ...rule, anchors: [bare, { ...effect, outcome: ids.submit }] }, null, '\t')}\n`)
+		clearDerivedIndexCache()
+		expect(await example(await indexOf(engine), ids.stock!)).toEqual({ kind: 'anchor', fragments: [
+			{ at: 'operation', anchorKind: 'condition', operationId: ids.submit, operationTitle: '送出訂單' },
+			{ at: 'operation', anchorKind: 'effect', operationId: ids.submit, operationTitle: '送出訂單', missing: 'outcome' },
+		] })
 	})
 
 	it('names the operation and the outcome of a Rule anchored only on operations, in the order of its anchors (D550 (9))', async () => {

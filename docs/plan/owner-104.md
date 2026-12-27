@@ -178,7 +178,7 @@ owner 2026-12-26 對 [specdesk#347](https://github.com/DevilTea/specdesk/issues/
 | --- | --- | --- |
 | (1) `chapter` 相同就接受 | 符合 | `nodes.ts` 281（不同時 `semantic.position_changed`） |
 | (2) 其他情境在選單裡 | 符合 | `app/utils/feature-page.ts` 12、`app/components/spec/SpecFeaturePage.vue` 50–53 |
-| (3) 列出有關的操作 | 符合（PR 5） | `feature-page.ts` 的 `operations`（自己的 Rule 錨定的），情境的 `operations` 是 `when` 引用的；`SpecFeaturePage.vue` 的「操作」 |
+| (3) 列出有關的操作 | 符合（PR 5） | `feature-page.ts` 的 `operations`（自己的 Rule 錨定的，加上情境的 `when` 引用的）；`SpecFeaturePage.vue` 的「操作」 |
 | (4) 摘要只數自己的 | 符合 | `feature-page.ts` 227–233 |
 | (5) 位置不在這一章 | 符合 | `batch.ts` 2079（`semantic.invalid_place`） |
 | (6) 章的順序有變 | 符合 | `src/product/workspace-impact.ts` 85–96 |
