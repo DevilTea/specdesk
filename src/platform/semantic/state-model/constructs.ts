@@ -1,0 +1,326 @@
+import { isRecord } from '../../../domain/validation'
+import { claimConditions, claimReferences, claimSubjects, type RuleClaim } from '../claim-format'
+import { definedByOf } from '../defined-by'
+import { cellConditions, columnSourceKind, type StoredCell, type StoredColumnSource, type StoredCondition } from '../decision-table'
+import { definitionGraph } from '../definition-graph'
+import { formulaValueType } from '../expression-compile'
+import { worldOutputs, type ExpressionWorld } from '../expression-world'
+import { isListEdit, isListMap } from '../expression-format'
+import { INITIAL_FIELD, OUTSIDE_FIELD, PER_FIELD, PER_SYSTEM } from '../noun-state'
+import type { StoredFieldType, StoredNounType } from '../noun-type'
+import { operationParts, type OperationParts } from './parts'
+import { tableColumns, type Reads } from './reads'
+import type { Relevant } from './relevant'
+import { bodyOf } from './subjects'
+import { enter, itemOf, nounPlace, placeField, visit, type Item } from './terms'
+
+/**
+ * 沒有對照過的寫法（17 §7〔共識：D558〕）：主張牽連到的規格用到的每一種寫法，和用在哪裡。獨立的驗算比過的列在 {@link COMPARED}，沒有列到的一律是沒有對照過，主張就是沒有查完。
+ *
+ * 所以名稱照看到的內容組出來，不認得的也組得出一個名稱：以後加新的運算、型別或欄位，忘記改這裡只會多說沒有查完。
+ */
+export type Construct = string
+
+/** 用在哪裡：資源（和裡面的元素）的 ID，和那一種的位置說明（欄位名稱、運算）。 */
+export type ConstructPlace = Readonly<{ resource: string; element?: string | undefined }>
+
+/** 對照過的寫法。引擎和驗算照現在的規則重新對照、重數份數之後才放進來（D558 (2)），在那之前是空的。 */
+export const COMPARED: ReadonlySet<Construct> = new Set()
+
+/** 用到的寫法裡沒有對照過的；`compared` 給測試換。 */
+export function notCompared(used: ReadonlyMap<Construct, readonly ConstructPlace[]>, compared: ReadonlySet<Construct> = COMPARED): ReadonlyMap<Construct, readonly ConstructPlace[]> {
+	return new Map([...used].filter(([construct]) => !compared.has(construct)))
+}
+
+/** 名詞的說明欄位，不影響結論；`type`、`definedBy` 這些另外看。 */
+const NOUN_WORDS: ReadonlySet<string> = new Set(['key', 'title', 'definition', 'notes', 'derivedFrom', 'type', 'definedBy', PER_FIELD, INITIAL_FIELD, OUTSIDE_FIELD])
+/** 型別的這些欄位另外看，或只是名稱。 */
+const TYPE_PARTS: ReadonlySet<string> = new Set(['type', 'fields', 'values', 'of', 'list', 'identity', 'key', 'title'])
+const OUTCOME_WORDS: ReadonlySet<string> = new Set(['id', 'key', 'code', 'title', 'kind', 'changes', 'choices', 'events', 'creates', 'returns', 'source'])
+const CLAIM_WORDS: ReadonlySet<string> = new Set(['key', 'title', 'kind', 'for'])
+const TABLE_WORDS: ReadonlySet<string> = new Set(['id', 'key', 'title', 'inputs', 'outputs', 'hitPolicy', 'rules', 'guards'])
+
+/** `rule` 是寫這條主張的規則，位置用的。 */
+export function constructsUsed(world: ExpressionWorld, relevant: Relevant, claim: RuleClaim, rule: string): ReadonlyMap<Construct, readonly ConstructPlace[]> {
+	const found = new Map<Construct, ConstructPlace[]>()
+	const use = (construct: Construct, place: ConstructPlace) => {
+		const places = found.get(construct)
+		if (!places) found.set(construct, [place])
+		else if (!places.some(item => item.resource === place.resource && item.element === place.element)) places.push(place)
+	}
+	const parts = [...relevant.operations.keys()].flatMap(id => operationParts(world, id) ?? [])
+	const effects = parts.flatMap(item => item.outcomes.flatMap(outcome => [...outcome.changes].flatMap(([noun, all]) => relevant.nouns.has(noun) ? all : [])))
+	const reads: readonly Reads[] = [relevant.claim.reads, ...parts.flatMap(item => [...item.conditions.map(part => part.reads), ...item.outcomes.flatMap(outcome => outcome.limits.map(limit => limit.reads))]), ...effects.map(effect => effect.reads), ...relevant.environment.map(event => event.reads)]
+
+	// 名詞：放值的，和讀到的參數、挑的值、`for`。沒有地方讀的參數不算。
+	const listed = claimSubjects(claim.claim)
+	const choices = parts.flatMap(item => item.outcomes.flatMap(({ outcome }) => outcome.choices ?? []))
+	const withNouns = claimReferences(claim).filter(reference => reference.kind === 'with').map(reference => reference.target)
+	for (const noun of new Set([...relevant.nouns.keys(), ...reads.flatMap(item => [...item.given]), ...listed, ...choices.map(choice => choice.noun), ...withNouns])) nounConstructs(world, noun, construct => use(construct, { resource: noun }))
+	for (const id of relevant.lifecycles.keys()) lifecycleConstructs(world, id, construct => use(construct, { resource: id }))
+	for (const id of new Set([...relevant.subjects.keys()].filter(subject => world.lifecycle(subject)))) lifecycleConstructs(world, id, construct => use(construct, { resource: id }))
+
+	const tables = new Set(reads.flatMap(item => [...item.tables]))
+	for (const id of tables) tableConstructs(world, id, construct => use(construct, { resource: world.decisionTable(id)?.rule ?? id, element: id }))
+	for (const id of new Set(reads.flatMap(item => [...item.definitions]))) {
+		const definition = world.definition(id)
+		expressionConstructs(world, bodyOf(world, id), undefined, construct => use(construct, { resource: definition?.rule ?? id, element: id }))
+	}
+	for (const operation of parts) operationConstructs(world, operation, relevant, (construct, element) => use(construct, { resource: operation.operation.id, element }))
+	for (const { effect, entry, rule } of effects) {
+		const noun = Object.keys(effect.set).find(id => effect.set[id] === entry)
+		entryConstructs(world, noun, entry, construct => use(construct, { resource: rule, element: noun }))
+	}
+	for (const event of relevant.environment) {
+		const at = (construct: Construct) => use(construct, { resource: event.lifecycle, element: event.event })
+		at('environment.event')
+		if (event.tables.length > 0) at('environment.condition:guards')
+		if (event.text.length > 0) at('environment.condition:text')
+		if (event.tables.length + event.text.length > 1) at('environment.condition:several')
+	}
+	claimConstructs(world, claim, construct => use(construct, { resource: rule, element: claim.id }))
+	return new Map([...found].sort(([left], [right]) => left < right ? -1 : 1))
+}
+
+type Use = (construct: Construct) => void
+
+function nounConstructs(world: ExpressionWorld, id: string, use: Use): void {
+	const noun = world.noun(id)
+	if (!noun) return use('noun:missing')
+	const { data, type } = noun
+	const kind = type?.type ?? 'none'
+	typeConstructs(world, 'noun', data.type, type, use)
+	const defined = definedByOf(data)
+	if (defined) use(`noun.defined_by:${defined.kind}`)
+	if (Object.hasOwn(data, PER_FIELD)) use(`noun.per:${perKind(data.per)}`)
+	if (Object.hasOwn(data, INITIAL_FIELD)) use(`noun.initial:${isRecord(data.initial) && data.initial.absent === true ? 'absent' : kind}`)
+	if (Object.hasOwn(data, OUTSIDE_FIELD)) use(`noun.outside:${String(data.outside)}:${kind}`)
+	for (const field of Object.keys(data)) if (!NOUN_WORDS.has(field)) use(`noun.setting:${field}`)
+}
+
+const perKind = (per: unknown): string => per === PER_SYSTEM ? PER_SYSTEM : isRecord(per) ? Object.keys(per).sort().join('+') : 'form'
+
+/** `stored` 是檔案裡寫的（看得出沿用別的名詞的型別），`type` 是換好的。 */
+function typeConstructs(world: ExpressionWorld, at: string, stored: unknown, type: StoredFieldType | StoredNounType | undefined, use: Use): void {
+	if (isRecord(stored) && typeof stored.noun === 'string') use(`${at}:borrowed`)
+	// 有寫型別卻解不出來的（例如有不認得的設定），和沒有寫型別的分開。
+	if (!type) return use(`${at}:${stored === undefined ? 'none' : 'unresolved'}`)
+	use(`${at}:${type.type}`)
+	for (const setting of Object.keys(type)) if (!TYPE_PARTS.has(setting)) use(`${at}.setting:${type.type}.${setting}`)
+	if (type.type === 'set') use(`${at}.set_of:${typeof type.of === 'string' ? 'enum' : type.of.type}`)
+	if (type.type === 'ref') {
+		const target = world.noun(type.list)?.type
+		// 對方那一筆又有 `ref`：一份接一份指下去，或互指。
+		if (target?.type === 'list' && target.fields.some(field => holdsRef(field.type))) use(`${at}.ref:chain`)
+	}
+	if (type.type !== 'list' && type.type !== 'record') return
+	if (type.type === 'list' && type.identity === undefined) use(`${at}.list:no_identity`)
+	const inside = isRecord(stored) && Array.isArray(stored.fields) ? stored.fields as readonly unknown[] : []
+	for (const field of type.fields) {
+		const written = inside.find(item => isRecord(item) && item.id === field.id)
+		typeConstructs(world, at === 'noun' ? `${type.type}.field` : `${at}.field`, isRecord(written) ? written.type : undefined, field.type, use)
+	}
+}
+
+const holdsRef = (type: StoredFieldType): boolean => type.type === 'ref' || ((type.type === 'record' || type.type === 'list') && type.fields.some(field => holdsRef(field.type)))
+
+function lifecycleConstructs(world: ExpressionWorld, id: string, use: Use): void {
+	const model = world.lifecycle(id)?.model
+	if (!model) return use('lifecycle:missing')
+	use(`lifecycle:${model.rootKind}`)
+	use(`lifecycle.per:${model.doc.per === undefined ? 'none' : perKind(model.doc.per)}`)
+}
+
+function tableConstructs(world: ExpressionWorld, id: string, use: Use): void {
+	const table = world.decisionTable(id)?.table
+	if (!table) return use('table:missing')
+	use(`table.hit_policy:${String(table.hitPolicy)}`)
+	for (const field of Object.keys(table)) if (!TABLE_WORDS.has(field)) use(`table.setting:${field}`)
+	const kinds = new Map(tableColumns(world.decisionTable(id)!).map(({ id: column, source }) => {
+		const from = columnSourceKind(source as StoredColumnSource)
+		const type = from === 'noun' ? world.noun(String(source.noun))?.type : from === 'formula' ? formulaTypeOf(world, String(source.formula)) : from === 'output' ? worldOutputs(world).get(String(source.output))?.type : undefined
+		return [column, `${from}${type === undefined ? '' : `:${String((type as Readonly<{ type?: unknown }>).type ?? 'other')}`}`] as const
+	}))
+	for (const kind of kinds.values()) use(`table.input:${kind}`)
+	for (const row of Array.isArray(table.rules) ? table.rules : []) {
+		if (!isRecord(row) || !isRecord(row.when)) continue
+		for (const [column, cell] of Object.entries(row.when)) {
+			if (Array.isArray(cell)) use('table.cell:several')
+			for (const condition of cellConditions(cell as StoredCell)) use(`table.cell:${cellKind(condition)}:${kinds.get(column) ?? 'other'}`)
+		}
+	}
+	for (const output of Array.isArray(table.outputs) ? table.outputs : []) {
+		const type = isRecord(output) && isRecord(output.type) ? output.type : {}
+		use(`table.output:${type.outcome === true ? 'outcome' : typeof type.noun === 'string' ? 'borrowed' : String(type.type ?? 'other')}`)
+	}
+}
+
+const cellKind = (condition: StoredCondition): string => !isRecord(condition) ? 'value' : Object.hasOwn(condition, 'absent') ? 'absent' : 'interval'
+
+function formulaTypeOf(world: ExpressionWorld, id: string): Readonly<{ type: string }> | undefined {
+	const formula = world.definition(id)?.element.formula
+	return formula && formulaValueType(world, formula) as Readonly<{ type: string }> | undefined
+}
+
+function operationConstructs(world: ExpressionWorld, parts: OperationParts, relevant: Relevant, use: (construct: Construct, element?: string) => void): void {
+	const { operation, conditions, outcomes, params } = parts
+	if (params.size > 0) use('operation.params')
+	for (const { kind, by, outcome } of conditions) use(`operation.${kind}:${by}`, outcome)
+	const tables = new Set(conditions.flatMap(part => part.by === 'table' ? [part.table] : []))
+	if (tables.size > 1) use('operation.tables:several')
+	const successes = outcomes.filter(({ outcome }) => outcome.kind === 'success').length
+	if (successes !== 1) use(`operation.successes:${successes === 0 ? 'none' : tables.size > 0 ? 'table' : 'undecided'}`)
+	for (const { outcome, limits, changes } of outcomes) {
+		const at = (construct: Construct) => use(construct, outcome.id)
+		for (const field of Object.keys(outcome)) if (!OUTCOME_WORDS.has(field)) at(`outcome.setting:${field}`)
+		if (outcome.source !== undefined) at(`outcome.source:${outcome.source}`)
+		if (outcome.creates !== undefined) at('outcome.creates')
+		if ((outcome.returns ?? []).length > 0) at('outcome.returns')
+		const events = outcome.events ?? []
+		if (events.length > 0) at('outcome.events')
+		if (events.some(event => event.whenUnavailable !== undefined)) at('outcome.when_unavailable')
+		const lifecycles = new Set(events.map(event => event.lifecycleId))
+		if (lifecycles.size > 1) at('outcome.events:several_lifecycles')
+		if (events.length > lifecycles.size) at('outcome.events:several')
+		for (const { noun, fresh } of outcome.choices ?? []) at(`outcome.choice:${fresh ? 'fresh:' : ''}${world.noun(noun)?.type?.type ?? 'none'}`)
+		if (limits.length > 0) at('outcome.choice_limit')
+		for (const [noun, effects] of changes) {
+			if (!relevant.nouns.has(noun)) continue
+			at('outcome.changes')
+			if (effects.length === 0 && !definedByOf(world.noun(noun)?.data)) at('outcome.effect:missing')
+			if (effects.length > 1) at('outcome.effect:several')
+		}
+	}
+	if (operation.data.params !== undefined && !Array.isArray(operation.data.params)) use('form:params')
+}
+
+/** 一個 `effect` 對一個名詞寫的內容：改清單的寫法，和裡面的運算。 */
+function entryConstructs(world: ExpressionWorld, noun: string | undefined, entry: unknown, use: Use): void {
+	const item = noun === undefined ? undefined : itemOf(world, noun, undefined)
+	// 改清單的每一個部分有自己的代號，裡面讀的都是這一筆，不分代號。
+	const inside = (value: unknown, as: unknown) => expressionConstructs(world, value, item && { ...item, as }, use)
+	if (isListMap(entry)) {
+		use('edit:map')
+		return inside(Object.values(isRecord(entry.set) ? entry.set : {}), entry.as)
+	}
+	if (!isListEdit(entry)) {
+		if (noun !== undefined && world.noun(noun)?.type?.type === 'list') use('edit:whole')
+		return expressionConstructs(world, entry, undefined, use)
+	}
+	const kinds = Object.keys(entry.edit)
+	for (const kind of kinds) use(`edit:${kind}`)
+	if (kinds.length > 1) use('edit:several_kinds')
+	const { remove, change, add } = entry.edit
+	if (isRecord(remove)) inside(remove.where, remove.as)
+	if (isRecord(change)) inside([change.where, ...Object.values(isRecord(change.set) ? change.set : {})], change.as)
+	if (Array.isArray(add) && add.length > 1) use('edit:add_several')
+	for (const record of Array.isArray(add) ? add : []) expressionConstructs(world, isRecord(record) && isRecord(record.record) ? Object.values(record.record) : record, undefined, use)
+}
+
+/** 拿來比的運算，名稱要帶比的型別；其他的帶第一個運算元的型別。 */
+function expressionConstructs(world: ExpressionWorld, value: unknown, items: Item | undefined, use: Use): void {
+	visit(world, value, items, (node, scope) => {
+		if (isRecord(node.literal)) return use(`literal:${String(node.literal.type)}`)
+		if (Object.hasOwn(node, 'absent')) return use('literal:absent')
+		if (Array.isArray(node.follow)) use('read:follow')
+		if (typeof node.op === 'string') return operatorConstructs(world, node, scope, use)
+		if (Object.hasOwn(node, 'state')) return use(isRecord(node.state) && node.state.member !== undefined ? 'read:state.member' : 'read:state')
+		if (isRecord(node.happens)) {
+			use('happens')
+			for (const field of ['outcome', 'with']) if (node.happens[field] !== undefined) use(`happens.${field}`)
+			return
+		}
+		for (const leaf of ['noun', 'field', 'formula', 'predicate', 'output', 'position', 'record']) if (Object.hasOwn(node, leaf)) return use(`read:${leaf}`)
+		use(`form:${Object.keys(node).sort().join('+')}`)
+	})
+}
+
+function operatorConstructs(world: ExpressionWorld, node: Readonly<Record<string, unknown>>, scope: Item | undefined, use: Use): void {
+	const { op, args } = node
+	const inner = Object.hasOwn(node, 'list') ? enter(world, node, scope) : scope
+	if (Object.hasOwn(node, 'list')) {
+		use(`op:${String(op)}:list`)
+		if (typeof node.list !== 'string') use(`list.source:${isRecord(node.list) ? Object.keys(node.list).sort().join('+') : 'form'}`)
+		if (scope) use('list.inside_item')
+		for (const setting of Object.keys(node)) if (!['op', 'list', 'as', 'where', 'of', 'holds'].includes(setting)) use(`op:${String(op)}.setting:${setting}`)
+		if (node.of !== undefined) use(`op:${String(op)}:of:${typeName(world, node.of, inner)}`)
+		return
+	}
+	const operands = Array.isArray(args) ? args : []
+	const names = new Set(operands.flatMap(item => Array.isArray(item) ? item : [item]).map(item => typeName(world, item, scope)))
+	// 判斷式合起來的（`all`、`not`）只有 `boolean`；型別不同的（時間點加期間）每一種都寫。沒有值的那一邊不影響比的是什麼型別。
+	names.delete('absent')
+	use(`op:${String(op)}:${[...names].sort().join('+')}`)
+}
+
+/** 判斷式算出來的都是 `boolean`。 */
+const PREDICATES: ReadonlySet<string> = new Set(['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'in', 'all', 'any', 'not', 'isPresent', 'matches', 'contains', 'subset', 'isEmpty', 'forall', 'exists'])
+
+/** 一個運算式算出來的型別名稱；看不出來時是 `other`，永遠對不上對照過的清單。 */
+function typeName(world: ExpressionWorld, value: unknown, scope: Item | undefined): string {
+	if (!isRecord(value)) return 'other'
+	if (isRecord(value.literal)) return String(value.literal.type)
+	if (Object.hasOwn(value, 'absent')) return 'absent'
+	if (typeof value.predicate === 'string' || Object.hasOwn(value, 'state') || Object.hasOwn(value, 'happens')) return 'boolean'
+	if (Object.hasOwn(value, 'record')) return 'record'
+	const follow = Array.isArray(value.follow) ? value.follow.map(id => ({ id: String(id), key: undefined })) : []
+	const along = (start: ReturnType<typeof nounPlace> | undefined) => follow.reduce((place, step) => place && placeField(world, place, step), start)?.type?.type ?? 'other'
+	if (typeof value.noun === 'string') return along(nounPlace(world, value.noun))
+	if (typeof value.formula === 'string') return follow.length === 0 ? formulaTypeOf(world, value.formula)?.type ?? 'other' : 'other'
+	if (typeof value.output === 'string') return String((worldOutputs(world).get(value.output)?.type as Readonly<{ type?: unknown }> | undefined)?.type ?? 'other')
+	if (typeof value.field === 'string') return fieldName(world, value, scope)
+	const args = Array.isArray(value.args) ? value.args : []
+	const { op } = value
+	if (typeof op !== 'string') return 'other'
+	if (PREDICATES.has(op)) return 'boolean'
+	if (op === 'count' || op === 'round') return 'integer'
+	if (op === 'if') return typeName(world, value.then, scope)
+	if (op === 'add' || op === 'sub' || op === 'min' || op === 'max' || op === 'coalesce') {
+		const kinds = new Set(args.map(item => typeName(world, item, scope)).filter(name => name !== 'absent'))
+		if (kinds.size === 1) return op === 'sub' && kinds.has('instant') ? 'duration' : [...kinds][0]!
+		return kinds.size === 2 && kinds.has('instant') && kinds.has('duration') ? 'instant' : 'other'
+	}
+	return 'other'
+}
+
+function fieldName(world: ExpressionWorld, value: Readonly<Record<string, unknown>>, scope: Item | undefined): string {
+	let item = scope
+	while (item && value.of !== undefined && item.as !== value.of) item = item.outer
+	const steps = [value.field, ...(Array.isArray(value.follow) ? value.follow : [])].map(id => ({ id: String(id), key: world.fieldOf(String(id))?.key }))
+	const kinds = new Set((item?.read(steps) ?? []).map(place => place.type?.type ?? 'other'))
+	return kinds.size === 1 ? [...kinds][0]! : 'other'
+}
+
+function claimConstructs(world: ExpressionWorld, claim: RuleClaim, use: Use): void {
+	const { kind } = claim.claim
+	use(`claim:${kind}`)
+	const conditions: readonly string[] = claimConditions(claim.claim)
+	for (const field of Object.keys(claim.claim)) if (!CLAIM_WORDS.has(field) && !conditions.includes(field)) use(`claim.setting:${field}`)
+	const listed = claimSubjects(claim.claim)
+	if (listed.length > 0) use(`claim.for:${listed.length === 1 ? 'one' : 'several'}`)
+	for (const field of claimConditions(claim.claim)) {
+		const condition = claim.claim[field]
+		expressionConstructs(world, condition, undefined, use)
+		// 每個條件裡各讀到哪一類：同一種讀法寫在不同的條件，對照的份數分開數。
+		const kinds = new Set<string>()
+		const seen = new Set<string>()
+		const look = (value: unknown): void => visit(world, value, undefined, (node) => {
+			if (isRecord(node.happens)) kinds.add('happens')
+			else if (Object.hasOwn(node, 'state')) kinds.add('state')
+			else if (typeof node.noun === 'string') {
+				kinds.add('data')
+				through(definitionGraph(world).computed(node.noun)?.target)
+			}
+			else if (typeof node.formula === 'string') through(node.formula)
+			else if (typeof node.predicate === 'string') through(node.predicate)
+			else if (typeof node.output === 'string' || typeof node.list === 'string') kinds.add('data')
+		})
+		const through = (id: string | undefined) => {
+			if (id === undefined || seen.has(id)) return
+			seen.add(id)
+			look(bodyOf(world, id))
+		}
+		look(condition)
+		for (const item of kinds) use(`claim.${field}:${item}`)
+	}
+}
