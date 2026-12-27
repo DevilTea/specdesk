@@ -117,6 +117,7 @@ export const M=[
  ["§5.1","規格沒有讀時間時，不看無限多個主體的期限","",[["const due=[...new Set(duties.filter(d=>d.within)","const due=[...new Set(duties.filter(d=>clock&&d.within)"]],[[399001,1000]]],
  ["§5.1","編號是沒有上限的整數，沒試到的那些帳號當成沒有","",[["...(c.part.includes(p)?[TOP]:[])",""]],[[399001,1000]]],
  ["§3.1","保證沒有列是哪一個，別的主體做得到也可以停著不做","",[["live&&duties.some(d=>on.some(S=>inst[S]==='*'&&!born.has(S)&&!perOne(d,S)))||",""]],[[96001,1000]]],
+ ["§5.1","整數編號的 fresh，參數會擋住它的不算限定","",[["||/* 照名字處理的整數編號，參數一樣會擋 */t.type==='integer'&&idKey(c.noun)!==undefined",""]],[[95001,1000]]],
  ["§5.3","帳號一個一個輪流做，不看沒動過的做不做得下去","",[[".every(S=>restful(S,",".every(S=>true||restful(S,"]],[[399001,1000]]],
  ["§5.3","有期限的保證也當成輪流做得到","",[["d.outcome===undefined&&!d.within&&!w.dueOnly&&d.each.length===1","d.outcome===undefined&&d.each.length===1"],["c.duties.some(d=>d.outcome!==undefined||d.within)","c.duties.some(d=>d.outcome!==undefined)"]],[[399001,1000]]],
  ["§5.3","輪流做時，改到共用的資料也當成沒有關係","",[["else if(JSON.stringify(x)!==JSON.stringify(s0[n]))return false}for(const e of","}for(const e of"]],[[399001,1000]]],
