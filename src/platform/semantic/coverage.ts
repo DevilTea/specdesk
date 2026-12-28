@@ -689,7 +689,8 @@ export function anchorCell(anchor: LifecycleAnchor, view: LifecycleView | undefi
 	if (view.facts.status !== 'complete') return { cell: cell('check_incomplete') }
 	if (!visited) return { cell: cell(missed) }
 	if (view.necessaryFailures.length > 0 && view.waiver === undefined) return { cell: cell('necessary_assertion_failed') }
-	if (view.necessaryUndecided && view.waiver === undefined) return { cell: cell('check_incomplete') }
+	// 豁免只涵蓋不成立的（D278），沒有查完的照舊是沒有查完。
+	if (view.necessaryUndecided) return { cell: cell('check_incomplete') }
 	const waived = view.necessaryFailures.length > 0 ? ` The failing necessary assertion(s) ${view.necessaryFailures.join(', ')} are waived by Decision ${view.waiver} (D278).` : ''
 	return {
 		cell: cell('derived_path_evidence'),
