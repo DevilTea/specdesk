@@ -25,12 +25,12 @@ import { columnsLookedAt, decidingOperations, operationColumnOf, outcomeOutputsO
 import { jointEffect, operationAnchoredRules, operationUnderTest } from './operation-under-test'
 import { chosenNouns, operationChoices, outcomeEventsRepaired, outcomeRepaired, outcomeReturns, returnedNouns, type StoredOutcome, type StoredOutcomeEvent } from './operation'
 import { choiceRules, freshUses, predicateReads } from './operation-choices'
-import { cellHas } from './guard-abstraction'
+import { cellHas } from './cell-classes'
 import { columnReferences, outputsRead } from './output-reads'
 import { dataVersionsOf, type DataVersions } from './text-patterns'
 import { conditionDefined } from './definedness'
 import { TRUE } from './stored-conditions'
-import { answersAllow, answersCovered, candidateRows, derivedKeys, derivedGuards, fireEvents, lifecycleReach, leadsTo, lifecycleTriggers, replacementsFrom, resolveFromCandidates, stateAt, type BeforeCandidates, type GivenState, type LifecycleReach } from './operation-lifecycle'
+import { answersAllow, covers, candidateRows, derivedKeys, derivedGuards, fireEvents, lifecycleReach, leadsTo, lifecycleTriggers, replacementsFrom, resolveFromCandidates, stateAt, type BeforeCandidates, type GivenState, type LifecycleReach } from './operation-lifecycle'
 import { nounsInCondition, sourceAtState } from './state-values'
 
 /**
@@ -2207,13 +2207,14 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			/**
 			 * 這一列每個操作可能成立的方塊，和它看了哪些不知道的（D565）。`cells` 是方塊自己缺值或求不出的欄（值不符合、但是有的參數會讓它求不出的也算）；`lacking` 是它看的表裡缺值或求不出、會讓那張表沒有答案的欄；
 			 * `tables` 是要沒有答案才成立、只有參數會讓它沒有答案的表。`open` 的欄不限；參數每次呼叫各自取值，要表有答案的方塊照舊算成立。
-			 * `why` 是求不出來、不能說不會選到的方塊的原因（D568）：成立也不能說會發生。`certain` 是不管不知道的是什麼都有方塊成立。
+			 * `why` 是求不出來、不能說不會選到的方塊的原因（D568）：成立也不能說會發生。`certain` 是不管不知道的是什麼（缺值或求不出的欄是每一種值、沒有答案的表是每一種結果）都有方塊成立，同一個操作的方塊合起來看。
 			 */
-			const judged = parts.map(({ boxes, doubtful, tables }) => {
+			const judged = parts.map((part) => {
+				const { boxes, doubtful, tables } = part
 				const lacking = new Map(tables.map(table => [table, [...table.failing].filter(key => failed.has(key) || missing.has(key))]))
 				const maySilence = (table: typeof tables[number]) => lacking.get(table)!.length > 0 || table.open || [...table.failing].some(key => unanswered.has(key))
 				/** 沒有答案時要逐一試它給得出的結果：讀的欄不知道，或怎麼呼叫都沒有答案。 */
-				const silent = tables.filter(table => table.never || lacking.get(table)!.length > 0)
+				const silent = tables.filter(table => table.never !== undefined || lacking.get(table)!.length > 0)
 				const possibleOf = (region: StoredRegion, why?: string) => region.flatMap((box) => {
 					const cells = Object.entries(box).filter(([key]) => !open.has(key) && !answers.has(key))
 					const unmet = cells.flatMap(([key, cell]) => known.has(key) && cellHas(cell as StoredCell, known.get(key)!, numeric(key)) ? [] : [key])
@@ -2228,10 +2229,11 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 					}]
 				})
 				const possible = possibleOf(boxes)
-				const settled = possible.filter(item => item.cells.length === 0 && item.tables.length === 0).map(item => item.box)
+				const unknown = (key: string) => failed.has(key) || missing.has(key)
+				const settled = possible.filter(item => item.cells.every(unknown)).map(item => item.box)
 				const doubts = doubtful.flatMap(({ why, boxes: region }) => possibleOf(region, why))
-				const never = tables.filter(table => table.never && [...possible, ...doubts].some(item => Object.hasOwn(item.box, table.answer))).map(table => `the decision table ${table.table} never has an answer`)
-				return { possible: [...possible, ...doubts], never, certain: answersCovered(settled, silent) }
+				const never = tables.flatMap(table => table.never !== undefined && [...possible, ...doubts].some(item => Object.hasOwn(item.box, table.answer)) ? [table.never] : [])
+				return { possible: [...possible, ...doubts], never, certain: covers(part, settled, table => silent.includes(table), unknown) }
 			})
 			if (judged.some(part => part.certain)) continue
 			const possible = judged.flatMap(part => part.possible)

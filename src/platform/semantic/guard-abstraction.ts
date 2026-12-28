@@ -3,11 +3,11 @@ import { getLifecycleEnabledEventTable, verifyLifecycleAssertions, type Lifecycl
 import { canonicalJsonStringify } from '../../domain/canonical-json'
 import { isRecord } from '../../domain/validation'
 import { activeLifecycleLimits } from './check-limits'
-import { canonical, shift } from './boundary-coverage'
+import { cellHas, classesOf, isNumeric } from './cell-classes'
 import { checkDecisionTable, type DecisionTableAnalysisView, type LifecycleDomainResolver, type ResolvedColumn } from './decision-table-check'
 import type { StoredBox, StoredRegion } from './decision-table-compile'
 import { conditionDefined } from './definedness'
-import { compareDecimals, isAbsence, isDecimalString, latticeScale, localDefinitionTypes, NO_VALUE, validateDecisionTable, type StoredCell, type StoredCondition, type StoredDecisionTable, type StoredInput } from './decision-table'
+import { localDefinitionTypes, validateDecisionTable, type StoredCell, type StoredDecisionTable, type StoredInput } from './decision-table'
 import { guardsOfLifecycle, nounsReadBy, statesReadBy } from './examples-check'
 import { activeGuardLimits, GUARD_COMBINATION_LIMIT_VARIABLE, GUARD_WORK_LIMIT_VARIABLE, type GuardAbstractionLimits } from './guard-limits'
 import type { ExpressionWorld, WorldDecisionTable } from './expression-world'
@@ -22,7 +22,7 @@ import { outputName } from './output-reads'
 import { FALSE, TRUE } from './stored-conditions'
 import { choiceRules, predicateReads } from './operation-choices'
 import { unansweredSource, type Unanswered } from './operation-composition'
-import { answersAllow, answersCovered, derivedGuards, derivedKeys, regionOf, lifecycleTriggers, guardVariableKey, statefulKey, type DerivedPart, type DerivedStateful, type DerivedTable } from './operation-lifecycle'
+import { answersAllow, covers, derivedGuards, derivedKeys, regionOf, lifecycleTriggers, guardVariableKey, statefulKey, type DerivedPart, type DerivedStateful, type DerivedTable } from './operation-lifecycle'
 import { returnedReadByConditions, returnedReadByEffect } from './operation-returns'
 import { operationTestDependencies } from './operation-under-test'
 
@@ -590,7 +590,7 @@ function derivedStateAt(guard: DerivedGuard, point: Point, row: Row): EdgeState 
 }
 
 /** 有欄求不出值、所以沒有答案的決定結果的表。 */
-const silentTables = ({ tables }: DerivedPart, valueOf: (key: string) => RegionValue | undefined): readonly DerivedTable[] => tables.filter(table => table.never || [...table.failing].some(key => valueOf(key) === UNANSWERED))
+const silentTables = ({ tables }: DerivedPart, valueOf: (key: string) => RegionValue | undefined): readonly DerivedTable[] => tables.filter(table => table.never !== undefined || [...table.failing].some(key => valueOf(key) === UNANSWERED))
 
 /** 值在不在方塊裡：求不出值的欄不限，靠它們才在裡面的是 `maybe`；沒有值的欄不算在裡面。要哪張表有沒有答案由 {@link answersAllow} 看。 */
 function boxHolds(box: StoredBox, tables: readonly DerivedTable[], numeric: ReadonlySet<string>, valueOf: (key: string) => RegionValue | undefined): 'yes' | 'maybe' | 'no' {
@@ -609,15 +609,14 @@ function boxHolds(box: StoredBox, tables: readonly DerivedTable[], numeric: Read
 const possibleBoxes = (part: DerivedPart, boxes: StoredRegion, silent: readonly DerivedTable[], numeric: ReadonlySet<string>, valueOf: (key: string) => RegionValue | undefined): StoredRegion =>
 	boxes.filter(box => answersAllow(box, part.tables, table => silent.includes(table) ? 'silent' : table.open ? 'either' : 'answered') && boxHolds(box, part.tables, numeric, valueOf) !== 'no')
 
-/** 不管 `silent` 的表沒有答案時結果是哪一個，都選得到這個結果；其他的表當成有答案（看參數的表有的呼叫有）。 */
+/** 不管求不出來的值是什麼、`silent` 的表沒有答案時結果是哪一個，都選得到觸發事件的結果；其他的表當成有答案（看參數的表有的呼叫有）。 */
 const selectedAnyway = (part: DerivedPart, silent: readonly DerivedTable[], numeric: ReadonlySet<string>, valueOf: (key: string) => RegionValue | undefined): boolean =>
-	answersCovered(part.boxes.filter(box => boxHolds(box, part.tables, numeric, valueOf) === 'yes' && answersAllow(box, part.tables, table => silent.includes(table) ? 'silent' : 'answered')), silent)
+	covers(part, part.boxes.filter(box => boxHolds(box, part.tables, numeric, valueOf) !== 'no'), table => silent.includes(table), key => valueOf(key) === UNANSWERED || valueOf(key) === UNSURE)
 
-/** 不看任何值就選得到這個結果：事件不受限。 */
-const alwaysSelected = (part: DerivedPart): boolean => derivedKeys([{ ...part, tables: part.tables.map(table => ({ ...table, failing: new Set() })) }]).length === 0
-	&& part.tables.every(table => table.failing.size === 0) && selectedAnyway(part, part.tables.filter(table => table.never), new Set(), () => undefined)
+/** 不管每一個值是什麼、求不求得出，都選得到觸發事件的結果：事件不受限。 */
+const alwaysSelected = (part: DerivedPart): boolean => covers(part, part.boxes, table => table.never !== undefined || table.failing.size > 0, () => true)
 
-/** 操作選不選得到觸發事件的結果：證得出選不到才是 `absent`（D565），不靠求不出來的值就選得到才是 `certain`（D568）。 */
+/** 操作選不選得到觸發事件的結果：證得出選不到才是 `absent`（D565），不管求不出來的是什麼都選得到才是 `certain`（D568）。同一個操作的好幾個結果合起來看，不同的操作各看各的。 */
 function derivedState(parts: readonly DerivedPart[], numeric: ReadonlySet<string>, valueOf: (key: string) => RegionValue | undefined): EdgeState {
 	let found: EdgeState = 'absent'
 	for (const part of parts) {
@@ -639,9 +638,9 @@ function derivedDoubts(guard: DerivedGuard, point: Point, row: Row, nameOf: (key
 		const missing = new Set(derivedKeys([{ ...part, tables: silent }]).filter(key => valueOf(key) === UNANSWERED || valueOf(key) === UNSURE))
 		const possible = (boxes: StoredRegion) => possibleBoxes(part, boxes, silent, guard.numeric, valueOf)
 		const reasons = [
-			...part.tables.filter(table => table.never).map(({ table }) => `the decision table ${table} never has an answer`),
+			...part.tables.flatMap(table => table.never !== undefined && possible(regionOf(part)).some(box => Object.hasOwn(box, table.answer)) ? [table.never] : []),
 			...part.doubtful.filter(({ boxes }) => possible(boxes).length > 0).map(item => item.why),
-			...part.tables.filter(table => table.open && !table.never && possible(regionOf(part)).some(box => !answersAllow(box, [table], () => 'answered'))).map(({ table }) => `the decision table ${table} may have no answer for some values of the params`),
+			...part.tables.filter(table => table.open && table.never === undefined && possible(regionOf(part)).some(box => !answersAllow(box, [table], () => 'answered'))).map(({ table }) => `the decision table ${table} may have no answer for some values of the params`),
 		]
 		const whys = [...[...missing].map(key => `${nameOf(key)} may have no value`), ...reasons]
 		if (whys.length > 0) byOperation.set(part.operation, new Set([...byOperation.get(part.operation) ?? [], ...whys]))
@@ -719,6 +718,7 @@ async function followStates(lifecycleId: string, stateful: ReadonlyMap<string, D
 			}
 			const at = await sourceAtState(world, source, lifecycleId, rows[group[0]!]!, lifecycles)
 			// 還讀操作的參數時代不出來就投影掉（11 §7.4：讀到參數的欄投影掉），只會放寬。
+			// 證不出一定求得出值的不確定（D568），不能投影掉。
 			// 只看求不求得出的（`values` 沒有它）代不出來時當成求不出：那條邊不確定，別的邊照樣查（D568）。
 			if (at.status === 'unknown' && params.size === 0 && values.has(key)) return { reason: `the guards read ${nameOf(source)}, which changes with the state of this Lifecycle, and ${at.reason}` }
 			resolved.push({ rows: group, at })
@@ -728,6 +728,8 @@ async function followStates(lifecycleId: string, stateful: ReadonlyMap<string, D
 		const left = new Set(resolved.flatMap(({ at }) => at.status === 'condition' && !open(at.condition) ? [canonicalJsonStringify(at.condition)] : []))
 		// 可能求不出值時，另一個變數說求不求得出：剩下的條件自己可能求不出，或狀態決定了、但正式求值不一定走得到那裡。
 		// 不限的值（看參數的）只有在決策表裡才要分：求不出時整張表沒有答案；代不出來的不知道求不求得出，也算可能求不出。
+		// 代不出來、但是證得出一定求得出值的，和其他讀到參數的欄一樣投影掉（11 §7.4）；決定結果的表裡可能求不出值的欄（`columns`）都證不出來。
+		const projected = params.size > 0 && resolved.some(({ at }) => at.status === 'unknown') && await unansweredSource(world, source, lifecycles) === undefined
 		const failing = (at: SourceAtState) => (columns.has(key) || at.status === 'value' || (at.status === 'condition' && !open(at.condition)))
 			&& (at.status === 'unknown' || at.doubt !== undefined || (at.status === 'condition' && conditionDefined(world, at.condition) !== TRUE))
 		const answered = `${ANSWERED_PREFIX}${key}`
@@ -737,7 +739,7 @@ async function followStates(lifecycleId: string, stateful: ReadonlyMap<string, D
 				for (const row of group) result[row]!.set(key, () => UNANSWERED)
 				continue
 			}
-			const known: ValueAtRow = at.status === 'value' ? () => at.value : at.status === 'condition' && !open(at.condition) ? compile(at.condition, source, left.size === 1) : at.status === 'unknown' ? () => UNSURE : () => 'free'
+			const known: ValueAtRow = at.status === 'value' ? () => at.value : at.status === 'condition' && !open(at.condition) ? compile(at.condition, source, left.size === 1) : at.status === 'unknown' && !projected ? () => UNSURE : () => 'free'
 			const value: ValueAtRow = failing(at) ? point => point.get(answered) === false ? UNANSWERED : known(point) : known
 			for (const row of group) result[row]!.set(key, value)
 		}
@@ -794,7 +796,7 @@ async function collapseRegion(parts: readonly DerivedPart[], own: Variable[], li
 		}
 	}
 	if (!certain && !uncertain) return { certain, uncertain, absent: true }
-	uncertain ||= own.some(variable => variable.unanswered) || parts.some(part => part.doubtful.length > 0 || part.tables.some(table => table.open))
+	uncertain ||= own.some(variable => variable.unanswered) || parts.some(part => part.doubtful.length > 0 || part.tables.some(table => table.open || table.never !== undefined))
 	// 便宜的候選：區域常是「某幾欄成立」的聯集，區域外的值常在兩端或只差一個變數。
 	const candidates: (() => Point)[] = [
 		() => pointOf(() => undefined),
@@ -900,63 +902,6 @@ function inRegion(region: StoredRegion, point: ReturnType<typeof tablePoint>): b
 		const value = point.values.get(column)
 		return value !== undefined && value !== UNANSWERED && value !== UNSURE && cellHas(cell, value, point.numeric.has(column))
 	}))
-}
-
-/** 值在不在格子的條件裡（數值依數學上的值；例子表檢查路徑上由操作觸發的事件也用，`examples-check.ts`）。 */
-export function cellHas(cell: StoredCell, value: StoredInput, numeric: boolean): boolean {
-	return Array.isArray(cell) ? cell.some(item => conditionHas(item as StoredCondition, value, numeric)) : conditionHas(cell as StoredCondition, value, numeric)
-}
-
-function conditionHas(condition: StoredCondition, value: StoredInput, numeric: boolean): boolean {
-	// 沒有值（D498 (1)）：只有 `{ absent: true }` 成立；單一的值和區間只在有值時成立。
-	if (isAbsence(condition)) return condition.absent === (typeof value === 'object')
-	if (typeof condition === 'boolean') return condition === value
-	if (typeof condition === 'string') return numeric && typeof value === 'string' && isDecimalString(condition) && isDecimalString(value) ? compareDecimals(value, condition) === 0 : condition === value
-	if (typeof value !== 'string' || !isDecimalString(value)) return false
-	return (condition.gt === undefined || compareDecimals(value, condition.gt) > 0)
-		&& (condition.gte === undefined || compareDecimals(value, condition.gte) >= 0)
-		&& (condition.lt === undefined || compareDecimals(value, condition.lt) < 0)
-		&& (condition.lte === undefined || compareDecimals(value, condition.lte) <= 0)
-}
-
-function isNumeric(type: ResolvedColumn['type']): type is Extract<ResolvedColumn['type'], { type: 'integer' | 'decimal' | 'money' }> {
-	return type.type === 'integer' || type.type === 'decimal' || type.type === 'money'
-}
-
-/** 一個變數能分出差別的值：候選值依它在每個條件裡的成立與否分類，每一類取最小的代表值。 */
-function classesOf(variable: Variable): readonly StoredInput[] {
-	const { type } = variable
-	let candidates: StoredInput[]
-	if (type.type === 'boolean') candidates = [false, true]
-	else if (type.type === 'enum') candidates = type.values.map(item => item.id)
-	else if (type.type === 'states') candidates = [...type.states]
-	else {
-		const scale = latticeScale(type)
-		const points = new Set<string>()
-		for (const cell of variable.conditions) {
-			for (const condition of (Array.isArray(cell) ? cell : [cell]) as StoredCondition[]) {
-				const ends = typeof condition === 'string' ? [condition] : typeof condition === 'object' && !isAbsence(condition) ? [condition.gt, condition.gte, condition.lt, condition.lte].filter((end): end is string => end !== undefined) : []
-				for (const end of ends) for (const step of [-1, 0, 1] as const) points.add(canonical(shift(end, step, scale)))
-			}
-		}
-		if (type.min !== undefined) points.add(canonical(type.min))
-		if (type.max !== undefined) points.add(canonical(type.max))
-		if (points.size === 0) points.add(canonical(type.min ?? '0'))
-		candidates = [...points]
-			.filter(value => (type.min === undefined || compareDecimals(value, type.min) >= 0) && (type.max === undefined || compareDecimals(value, type.max) <= 0))
-			.sort(compareDecimals)
-	}
-	if ('optional' in type && type.optional) candidates.push(NO_VALUE)
-	const numeric = isNumeric(type)
-	const seen = new Set<string>()
-	const classes: StoredInput[] = []
-	for (const value of candidates) {
-		const signature = variable.conditions.map(cell => cellHas(cell, value, numeric) ? '1' : '0').join('')
-		if (seen.has(signature)) continue
-		seen.add(signature)
-		classes.push(value)
-	}
-	return classes
 }
 
 function reachableRows(rows: readonly Row[], removed: Uint8Array): ReadonlySet<number> {

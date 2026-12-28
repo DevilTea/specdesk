@@ -310,3 +310,129 @@ describe('a failure outcome of a table without an answer (D568)', () => {
 		expect(list.map(item => [item.code, item.message.includes('ready')])).toEqual([['example.not_evaluable', true]])
 	}, 60_000)
 })
+
+describe('what one operation may give, taken together (D568, D565 (5))', () => {
+	const two = (extra: readonly unknown[], more: Readonly<Record<string, unknown>> = {}) => operation('sendParcel', [outcome('sent', 'success', [['send', 'refused']]), ...extra, outcome('refused', 'failure')], more)
+	const express = outcome('express', 'success', [['send', 'refused']])
+	const late = outcome('late', 'failure', [['send', 'refused']])
+	const either = (other: string) => decide('send', 'sendParcel', ['ready'], [[{ ready: true }, 'sent'], [{ ready: false }, other]])
+	/** 原本的分析：事件不受限。 */
+	const unrestricted = [['never', 'assertion_failed', 'knownContradiction']]
+	const conclude = async (rules: readonly SemanticOperation[], target = 'sent') => {
+		const { concluded, found } = await analyze(rules, machine(LINE, about(target)))
+		return Object.keys(concluded).length > 0 ? concluded : found
+	}
+	const row = (rule: string, events: readonly string[], values: Readonly<Record<string, unknown>>): SemanticOperation => ({ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: 's', given: ['開始'], when: ['看看'], then: ['結束'], demonstrates: [rule], eventPath: { lifecycleId: 'tmp:trip', events }, examples: { inputs: Object.keys(values), expects: [], rows: [{ title: 'r', source: 'requirement', values, expect: {} }] } } } as SemanticOperation)
+	const checked = async (rules: readonly SemanticOperation[]) => {
+		const { engine, aliases } = await analyze(rules, machine(LINE, about('sent')))
+		return (await validate(engine)).filter(item => item.file === `semantic/scenarios/${aliases['tmp:s']}.json` && item.code.startsWith('example.')).map(item => item.code)
+	}
+	const CERTAIN = { never: 'fail', can: 'pass' }
+	const OPEN = { never: 'incomplete', can: 'incomplete' }
+
+	it.each<readonly [string, unknown, string]>([['two successes', express, 'express'], ['a success and a failure', late, 'late']])('is certain when every outcome the table can give triggers the event: %s', async (_, extra, other) => {
+		// `ready` 怎麼給都求不出：表沒有答案，但是它給得出的兩個結果都會寄。
+		expect(await conclude([predicate('ready', never), two([extra]), either(other)])).toEqual(unrestricted)
+		// 給得出不會寄的結果時還是不知道。
+		expect(await conclude([APPROVALS, predicate('ready', never), two([extra]), decide('send', 'sendParcel', ['ready', 'approvals'], [[{ approvals: { gte: '7' } }, 'refused'], [{ ready: true }, 'sent'], [{}, other]])])).toEqual(OPEN)
+		// 備註可以不給：給了的照條件，沒有給的不管是哪一個都會寄。
+		expect(await conclude([NOTE, predicate('ready', noted), two([extra]), either(other)])).toEqual(unrestricted)
+		expect(await checked([NOTE, predicate('ready', noted), two([extra]), either(other), row('tmp:send', ['send'], { note: null })])).toEqual([])
+		expect(await checked([NOTE, predicate('ready', noted), two([late, express]), either('refused'), row('tmp:send', ['send'], { note: null })])).toEqual(['example.not_evaluable'])
+		// 核准不到 3 時另一條條件一定拒絕：寄不寄要看核准，不看備註。
+		const enough = condition('enough', 'sendParcel', 'refused', { op: 'gte', args: [{ noun: 'approvals' }, int('3')] })
+		expect(await conclude([APPROVALS, predicate('ready', never), operation('sendParcel', [outcome('refused', 'failure'), outcome('sent', 'success', [['send', 'refused']]), extra]), either(other), enough])).toEqual(CERTAIN)
+	}, 90_000)
+
+	it('does not join different operations that trigger the same event', async () => {
+		// 兩個操作各在相反的時候寄，`ready` 求不出：每一個都可能不寄，不能合起來說一定有一個會。
+		const other = operation('carryParcel', [outcome('carried', 'success', [['send', 'kept']]), outcome('kept', 'failure')])
+		expect(await conclude([predicate('ready', never), SEND, other, either('refused'), decide('carry', 'carryParcel', ['ready'], [[{ ready: false }, 'carried'], [{ ready: true }, 'kept']])])).toEqual(OPEN)
+	}, 60_000)
+
+	it.each([['first', 0], ['last', 1]] as const)('keeps the event open where only an operation that never has an answer may trigger it, listed %s', async (_, at) => {
+		// 核准至少 5 時搬運一定會觸發；不到 5 時只剩寄件，它的條件怎麼呼叫都求不出。去了可能回不來。
+		const carry = [operation('carryParcel', [outcome('carried', 'success', [['send', 'kept']]), outcome('kept', 'failure')]), condition('enough', 'carryParcel', 'kept', { op: 'gte', args: [{ noun: 'approvals' }, int('5')] })]
+		const open = [two([], { params: ['note'] }), condition('ok', 'sendParcel', 'refused', all(never, noted))]
+		const { concluded } = await analyze([NOTE, APPROVALS, ...(at === 0 ? [...open, ...carry] : [...carry, ...open])], machine({ waiting: { send: 'sent' }, sent: { send: 'waiting' } }, { home: { kind: 'recoverability', assert: is('waiting') } }))
+		expect(concluded).toEqual({ home: 'incomplete' })
+	}, 60_000)
+
+	it('joins the outcomes where the table has a gap', async () => {
+		// 核准不到 2 時表沒有答案：不是 `late` 就是成功，兩個都會寄。
+		const gap = decide('send', 'sendParcel', ['approvals'], [[{ approvals: { gte: '5' } }, 'late'], [{ approvals: { gte: '2', lt: '5' } }, 'refused']])
+		expect(await conclude([APPROVALS, two([late]), gap])).toEqual(CERTAIN)
+		expect(await checked([APPROVALS, two([late]), gap, row('tmp:send', ['send'], { approvals: '1' })])).toEqual([])
+		expect(await checked([APPROVALS, two([late]), gap, row('tmp:send', ['send'], { approvals: '3' })])).toEqual(['example.mismatch'])
+	}, 60_000)
+
+	it('joins the outcomes of a condition that no value of the params lets work out', async () => {
+		const zero = all(never, noted)
+		const by = (extra: unknown, target: string) => [NOTE, predicate('ready', zero), two([extra], { params: ['note'] }), condition('ok', 'sendParcel', target, { predicate: 'ready' })]
+		expect(await conclude(by(late, 'late'))).toEqual(unrestricted)
+		expect(await conclude(by(late, 'refused'))).toEqual(OPEN)
+	}, 60_000)
+
+	it.each([['first', ['ready', 'enough']], ['last', ['enough', 'ready']]] as const)('does not look at which Rule comes first: the condition that cannot be worked out is %s', async (_, order) => {
+		// 兩條條件都給 `inspected`。核准不到 5 時，求不出的那一條不管成不成立，都是 `inspected`。
+		const look = operation('inspectParcel', [outcome('ok', 'success'), outcome('inspected', 'failure', [['inspect', 'gone']]), outcome('gone', 'failure')])
+		const enough = predicate('enough', { op: 'gte', args: [{ noun: 'approvals' }, int('5')] })
+		const rules = order.map((name, at) => rule(`c${at}`, { anchors: [{ operationId: 'inspectParcel', kind: 'condition', outcome: 'inspected', predicate: name }] }))
+		expect(await conclude([APPROVALS, SEND, look, enough, predicate('ready', never), ...rules], 'inspected')).toEqual(CERTAIN)
+		const at = (approvals: string) => checked([NOTE, APPROVALS, SEND, look, enough, predicate('ready', noted), ...rules, row('tmp:c0', ['send', 'inspect'], { note: null, approvals })])
+		expect(await at('1')).toEqual([])
+		expect(await at('6')).toEqual(['example.not_evaluable'])
+	}, 60_000)
+
+	it('tries every combination of the conditions that cannot be worked out, up to a number of them', async () => {
+		const look = operation('inspectParcel', [outcome('ok', 'success'), outcome('inspected', 'failure', [['inspect', 'gone']]), outcome('early', 'failure', [['inspect', 'gone']]), outcome('gone', 'failure')])
+		// 十條求不出的條件加上知道不成立的那一條：每一種都試過。再多一條就超過上限，當成不知道。
+		const enough = predicate('enough', { op: 'gte', args: [{ noun: 'approvals' }, int('5')] })
+		const many = (count: number) => [APPROVALS, SEND, look, enough, ...Array.from({ length: count }, (_, at) => condition(`zero${at}`, 'inspectParcel', 'inspected', never)), rule('last', { anchors: [{ operationId: 'inspectParcel', kind: 'condition', outcome: 'inspected', predicate: 'enough' }] })]
+		expect(await conclude(many(10), 'inspected')).toEqual(CERTAIN)
+		expect(await conclude(many(11), 'inspected')).toEqual(OPEN)
+	}, 90_000)
+})
+
+describe('a value that follows the state and the params of the operation (11 §7.4)', () => {
+	const send = operation('sendParcel', [outcome('sent', 'success', [['send', 'refused']]), outcome('refused', 'failure')], { params: ['approvals'] })
+	/** 狀態和核准數一起決定分數；`gap` 時核准不到 3 沒有答案。 */
+	const grade = (gap: boolean) => rule('graded', { decisionTable: { key: 'gradedTable', inputs: [{ lifecycleId: 'tmp:trip' }, 'approvals'], outputs: [{ key: 'points', type: { type: 'integer', min: '0', max: '9' } }], hitPolicy: 'first', rules: [{ key: 'good', when: { trip: 'waiting', approvals: { gte: '3' } }, then: { points: '5' } }, ...(gap ? [] : [{ key: 'other', then: { points: '0' } }])] } })
+	/** 在 `waiting` 是 `then`，不然是 0，再加 1。 */
+	const level = (then: unknown) => rule('sum', { expression: { formulas: { level: { type: { type: 'integer', min: '0', max: '30' }, expression: { op: 'add', args: [{ op: 'if', condition: { state: { lifecycleId: 'tmp:trip' }, in: ['waiting'] }, then, else: int('0') }, int('1')] } } } } })
+	const two = (value: unknown) => ({ op: 'gte', args: [value, int('2')] })
+	const refuse = rule('refuse', { anchors: [{ operationId: 'sendParcel', kind: 'condition', outcome: 'refused', predicate: 'ready' }] })
+	const choose = decide('send', 'sendParcel', ['ready'], [[{ ready: true }, 'sent'], [{}, 'refused']])
+	const direct = decide('send', 'sendParcel', [{ formula: 'level' }], [[{ level: { gte: '2' } }, 'sent'], [{}, 'refused']])
+	const params = { noun: 'approvals' }
+
+	it.each<readonly [string, readonly SemanticOperation[]]>([
+		['a condition on a formula', [level(params), predicate('ready', two({ formula: 'level' })), refuse]],
+		['a condition on the output of a decision table', [grade(false), predicate('ready', two({ output: 'gradedTable.points' })), refuse]],
+		['a table that reads the formula', [level(params), direct]],
+		['a table that reads a Predicate on the output', [grade(false), predicate('ready', two({ output: 'gradedTable.points' })), choose]],
+	])('is left open when it always has a value: %s', async (_, rules) => {
+		const { concluded, messages } = await analyze([APPROVALS, send, ...rules], machine(LINE, about('sent')))
+		expect(concluded).toEqual({ never: 'fail', can: 'pass' })
+		expect(messages.join('\n')).not.toMatch(/(level|ready) may have no value/u)
+	}, 60_000)
+
+	it.each<readonly [string, readonly SemanticOperation[]]>([
+		// 核准數可以是 0：除以它就求不出。
+		['a table that reads the formula', [level({ op: 'div', args: [int('6'), params], scale: 0, rounding: 'floor' }), direct]],
+		['a condition on the output of a decision table', [grade(true), predicate('ready', two({ output: 'gradedTable.points' })), refuse]],
+		['a table that reads a Predicate on the output', [grade(true), predicate('ready', two({ output: 'gradedTable.points' })), choose]],
+	])('stays unsettled when it may have none: %s', async (_, rules) => {
+		const { concluded, messages } = await analyze([APPROVALS, send, ...rules], machine(LINE, about('sent')))
+		expect(concluded).toEqual({ never: 'incomplete', can: 'incomplete' })
+		expect(messages[0]).toMatch(/(level|ready) may have no value/u)
+	}, 60_000)
+
+	it('joins the outcomes over every value it may have', async () => {
+		// 核准數是 0 時求不出；求得出時不知道是多少，但是每一段都要看。
+		const both = operation('sendParcel', [outcome('sent', 'success', [['send', 'refused']]), outcome('express', 'success', [['send', 'refused']]), outcome('refused', 'failure')], { params: ['approvals'] })
+		const run = async (rules: Parameters<typeof decide>[3]) => (await analyze([APPROVALS, both, level({ op: 'div', args: [int('6'), params], scale: 0, rounding: 'floor' }), decide('send', 'sendParcel', [{ formula: 'level' }], rules)], machine(LINE, about('sent')))).concluded
+		expect(await run([[{ level: { gte: '2' } }, 'sent'], [{}, 'express']])).toEqual({})
+		expect(await run([[{ level: { gte: '4' } }, 'sent'], [{ level: { lt: '3' } }, 'express'], [{}, 'refused']])).toEqual({ never: 'incomplete', can: 'incomplete' })
+	}, 60_000)
+})
