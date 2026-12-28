@@ -4118,9 +4118,12 @@ const If = (condition, then, other) => ({ op: 'if', condition, then, else: other
   both('沒寫 effect，清單的欄位存著', [people, done, on, seats([{ who: 'A' }]), ...go()], false); both('沒寫 effect，清單是空的', [people, done, on, seats([]), ...go()], true)
   // (2) ref 屬於某一種主體：沒有全部放進來時，別的可能有存
   const car = lc('car', 'x', { x: {} }), lead = noun('lead', R, { initial: null, per: { lifecycleId: 'car' } }), p = noun('p', { type: 'ref', list: 'people' })
-  both('主體存的，移除一筆', [people, done, on, car, lead, ...go(drop)], false, { subjects: 1 }); both('主體存的，沒寫 effect', [people, done, on, car, lead, ...go()], false, { subjects: 1 }); both('主體存的，只有新增', [people, done, on, car, lead, ...go(add({ id: lit('enum', 'C'), k: L(true) }))], true, { subjects: 1 })
+  // 有操作會寫，別的主體才可能存著；從來沒有操作會寫、一開始又是空的，直接略過
+  const wr = (...by) => [p, op('set', [...by, 'p'], ok(['lead'])), eff('set', { lead: N('p') })]
+  both('主體存的，沒有人會寫，移除一筆', [people, done, on, car, lead, ...go(drop)], true, { subjects: 1 }); both('主體存的，沒有人會寫，沒寫 effect', [people, done, on, car, lead, ...go()], true, { subjects: 1 })
+  both('主體存的，移除一筆', [people, done, on, car, lead, ...wr(), ...go(drop)], false, { subjects: 1 }); both('主體存的，沒寫 effect', [people, done, on, car, lead, ...wr(), ...go()], false, { subjects: 1 }); both('主體存的，只有新增', [people, done, on, car, lead, ...go(add({ id: lit('enum', 'C'), k: L(true) }))], true, { subjects: 1 })
   const acc = noun('acc', E('X', 'Y')), mine = noun('lead', R, { initial: null, per: { noun: 'acc' } })
-  both('名詞指出來的，全部放進來', [people, done, on, acc, mine, ...go(drop)], true, { subjects: 2 }); both('名詞指出來的，只放一個', [people, done, on, acc, mine, ...go(drop)], false, { subjects: 1 })
+  both('名詞指出來的，全部放進來', [people, done, on, acc, mine, ...go(drop)], true, { subjects: 2 }); both('名詞指出來的，只放一個', [people, done, on, acc, mine, ...wr('acc'), ...go(drop)], false, { subjects: 1 })
   // 全部放進來，其中一個不知道存的是哪一筆
   tn('D573 名詞指出來的，全部放進來，有一個不知道', [people, done, on, acc, mine, mess[0], op('mess', ['acc'], ok(['lead', 'm'])), eff('mess', { m: L(true) }), op('go', [], ok(['people', 'done']), no()), cond('go', N('m')), eff('go', { people: drop, done: L(true) }), reach(N('done'))], 'unfinished', { size: 3, subjects: 2 })
   // 全部放進來，其中一個存著 B：移除 B 之後不合型別
@@ -4171,9 +4174,28 @@ const If = (condition, then, other) => ({ op: 'if', condition, then, else: other
   const put = v => [acc, seats, { ...pick, data: { ...pick.data, initial: null } }, bool('done'), op('go', ['acc'], ok(['pick', 'done', 'seats'])), eff('go', { pick: lit('enum', v), done: L(true), seats: change({ id: F('id') }) }), reach(N('done'))]
   tn('D573 清單屬於主體，存進去的在這一份', put('A'), { v: 'holds', len: 1 }, two); tn('D573 清單屬於主體，存進去的不在這一份', put('C'), 'unfinished', two)
 
+  // D575 (1)：存進去的從別處來。pins 整個系統一份、存著 A；seats、lead1、lead2 每個帳號各一份
+  const pins = noun('pins', R, { initial: 'A', ...sys }), l1 = noun('lead1', R, { initial: null, ...own }), l2 = noun('lead2', R, { initial: null, ...own }), x = noun('x', { type: 'ref', list: 'seats' })
+  const store = (from, more = {}, ps = [], ...b) => [acc, seats, pins, l1, l2, x, bool('done'), bool('m'), ...b, op('go', ['acc', ...ps], ok(['lead2', 'done', ...Object.keys(more)]), no()), ...(b.length ? [cond('go', N('m'))] : []), eff('go', { lead2: from, done: L(true), ...more })]
+  const mess = (k, ...ps) => [op('mess', ps, ok([k, 'm'])), eff('mess', { m: L(true) })], can = reach(N('done')), never = inv(any(not(N('done')), N('done')))
+  tn('D575 從整個系統存進來，找得到', [...store(N('pins')), can], { v: 'holds', len: 1 }, two); tn('D575 從整個系統存進來，同一步移除了', [...store(N('pins'), { seats: remove(isA) }), can], 'unfinished', two)
+  tn('D575 從整個系統存進來，不知道是哪一筆', [...store(N('pins'), {}, [], ...mess('pins')), can], 'unfinished', two); tn('D575 從自己這一種存進來，不知道是哪一筆', [...store(N('lead1'), {}, [], ...mess('lead1', 'acc')), can], { v: 'holds', len: 2 }, two)
+  // 參數：給這一份有的就確定；呼叫的人也可能給別份的
+  tn('D575 從參數存進來，做得到', [...store(N('x'), {}, ['x']), can], { v: 'holds', len: 1 }, two); tn('D575 從參數存進來，可能是別份的', [...store(N('x'), {}, ['x']), never], 'unfinished', two); tn('D575 參數沒有存進去', [...store({ absent: true }, {}, ['x']), never], 'holds', two)
+  // 只看這一步新增或改到的：原本那一筆和這一步無關
+  const pl = noun('pl', list('id', { id: Id, to: R }), { initial: [{ id: 'A', to: 'A' }], ...sys }), row = (set, ...ps) => [acc, seats, pl, x, bool('done'), op('go', ps, ok(['pl', 'done'])), eff('go', { pl: set, done: L(true) }), can]
+  tn('D573 只看改到的，新增一筆空的', row(add({ id: lit('enum', 'B') })), { v: 'holds', len: 1 }, two); tn('D573 只看改到的，新增一筆有存的', row(add({ id: lit('enum', 'B'), to: lit('enum', 'A') })), 'unfinished', two); tn('D573 只看改到的，移除', row(remove()), { v: 'holds', len: 1 }, two)
+
   // 存著 ref 的主體有限又不多：沒有給個數時自己全部放進來；做不到就寫出來
-  const people = noun('people', list('id', { id: Id }), { initial: [{ id: 'A' }, { id: 'B' }], ...sys }), lead = t => [noun('acc', t), noun('lead', opt({ type: 'ref', list: 'people' }), { initial: null, ...own }), people, bool('done'), op('go', [], ok(['people', 'done'])), eff('go', { people: remove(isA), done: L(true) }), reach(N('done'))], free = { subjects: undefined, size: 3, only: undefined }
+  const people = noun('people', list('id', { id: Id }), { initial: [{ id: 'A' }, { id: 'B' }], ...sys }), lead = t => [noun('acc', t), noun('lead', opt({ type: 'ref', list: 'people' }), { initial: null, ...own }), people, bool('done'), noun('p', { type: 'ref', list: 'people' }), op('set', ['acc', 'p'], ok(['lead'])), eff('set', { lead: N('p') }), op('go', [], ok(['people', 'done'])), eff('go', { people: remove(isA), done: L(true) }), reach(N('done'))], free = { subjects: undefined, size: 3, only: undefined }
   tn('D573 自己放全部的主體，3 個', lead(E('X', 'Y', 'Z')), { v: 'holds', len: 1 }, free)
+  // 一開始就存著 A：沒有碰過的、碰到但沒有改到的，都不在走過的資料裡，也要看
+  const held = (t, first, gone, touch) => [noun('acc', t), noun('lead', opt({ type: 'ref', list: 'people' }), { initial: first, ...own }), people, bool('done'), op('go', touch ? ['acc'] : [], ok(['people', 'done']), no()), ...(touch ? [cond('go', { op: 'isPresent', args: [N('lead')] })] : []), eff('go', { people: remove(gone), done: L(true) }), reach(N('done'))]
+  for (const [how, r] of [['自己放', free], ['放 2 個', { ...free, subjects: 2 }]]) for (const touch of [false, true]) {
+    const s = `D573 一開始就存著，${how}，${touch ? '碰到但沒有改到' : '沒有碰過'}`
+    tn(`${s}，移除那一筆`, held(E('P', 'Q'), 'A', isA, touch), 'unfinished', r); tn(`${s}，移除別的`, held(E('P', 'Q'), 'A', not(isA), touch), { v: 'holds', len: 1 }, r)
+  }
+  tn('D573 一開始就存著，只有一個主體，碰到但沒有改到', held(E('P'), 'A', isA, true), 'unfinished', free)
   for (const [n, t] of [['5 個', E('V', 'W', 'X', 'Y', 'Z')], ['無限個', { type: 'text' }]]) { const a = tn(`D573 自己放全部的主體，${n}`, lead(t), 'unfinished', free); if (a) check(`D573 自己放全部的主體，${n}：寫出原因`, /沒有全部放進來/.test(a.reason) && a.limits.includes('subjects'), a) }
 }
 

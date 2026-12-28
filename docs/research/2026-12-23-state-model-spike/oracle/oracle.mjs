@@ -2548,6 +2548,7 @@ class Model extends Shape {
   branches(data, m, params, who) {
     const S = this.select(data, m, params, who)
     if (m.seeks && Object.keys(who).some(k => who[k]?.nobody && !m.mades.has(k))) S.unk = true // 這一次沒有給是哪一個，又用參數去找清單：不知道怎麼對應（D572 (2)）
+    if (m.params.some(p => isUnk(params[p]) && this.givenAfar(m).has(p))) S.unk = true // 別的主體那一份不一定有東西可以給
     if (m.params.some(p => params[p] !== null && this.blindRef(data, p, who))) S.unk = true // 清單可能是空的，沒有東西可以給（D574 (2)）
     const items = S.flatMap(k => this.settle(data, m, k, params, who))
     if (!items.length) return [] // 挑的值指不到這一個主體：不是對它的呼叫
@@ -2802,7 +2803,7 @@ class Model extends Shape {
   // es：改 n 的 effect，沒有寫是 undefined。vals、insts：做完之後的值；who：做之前碰到的主體
   maybeDangling(data, n, es, vals, insts, who) {
     this.holders ??= new Map()
-    if (!this.holders.has(n)) this.holders.set(n, [...this.storedSet].filter(h => this.refLists(h).includes(n)))
+    if (!this.holders.has(n)) this.holders.set(n, [...this.storedSet].filter(h => this.refLists(h).includes(n) && !this.neverRef(h)))
     const hs = this.holders.get(n), id = this.nounType(n).identity, kind = this.nounKind.get(n)
     if (!hs.length || !this.storedSet.has(n) || insts[kind]?.isNew) return false // 剛建立的那一個，還沒有人指到它的清單
     const was = kind ? who[kind]?.v[n] : data.vals[n], now = kind ? insts[kind]?.v[n] : vals[n]
@@ -2813,19 +2814,67 @@ class Model extends Shape {
       if (!k) { if (this.unsureRef(h, vals[h], n, now, !kind)) return true; continue }
       const at = i => insts[k] && same(insts[k].id, i.id) ? insts[k] : i, put = (data.subs[k] ?? []).filter(Boolean)
       const all = [...put, ...(insts[k] && !put.some(i => same(i.id, insts[k].id)) ? [insts[k]] : [])].map(at)
-      if (all.some(i => this.unsureRef(h, i.v[h], n, now, !kind || (k === kind && i === insts[k])))) return true
+      // 還沒放進資料裡的（這一步才碰到、可能又沒有改到），valid 看不到它：確定找不到的也要在這裡算
+      const kept = i => put.some(p => same(p.id, i.id))
+      if (all.some(i => this.unsureRef(h, i.v[h], n, now, kept(i) && (!kind || (k === kind && i === insts[k]))))) return true
       if (this.kinds.get(k).made) continue // 有操作建立的，只有建立過的才在
       const size = this.kindSize(k)
-      if (size > this.limit(k)) { (this.notAll ??= new Set()).add(k); return true } // 沒有全部放進來：別的可能存著它，一律多算一步
-      // 全部放進來了：還沒碰過的照一開始的值看
-      if (this.idValues(k, data).some(v => !all.some(i => same(i.id, v)) && this.born(k, v, data.dates, data.vals).some(i => this.unsureRef(h, i.v[h], n, now, !kind)))) return true
+      if (size === Infinity || size > this.limit(k)) { (this.notAll ??= new Set()).add(k); return true } // 沒有全部放進來：別的可能存著它，一律多算一步
+      // 全部放進來了：還沒碰過的照一開始的值看。valid 也看不到它們
+      if (this.idValues(k, data).some(v => !all.some(i => same(i.id, v)) && this.born(k, v, data.dates, data.vals).some(i => this.unsureRef(h, i.v[h], n, now, false)))) return true
     }
     return false
   }
-  // 這一步寫了 h，它存的 ref 指到屬於別種主體的清單（或 h 是整個系統的）：看不出指哪一份，在這次碰到的那一份找不到就不確定（D573 (3)）
-  strayRef(h, vals, insts) {
-    const k = this.nounKind.get(h), w = k ? insts[k]?.v[h] : vals[h]
-    return this.storedSet.has(h) && this.refLists(h).some(n => { const q = this.nounKind.get(n); return q && q !== k && this.unsureRef(h, w, n, insts[q]?.v[n], false) })
+  // h 存的 ref 從來沒有操作會寫、外面也不會改，一開始又確定是空的：永遠指不到哪一筆
+  neverRef(h) {
+    const d = this.nouns.get(h)
+    if (this.changed.has(h) || d.outside === 'free' || !has(d, 'initial')) return false
+    if (d.initial === null) return true
+    return Array.isArray(d.initial) && d.initial.every(r => Object.entries(this.nounType(h).fields).every(([f, t]) => this.type(t)?.type !== 'ref' || r[f] == null))
+  }
+  // 這一步的結果 key 把別種主體、整個系統的名詞或參數裡的 ref 存進 h（清單 n 和 h 屬於同一種主體）：也看不出指哪一份（D575 (1)）
+  fromAfar(m, key, h, n) {
+    const memo = this.afar ??= new Map(), id = `${m.key} ${key} ${h} ${n}`
+    if (!memo.has(id)) {
+      const own = this.nounKind.get(n), given = new Set([...m.params, ...(m.out.get(key).choices ?? []).map(c => c.noun)]), far = l => given.has(l) || this.nounKind.get(l) !== own
+      let hit = false
+      for (const e of m.exprs) if (e.set === h && (e.outcome ?? key) === key) this.visit(e.x, e.al, (y, al) => {
+        if (y.noun !== undefined && this.refLists(y.noun).includes(n) && far(y.noun)) hit = true
+        if (y.field !== undefined) { const l = al[y.of], t = this.type(this.nounType(l)?.fields?.[y.field]); if (t?.type === 'ref' && t.list === n && far(l)) hit = true }
+      })
+      memo.set(id, hit)
+    }
+    return memo.get(id)
+  }
+  // 會存進 ref 的參數，指的清單屬於某一種主體：呼叫的人給的可能是別的主體那一份的（D575 (1)）
+  givenAfar(m) {
+    const memo = this.givens ??= new Map()
+    if (!memo.has(m.key)) memo.set(m.key, new Set(m.params.filter(p => {
+      const t = this.nounType(p), k = t?.type === 'ref' ? this.nounKind.get(t.list) : null
+      if (!k || this.kindSize(k) < 2) return false
+      let hit = false
+      for (const e of m.exprs) if (e.set !== undefined && this.storedSet.has(e.set) && this.refLists(e.set).includes(t.list)) this.visit(e.x, e.al, y => { if (y.noun === p) hit = true })
+      return hit
+    })))
+    return memo.get(m.key)
+  }
+  // 這一步寫了 h，它存的 ref 看不出指哪一份：清單屬於別種主體（或 h 是整個系統的，D573 (3)），或值是從別處來的（D575 (1)）。
+  // 在這次碰到的那一份找不到、或值不知道，就不確定。只看這一步新增或改到的。es：改 h 的 effect；沒有寫的一定合型別，不看
+  strayRef(m, key, h, data, vals, insts, who) {
+    const k = this.nounKind.get(h), w = k ? insts[k]?.v[h] : vals[h], old = k ? who[k]?.v[h] : data.vals[h], es = m.effects.get(key).get(h)
+    if (!es || !this.storedSet.has(h)) return false
+    return this.refLists(h).some(n => {
+      const q = this.nounKind.get(n), now = insts[q]?.v[n]
+      if (!q || (q === k && !this.fromAfar(m, key, h, n))) return false
+      if (!Array.isArray(w) || !Array.isArray(old)) return !(w !== null && !isUnk(w) && same(w, old)) && this.unsureRef(h, w, n, now, false)
+      const t = this.nounType(h), fs = Object.keys(t.fields).filter(f => this.type(t.fields[f])?.type === 'ref' && this.type(t.fields[f]).list === n)
+      return fs.some(f => {
+        // 原本就有的那幾筆，值沒有變的不看。值不知道的，要看得出這一步沒有改到它
+        const kept = es.every(e => e.x.edit && !has(e.x.edit.change?.set, f) && !(e.x.edit.remove && e.x.edit.add?.length)), sig = r => isUnk(r[f]) && !kept ? null : JSON.stringify([t.identity ? (isUnk(r[t.identity]) ? '?' : r[t.identity]) : 0, isUnk(r[f]) ? ['?'] : r[f]]), bag = new Map()
+        for (const r of old) { const s = sig(r); if (s !== null) bag.set(s, (bag.get(s) ?? 0) + 1) }
+        return w.some(r => { const s = sig(r), c = s === null ? 0 : bag.get(s) ?? 0; if (c) { bag.set(s, c - 1); return false } return r[f] != null && (isUnk(r[f]) || !Array.isArray(now) || !now.some(z => same(z[this.nounType(n).identity], r[f]))) })
+      })
+    })
   }
   // 做完（§1.4 第 6 點）。要建立的主體已經有了的，到不了這裡（settle）。回傳 [{ to: 資料 | null, def, over, full }]：over = 超出筆數、數字上限或主體個數，to=null
   finish(data, m, key, params, choices, picked, who) {
@@ -2865,7 +2914,7 @@ class Model extends Shape {
     }
     // 清單少了一筆，存著的 ref 可能指不到（D573）
     if (!astray && (o.changes ?? []).some(n => this.nounType(n)?.type === 'list' && this.maybeDangling(data, n, m.effects.get(key).get(n), vals, insts, who))) astray = true
-    if (!astray && (o.changes ?? []).some(n => this.strayRef(n, vals, insts))) astray = true
+    if (!astray && (o.changes ?? []).some(n => this.strayRef(m, key, n, data, vals, insts, who))) astray = true
     if (made && insts[made]) {
       const i = insts[made]
       if (made[0] === 'N') {
@@ -2987,7 +3036,8 @@ class Model extends Shape {
         return
       }
       const p = order[i], k = ident.get(p)
-      for (const v of m.idle.has(p) ? self.one(p, data, who) : values(p, self.cands(p, data, self.look(data, who)))) {
+      const cs = () => { const c = self.cands(p, data, self.look(data, who)); return self.givenAfar(m).has(p) && !c.values.some(isUnk) ? { ...c, values: [...c.values, UNK] } : c } // 別的主體那一份的：不知道是哪一筆
+      for (const v of m.idle.has(p) ? self.one(p, data, who) : values(p, cs())) {
         if (!k) { yield * go(i + 1, { ...params, [p]: v }, who); continue }
         for (const inst of self.resolve(data, k, v)) yield * go(i + 1, { ...params, [p]: v }, { ...who, [k]: inst })
       }
@@ -5212,6 +5262,8 @@ function wider(batch, options, tick, claim, f, data, m0, only) {
   for (const c of [data.vals, ...Object.values(data.subs).flat().filter(Boolean).map(i => i.v)]) for (const v of Object.values(c)) if (Array.isArray(v)) len = Math.max(len, v.length)
   const names = uniq([...m0.namesIn(data), ...Object.values(f).filter(v => typeof v === 'string')])
   const counts = Object.fromEntries(Object.entries(data.subs).map(([k, v]) => [k, Math.max(1, v.length)]))
+  // 存著 ref 的主體個數有限又不多時全部放進來，不然移除一筆都會看不出別的指不指得到（D573 (2)）
+  for (const q of m0.kinds.values()) if (!q.made && m0.kindSize(q.id) <= 8 && q.nouns.some(n => m0.refLists(n).length)) counts[q.id] = Math.max(counts[q.id] ?? 1, m0.kindSize(q.id))
   return new Model(batch, options, { size: len + 1, tick, wide: [0, 3], withLits: true, extraNames: names.length + 2, replayNames: names, tracked: names, only, subjects: Math.max(1, ...Object.values(counts)), counts, ids: m0.cfg.ids, claim })
 }
 // recoverability：從那裡往外找，看會不會到得了 assert

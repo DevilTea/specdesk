@@ -1,5 +1,5 @@
 // 隨機產生規格，只看驗算自己會不會壞：丟例外、反例重放不過、換一個不該有差的設定答案卻不同、時間或記憶體收不住。
-// 用法：node fuzz.mjs [第一個種子] [幾份] [總共幾毫秒]。環境變數 FEATS=1 另外印出每一種寫法出現幾份（feat.mjs）；GEN=gen、hap、ids、nums、comp、text、refs、tried、vals、lims、many、keep、born、twice、clear 只用那一種產生器；PLAIN=1 只和 plain.mjs 比、不換寫法再問，gen、ids 每份快很多
+// 用法：node fuzz.mjs [第一個種子] [幾份] [總共幾毫秒]。環境變數 FEATS=1 另外印出每一種寫法出現幾份（feat.mjs）；GEN=gen、hap、ids、nums、comp、text、refs、tried、vals、lims、many、keep、born、twice、clear、lead 只用那一種產生器；PLAIN=1 只和 plain.mjs 比、不換寫法再問，gen、ids 每份快很多
 import { truth, replay, internals } from './oracle.mjs'
 import { Tally } from './feat.mjs'
 import { plain } from './plain.mjs'
@@ -791,8 +791,54 @@ function genClear(seed) {
   const fills = all.flatMap(c => hs.map(h => { const set = clr.expression.effects[0].set; return b.map(x => x.data === msh && msh ? { ...x, data: { ...msh, expression: { effects: [{ outcome: 'ok', set: { ...msh.expression.effects[0].set, h } }] } } } : x.data !== clr ? x : { ...x, data: { ...clr, expression: { effects: [{ outcome: 'ok', set: { ...set, L: { edit: { remove: { as: 'r' }, ...(c.length ? { add: c.map(r => ({ record: { id: id(r.id), ...(k ? { k: L(r.k) } : {}) } })) } : {}) } } } }] } } }) }))
   return { b, timed: false, kind, fills, r: { size: 2, maxStates: 3000 } }
 }
+// 每一個 bb（兩個）各存一個指到 L 的 ref，一開始可能就有值；別的操作移除 L 的那一筆。每一步都直接算得出來，
+// 只有存著的 ref 指不到、識別值重複時是「不知道會變成什麼」。沒有碰過的、碰到但沒有改到的主體也都照它們的值看（D573 (2)）
+function genLead(seed) {
+  s0 = seed * 7919 + 13; for (let i = 0; i < 5; i++) rnd()
+  const b = [], sys = { per: 'system' }, own = { per: { noun: 'bb' } }, idt = { type: 'enum', values: ['A', 'B'] }, id = v => lit('enum', v), noun = (key, type, x = {}) => b.push({ kind: 'noun', data: { key, type, ...x } })
+  const first = P(0.6) ? pick(['A', 'B']) : null, rows0 = P(0.6) ? ['A', 'B'] : first ? [first] : pick([[], ['A'], ['B']]), ref = { type: 'ref', list: 'L' }, half = P(0.3)
+  noun('L', { type: 'list', identity: 'id', fields: { id: idt } }, { initial: rows0.map(v => ({ id: v })), ...sys })
+  noun('bb', { type: 'enum', values: ['P', 'Q'] }); noun('lead', { ...ref, optional: true }, { initial: first, ...own }); noun('x', ref); for (const k of ['g', 'h']) noun(k, { type: 'boolean' }, { initial: false, ...sys })
+  const preds = {}, rule = data => b.push({ kind: 'rule', data }), ops = [], names = x => { const s = []; JSON.stringify(x, (k, v) => { if (k === 'noun' || k === 'list') s.push(v); return v }); return s }
+  const test = own => { // t：運算式，f(s, i)：i 是這次碰到的那一個
+    const v = pick(['A', 'B']), z = pick([...(own ? [() => [o('isPresent', N('lead')), (s, i) => s.lead[i] !== null], () => [o('isPresent', N('lead')), (s, i) => s.lead[i] !== null]] : []), () => [N('g'), s => s.g], () => [N('h'), s => s.h], () => [{ op: 'exists', list: 'L', as: 'r', holds: o('eq', F('id'), id(v)) }, s => s.L.includes(v)]])()
+    return P(0.35) ? [o('not', z[0]), (s, i) => !z[1](s, i)] : z
+  }
+  for (let i = 0, n = 2 + ri(2); i < n; i++) {
+    const key = `op${i}`, mine = P(0.5), v = pick(['A', 'B']), x = P(0.35), set = {}, fs = [], params = [...(mine ? ['bb'] : []), ...(x ? ['x'] : [])]
+    const flag = pick(['g', 'h']), to = P(0.8); set[flag] = L(to); fs.push(s => { s[flag] = to })
+    const what = i === 0 ? 'cut' : pick(['cut', 'add', 'lead', 'none'])
+    if (what === 'cut') { set.L = { edit: { remove: { as: 'r', where: o('eq', F('id'), x ? N('x') : id(v)) } } }; fs.push((s, j, y) => { s.L = s.L.filter(z => z !== (x ? y : v)) }) }
+    if (what === 'add') { set.L = { edit: { add: [{ record: { id: id(v) } }] } }; fs.push(s => { s.L = [...s.L, v].sort() }) }
+    if (what === 'lead' && mine) { set.lead = x ? N('x') : { absent: true }; fs.push((s, j, y) => { s.lead[j] = x ? y : null }) }
+    b.push({ kind: 'operation', data: { key, params, outcomes: [{ key: 'ok', kind: 'success', changes: Object.keys(set) }, { key: 'no', kind: 'failure', changes: [] }] } })
+    const c = P(0.7) || (mine && what !== 'lead') ? test(mine) : null
+    if (c) { const p = `p${i}`; preds[p] = { predicate: c[0] }; rule({ anchors: [{ operationId: key, kind: 'condition', outcome: 'no', predicate: p }] }) }
+    rule({ anchors: [{ operationId: key, kind: 'effect', outcome: 'ok' }], expression: { effects: [{ outcome: 'ok', set }] } })
+    ops.push({ mine, x, c: c?.[1], fs, writes: Object.keys(set), reads: [...(c ? names(c[0]) : []), ...(x ? ['L'] : [])] })
+  }
+  const kind = pick(['invariant', 'invariant', 'reachability', 'reachability', 'recoverability']), as = test(false), when = kind === 'recoverability' && P(0.7) ? test(false) : null
+  rule({ expression: { predicates: preds } })
+  rule({ expression: { claims: { c: { kind, assert: as[0], ...(when ? { when: when[0] } : {}) } } } })
+  // 有關的操作（§6）：會改到有關的名詞的；它讀的、會改的 L 和 lead（可能不合型別、指不到）也有關
+  const used = new Set([...names(as[0]), ...(when ? names(when[0]) : [])]), on = new Set()
+  for (let n = -1; n !== used.size + on.size;) { n = used.size + on.size; for (const q of ops) if (q.writes.some(k => used.has(k))) { on.add(q); for (const k of [...q.reads, ...q.writes.filter(k => k === 'L')]) used.add(k); if (q.writes.includes('L')) used.add('lead') } if (used.has('lead')) used.add('L') }
+  const top = { top: true, to: [] }, nodes = new Map(), todo = [], at = s => { const k = JSON.stringify(s); if (!nodes.has(k)) { const z = { s, to: [] }; nodes.set(k, z); todo.push(z) } return nodes.get(k) }
+  at({ L: [...rows0], lead: [first, first], g: false, h: false }); let lost = false
+  while (todo.length) { const z = todo.pop(); for (const q of on) for (let j = 0; j < (q.mine ? 2 : 1); j++) for (const y of q.x ? z.s.L : [null]) if (!q.c || q.c(z.s, j)) {
+    const s = structuredClone(z.s); for (const f of q.fs) f(s, j, y)
+    if (new Set(s.L).size < s.L.length || s.lead.some(v => v !== null && !s.L.includes(v))) { lost = true; z.to.push(top) } else z.to.push(at(s))
+  } }
+  const all = [...nodes.values()], yes = z => as[1](z.s), back = from => { const g = new Set(from); for (let n = -1; n !== g.size;) { n = g.size; for (const z of all) if (!g.has(z) && z.to.some(y => g.has(y))) g.add(z) } return g }
+  let want
+  if (kind === 'invariant') want = all.some(z => !yes(z)) ? 'fails' : lost ? 'unfinished' : 'holds'
+  if (kind === 'reachability') want = all.some(yes) ? 'holds' : lost ? 'unfinished' : 'fails'
+  if (kind === 'recoverability') { const at = z => !when || when[1](z.s), can = back([...all.filter(yes), top]), must = back(all.filter(yes)); want = all.some(z => at(z) && !can.has(z)) ? 'fails' : !lost && all.every(z => !at(z) || must.has(z)) ? 'holds' : 'unfinished' }
+  // 放一個主體、不給個數的也問：說得確定的不能和上面相反，也不能在這裡說不出來時說得出來
+  return { b, timed: false, kind, want, leads: half ? { size: 3, maxStates: 5000 } : { size: 3, subjects: 1, maxStates: 5000 }, r: { size: 3, subjects: 2, maxStates: 5000 } }
+}
 let filled = 0, unfilled = 0
-const GENS = { clear: genClear, twice: genTwice, born: genBorn, many: genMany, keep: genKeep, lims: genLims, tried: genTried, vals: genVals, refs: genRefs, text: genText, gen, hap: genHap, ids: genIds, nums: genNums, comp: genComp }
+const GENS = { lead: genLead, clear: genClear, twice: genTwice, born: genBorn, many: genMany, keep: genKeep, lims: genLims, tried: genTried, vals: genVals, refs: genRefs, text: genText, gen, hap: genHap, ids: genIds, nums: genNums, comp: genComp }
 const tally = {}, times = [], feats = process.env.FEATS ? new Tally() : null
 const wants = {}
 let refs = 0, bad = 0, done = 0, boolEqs = 0, swaps = 0, counted = 0, enums = 0
@@ -807,7 +853,7 @@ const idStats = { listed: [0, 0], not: [0, 0] }
 const rep = (seed, msg, x) => { bad++; console.log(`種子 ${seed}：${msg}`, JSON.stringify(x)?.slice(0, 700)) }
 for (let i = 0; i < count && Date.now() - t00 < budgetMs; i++) {
   const seed = S + i
-  const { b, timed, kind, ids, want, split, real, how, broken, two, loose, lims, fills, r: own } = (GENS[process.env.GEN] ?? (seed % 17 === 4 ? genClear : seed % 13 === 6 ? genMany : seed % 13 === 9 ? genKeep : seed % 13 === 11 ? genBorn : seed % 13 === 3 ? genTwice : seed % 11 === 6 ? genLims : seed % 3 === 0 ? genHap : seed % 7 === 5 ? genIds : seed % 7 === 1 ? genNums : seed % 7 === 3 ? genComp : seed % 7 === 2 ? genText : seed % 7 === 4 ? genRefs : gen))(seed)
+  const { b, timed, kind, ids, want, split, real, how, broken, two, loose, lims, fills, leads, r: own } = (GENS[process.env.GEN] ?? (seed % 17 === 7 ? genLead : seed % 17 === 4 ? genClear : seed % 13 === 6 ? genMany : seed % 13 === 9 ? genKeep : seed % 13 === 11 ? genBorn : seed % 13 === 3 ? genTwice : seed % 11 === 6 ? genLims : seed % 3 === 0 ? genHap : seed % 7 === 5 ? genIds : seed % 7 === 1 ? genNums : seed % 7 === 3 ? genComp : seed % 7 === 2 ? genText : seed % 7 === 4 ? genRefs : gen))(seed)
   const r1 = { only: 'all', subjects: 1 + (seed % 5 === 0 ? 1 : 0), max: { n: 2 }, min: { n: 0 }, size: seed % 4 === 0 ? { items: 1, log: 2 } : 1, wide: [0, 2], maxStates: 500, maxMs: 4000, maxBytes: 3e8, ...(timed && seed % 2 === 0 ? { tickSeconds: 3600 } : {}), ...own } // 沒有給一格多長的，驗算自己決定
   if (want) { const c = new internals.Shape(b).cone(b.at(-1).data.expression.claims.c); r1.only = { operations: [...c.ops], nouns: [...c.nouns] } } // 無關的數超出上限時不能擋住相關的（§6）
   if (process.env.PLAIN && plain(b, { size: 1 }).skip) continue
@@ -824,6 +870,7 @@ for (let i = 0; i < count && Date.now() - t00 < budgetMs; i++) {
   if (kind === 'reachability' ? a.verdictIfGiven === 'holds' : a.verdictIfGiven === 'fails') { const p = replay(b, 'c', {}, a.cex, { tickSeconds: a.cex.tickSeconds ?? r1.tickSeconds, only: r1.only }); if (!p.ok) rep(seed, `反例重放不過（${kind}）：${p.why}`, a.cex) }
   if (real !== undefined) { const k = `${how} ${real ? '有' : '沒有'}反例：${a.verdict}`; vals[k] = (vals[k] ?? 0) + 1; if (real ? a.verdict === 'holds' : a.verdict === 'fails') rep(seed, `實際上${real ? '有' : '沒有'}反例，驗算是 ${a.verdict}（${how}）`, [a.reason, a.cex]); else if (real && a.verdict !== 'fails' && process.env.MISS) console.log(`種子 ${seed}：沒找到（${how}）`, a.reason); continue }
   if (['invalid', 'undeclared'].includes(a.verdict)) continue
+  if (leads) { const z = truth(b, 'c', {}, leads); if (z.verdict !== 'unfinished' && z.verdict !== want) rep(seed, `主體 ${leads.subjects ?? '自己放'}：另外算是 ${want}，驗算是 ${z.verdict}（${kind}）`, [z.reason, z.cex]) }
   if (fills) { // 沒寫的 effect 補成清單的每一種內容，說得確定的結論都要一樣
     const ps = fills.map(z => plain(z, { size: 2 })), sureOne = kind === 'reachability' ? 'holds' : 'fails', bads = ps.some(p => p.skip) ? null : a.verdict === sureOne ? ps.filter(p => !p[sureOne]) : a.verdict === 'unfinished' ? [] : ps.filter(p => p[sureOne])
     if (bads === null) unfilled++; else filled++
