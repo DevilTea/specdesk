@@ -2218,7 +2218,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 					const cells = Object.entries(box).filter(([key]) => !open.has(key) && !answers.has(key))
 					const unmet = cells.flatMap(([key, cell]) => known.has(key) && cellHas(cell as StoredCell, known.get(key)!, numeric(key)) ? [] : [key])
 					if (unmet.some(key => known.has(key) && !wavering.has(key))) return []
-					if (!answersAllow(box, tables, table => table.never ? 'silent' : maySilence(table) ? 'either' : 'answered')) return []
+					if (!answersAllow(box, tables, table => maySilence(table) ? 'either' : 'answered')) return []
 					return [{
 						box,
 						why,
