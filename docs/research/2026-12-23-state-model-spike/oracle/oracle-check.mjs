@@ -4199,6 +4199,27 @@ const If = (condition, then, other) => ({ op: 'if', condition, then, else: other
   for (const [n, t] of [['5 個', E('V', 'W', 'X', 'Y', 'Z')], ['無限個', { type: 'text' }]]) { const a = tn(`D573 自己放全部的主體，${n}`, lead(t), 'unfinished', free); if (a) check(`D573 自己放全部的主體，${n}：寫出原因`, /沒有全部放進來/.test(a.reason) && a.limits.includes('subjects'), a) }
 }
 
+// ═══ D576：改從最少的筆數開始試時，when 沒有成立過的「成立」不採用（17 章 §5.1）═══
+{
+  const sys = { per: 'system' }, Id = E('A', 'B', 'C'), l = noun('l', list('id', { id: Id, last: B }), { initial: [], ...sys }), x = noun('x', Id), stuck = noun('stuck', B, { initial: false, ...sys })
+  const free = { size: undefined, only: undefined, subjects: undefined }, others = count('l'), isIn = has('l', 'id', N('x'))
+  // 新增一筆，已經有 most 筆時 last 是 true。when：有一筆 last；assert：stuck 是 true，沒有操作會設，所以 when 成立之後一定回不去
+  const fill = most => [l, x, stuck, op('put', ['x'], ok(['l'])), eff('put', { l: add({ id: N('x'), last: { op: 'if', condition: o('gte', others, L(most)), then: L(true), else: L(false) } }) }), claim({ kind: 'recoverability', when: some('l', eq(F('last'), L(true))), assert: N('stuck') })]
+  // 同一個 x 放兩次會不合型別，之後什麼都不知道，所以會重複的一直說不出確定的反例；先放 2 筆沒有查完，才改從 1 筆開始
+  const guard = most => [...fill(most).slice(0, 3), op('put', ['x'], ok(['l']), no()), cond('put', not(isIn)), ...fill(most).slice(4)]
+  for (const [how, b] of [['會重複', fill(2)], ['不會重複', guard(2)]]) { const a = tn(`D576 滿 2 筆才標記，${how}`, b, how === '會重複' ? 'unfinished' : 'fails', free); if (a) check(`D576 滿 2 筆才標記，${how}：不是只看 1 筆`, !(a.verdict === 'holds' && a.vacuous), a) }
+  tn('D576 滿 2 筆才標記，放 3 筆', guard(2), { v: 'fails', len: 3 }, { ...free, size: 3 })
+  // 種子 320429 照抄：已經有 2 筆別的時 k 才是 true。別的 c 可以重複新增、走到不知道，所以不是確定的反例，可是也不能說成立
+  { const mine = { per: { lifecycleId: 'c' } }, id = noun('id', E('i1', 'i2', 'i3')), P = { kind: 'fsm', id: 'p', initial: 's0', states: { s0: { on: { x: 's1' } }, s1: { on: { x: 's2' } }, s2: { on: { x: 's1' } } } }, Q = { kind: 'fsm', id: 'q', initial: 's0', states: { s0: { on: { x: 's0' } }, s1: { on: { x: 's0' } } } }, at = (...ms) => ms.map(member => ({ member, event: 'x' }))
+    const b = [noun('b0', B, { initial: true, ...mine }), noun('b1', B, { initial: true, ...mine }), noun('o', opt(E('X', 'Y')), { initial: null, ...mine }), noun('v', B), id, noun('L', list('id', { id: E('i1', 'i2', 'i3'), k: B }), { initial: [], ...mine }), { kind: 'lifecycle', data: { key: 'c', kind: 'composition', id: 'c', defs: { P, Q }, members: { p: 'P', q: 'Q' }, events: { ep: at('p'), eq: at('q'), both: at('p', 'q') } } },
+      op('op0', ['v'], ok([], { events: [{ lifecycleId: 'c', event: 'both', whenUnavailable: 'no' }] }), no()), op('op1', ['id'], ok(['L']), no()), cond('op1', { state: { lifecycleId: 'c', member: 'p' }, in: ['s0'] }), eff('op1', { L: add({ id: N('id'), k: { op: 'if', condition: o('lt', count('L', not(eq(F('id'), N('id')))), L(2)), then: L(false), else: L(true) } }) }),
+      op('op2', [], ok(['o']), no()), cond('op2', eq(N('b1'), L(false))), eff('op2', { o: { absent: true } }), claim({ kind: 'recoverability', assert: o('isPresent', N('o')), when: some('L', eq(F('k'), N('b0'))) })]
+    tn('D576 種子 320429', b, 'unfinished', free) }
+  // 前提成立過的照舊採用：要 3 筆才有路
+  const two = [noun('a', list('id', { id: Id }), { initial: [], ...sys }), x, noun('go', B, { initial: false, ...sys }), op('put', ['x'], ok(['a']), no()), cond('put', not(has('a', 'id', N('x')))), eff('put', { a: add({ id: N('x') }) }), op('fin', [], ok(['go']), no()), cond('fin', o('gte', count('a'), L(3))), eff('fin', { go: L(true) }), claim({ kind: 'recoverability', assert: N('go') })]
+  { const a = tn('D576 沒有寫 when，要 3 筆才有路', two, 'holds', free); if (a) check('D576 沒有寫 when：不是空的', a.vacuous === false && a.chosen.size.a === 3, a) }
+}
+
 // ═══ 名字多準備 2 個有沒有差（和多準備 0、1 個比）═══
 if (!only) {
   let diff = 0

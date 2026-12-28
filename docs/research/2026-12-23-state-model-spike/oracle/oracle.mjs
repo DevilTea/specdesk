@@ -4752,8 +4752,9 @@ function decide(batch, claimKey, options, range, shape) {
       const seen = new Set(), todo = [all(0)]
       for (let i = 0; i < 4 * MORE && todo.length; i++) {
         const size = todo.shift(), a = tryMore(r, () => ask(quick({ ...rg, size })))
-        if (a.verdict === 'holds' || a.verdict === 'fails') { used = { ...rg, size }; return a }
-        if (!open(a)) break
+        const empty = claim.kind === 'recoverability' && a.verdict === 'holds' && a.vacuous // 筆數少到 when 從來沒有確定成立過：不採用，繼續加（D576）
+        if (!empty && (a.verdict === 'holds' || a.verdict === 'fails')) { used = { ...rg, size }; return a }
+        if (!empty && !open(a)) break
         for (const k of a.overLists.filter(k => k in size)) { const z = { ...size, [k]: size[k] + 1 }, id = JSON.stringify(z); if (!seen.has(id)) { seen.add(id); todo.push(z) } }
       }
       return r
