@@ -33,11 +33,12 @@ const digit = { type: 'integer', min: '0', max: '9' }
 const noun = (key: string) => ({ op: 'create', kind: 'noun', alias: `tmp:${key}`, data: { key, title: key, definition: `${key}。`, type: digit } }) as SemanticOperation
 const AMOUNT = { output: 'pick.amount' }
 
-async function checked(property: Readonly<Record<string, unknown>>) {
+async function checked(property: Readonly<Record<string, unknown>>, extra: readonly SemanticOperation[] = []) {
 	const { engine } = await expressionWorkspace(cleanup)
 	const { aliases } = await write(engine, [
 		{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '分組', summary: '分組。' } } as SemanticOperation, noun('thing'), noun('other'),
 		{ op: 'create', kind: 'rule', data: { parent: 'tmp:f', statement: '表。', decisionTable: { key: 'pick', inputs: ['thing'], outputs: [{ key: 'amount', type: digit }], hitPolicy: 'unique', rules: [{ key: 'low', when: { thing: { lte: '4' } }, then: { amount: '1' } }, { key: 'high', when: { thing: { gte: '5' } }, then: { amount: '7' } }] } } } as unknown as SemanticOperation,
+		...extra,
 		{ op: 'create', kind: 'rule', alias: 'tmp:p', data: { parent: 'tmp:f', statement: '性質。', expression: { properties: { p: property } } } } as unknown as SemanticOperation,
 	])
 	return (await validate(engine)).filter(item => item.node === aliases['tmp:p']).map(item => ({ code: item.code, settled: item.sampling?.settled, message: item.message }))
@@ -58,6 +59,16 @@ describe('a property that reads a table too large to say which inputs give which
 		const [finding] = await checked({ holds: op('gte', AMOUNT, int(0)) })
 		expect(finding).toMatchObject({ code: 'property.sampling_incomplete' })
 		expect(finding!.message).toContain('it has or may have inputs without a single answer (11 §6, D542).')
+	})
+
+	it('has no value where a column of the table may have none', async () => {
+		const missing = { op: 'create', kind: 'noun', alias: 'tmp:note', data: { key: 'note', title: 'note', definition: '可以不給。', type: { ...digit, optional: true } } } as SemanticOperation
+		const table = (key: string, predicate: unknown) => ({ op: 'create', kind: 'rule', data: { parent: 'tmp:f', statement: `${key}。`, expression: { predicates: { [`${key}Column`]: { predicate } } }, decisionTable: { key, inputs: [`${key}Column`], outputs: [{ key: 'amount', type: digit }], hitPolicy: 'unique', rules: [{ key: 'yes', when: { [`${key}Column`]: true }, then: { amount: '1' } }, { key: 'no', when: { [`${key}Column`]: false }, then: { amount: '7' } }] } } }) as unknown as SemanticOperation
+		const noted = op('gte', { noun: 'note' }, int(1))
+		const [finding] = await checked({ holds: op('lte', { output: 'unasked.amount' }, int(9)) }, [missing, table('unasked', noted)])
+		expect(finding?.message).toContain('may have no answer for some inputs')
+		// 先問過有沒有給的每一組都有答案。
+		expect(await checked({ holds: op('lte', { output: 'asked.amount' }, int(9)) }, [missing, table('asked', op('all', op('isPresent', { noun: 'note' }), noted))])).toEqual([])
 	})
 
 	it('does not know the output for the second inputs, except when the follow-up leaves the inputs of the table alone', async () => {

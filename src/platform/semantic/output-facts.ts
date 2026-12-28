@@ -111,7 +111,7 @@ function tableCheck(world: ExpressionWorld, table: WorldDecisionTable, lifecycle
  *   組合不會發生，兩邊都不在。區域是表的精確分析（方塊代數）；表讀的定義、Lifecycle 照同樣的寫法，讀另一張表的輸出時由呼叫端再加那個輸出的條件。
  * - `undecided`：表沒有單一答案的輸入（缺口，和互相矛盾的規則）和欄讀到的值求不出的輸入，那裡輸出求不出（D495 (1)）；`why` 是原因。表不合法、有操作欄（只在受測的操作裡有值）、在循環上，
  *   或分析沒有完成、有沒有缺口和矛盾不知道（或知道有、列不出在哪裡）時是全部的輸入，沒有 `constraint`。
- * - `free`：分析超過預算、但知道表沒有缺口也沒有矛盾：每個輸入都有值，只是寫不出是哪個，輸出當成自由的值（證明成立照樣成立，反例可能不是真的）。
+ * - `free`：分析超過預算、但知道表沒有缺口也沒有矛盾：除了欄求不出值的輸入（`undecided`），每個輸入都有值，只是寫不出是哪個，輸出當成自由的值（證明成立照樣成立，反例可能不是真的）。
  * - `expression`：同一件事寫成由表的輸入算出的式子（{@link decidedValue}），性質用（D542）：`undecided` 的輸入也算得出一個值，用的一方要另外排除。寫不出來時沒有。
  * - `possible`：輸入在表決定得出值的區域或 `undecided` 裡；不成立的是宣告成 `infeasible` 的組合和走不到的狀態，不會發生。沒有寫的是每一組都可能。
  * - `impossible`：宣告成 `infeasible` 的組合。照給的值看表時（例子列）那裡也沒有答案；`free` 時也有，這個不靠分析。
@@ -139,12 +139,14 @@ export async function outputFacts(world: ExpressionWorld, outputId: string, life
 	const region = (boxes: StoredRegion) => regionPredicate(columns, boxes)
 	const infeasible = (check.compiled.table.infeasible ?? []) as readonly Readonly<{ when: StoredRegion[number] }>[]
 	const impossible = infeasible.length === 0 ? {} : { impossible: region(infeasible.map(item => item.when)) }
+	const defined = columnsDefined(world, columns.values())
 	const groups = analysis.outputs?.[outputId]
 	if (analysis.status !== 'complete' || !groups) {
 		const reason = `the analysis of ${shown} did not finish`
-		return analysis.gap.exists === false && analysis.contradiction.exists === false ? { free: reason, ...impossible } : { undecided: TRUE, why: `${reason}, and it has or may have inputs without a single answer` }
+		// 每一組欄的值都有答案，但欄自己可能求不出值：那些輸入照樣沒有答案。
+		const missing = withoutValue(defined, `a value that ${shown} reads`, undefined)
+		return analysis.gap.exists === false && analysis.contradiction.exists === false ? { free: reason, ...impossible, ...(missing === undefined ? {} : { undecided: missing.predicate, why: missing.why }) } : { undecided: TRUE, why: `${reason}, and it has or may have inputs without a single answer` }
 	}
-	const defined = columnsDefined(world, columns.values())
 	const gaps = analysis.gaps ?? []
 	const contradicted = (analysis.contradictions ?? []).flatMap(group => group.region)
 	// 欄讀到的值求不出時先停在這裡，後面的區域才不會求到它。
