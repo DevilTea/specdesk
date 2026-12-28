@@ -705,7 +705,7 @@
       "check_incomplete": "The Lifecycle is too large to check within the limit, so the check did not finish.",
       "condition_event_unanchored": "A condition event of the Lifecycle has no condition Rule anchored to it.",
       "state_unreachable_under_guards": "A state the model can reach is never reached once condition events follow their decision tables.",
-      "guard_check_incomplete": "The check under the decision-table guards did not finish, so only the check without them applies.",
+      "guard_check_incomplete": "Part of the check that follows the conditions of the events did not finish; the message says which part and why.",
       "guard_value_changed_by_operation": "A noun the guards of condition events read is changed by an outcome of an operation; the check assumes those values stay the same along the whole path, which may not hold. This is for information only.",
       "event_wording_missing": "A public event of the Lifecycle has no title or initiator.",
       "state_wording_missing": "A state of the Lifecycle has no description.",

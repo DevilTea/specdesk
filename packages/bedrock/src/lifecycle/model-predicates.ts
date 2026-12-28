@@ -7,9 +7,14 @@ import { enabledEvents, isFinalSnapshot, snapshotKey } from './model-engine'
 /**
  * `allow` 是分析的邊過濾（`LifecycleAssertionOptions.allowTransition`），只看分析的宣告本身（根）的事件：沒有 `member` 的 `enabled`、`deadEnd`
  * （包括根的 observable 裡的）照過濾之後的可用事件判斷；選了 member 的照 member 本身的模型判斷。
+ *
+ * `opposite` 是有不確定的邊時（`LifecycleAssertionOptions.uncertain`）的另一種過濾：問的是「可能成立」時 `allow` 算進不確定的邊、`opposite` 不算，問「一定成立」時相反。
+ * `enabled` 看 `allow`；事件越多越不成立的 `deadEnd` 看 `opposite`；`not` 和 `implies` 的前件裡兩個對調。
  */
-interface Context { readonly snapshot: LifecycleSnapshot, readonly edge?: TransitionResult, readonly allow?: (snapshot: LifecycleSnapshot, event: string) => boolean }
-type PredicateMemo = Map<CompiledModel, Map<string | LifecycleSnapshot, Map<string, boolean>>>
+interface Context { readonly snapshot: LifecycleSnapshot, readonly edge?: TransitionResult, readonly allow?: Allow, readonly opposite?: Allow }
+type Allow = (snapshot: LifecycleSnapshot, event: string) => boolean
+/** `opposite` 對調前後的答案不同，分開記。 */
+type PredicateMemo = Map<Allow | undefined, Map<CompiledModel, Map<string | LifecycleSnapshot, Map<string, boolean>>>>
 export type Observables = Readonly<Record<string, boolean>>
 const empty: Observables = Object.freeze({})
 
@@ -43,11 +48,12 @@ export function testPredicate(model: CompiledModel, p: TransitionPredicate, ctx:
 	budget.checkDepth(depth)
 	budget.consume()
 	const child = (p: TransitionPredicate) => testPredicate(model, p, ctx, budget, depth + 1, memo)
+	const negated = (p: TransitionPredicate) => !testPredicate(model, p, ctx.opposite ? { ...ctx, allow: ctx.opposite, opposite: ctx.allow } : ctx, budget, depth + 1, memo)
 	switch (p.kind) {
-		case 'not': return !child(p.of)
+		case 'not': return negated(p.of)
 		case 'all': return p.of.every(child)
 		case 'any': return p.of.some(child)
-		case 'implies': return !child(p.if) || child(p.then)
+		case 'implies': return negated(p.if) || child(p.then)
 		case 'signal': {
 			let count = 0
 			for (const signal of ctx.edge!.signals) {
@@ -65,10 +71,15 @@ export function testPredicate(model: CompiledModel, p: TransitionPredicate, ctx:
 			const [observed, snapshot] = selected(model, ctx.snapshot, p.member)
 			switch (p.kind) {
 				case 'observable': {
-					let bySnapshot = memo.get(observed)
+					let byModel = memo.get(ctx.allow)
+					if (!byModel) {
+						byModel = new Map()
+						memo.set(ctx.allow, byModel)
+					}
+					let bySnapshot = byModel.get(observed)
 					if (!bySnapshot) {
 						bySnapshot = new Map()
-						memo.set(observed, bySnapshot)
+						byModel.set(observed, bySnapshot)
 					}
 					const key = observed.kind === 'fsm' ? snapshot[observed.id]! : snapshot
 					let values = bySnapshot.get(key)
@@ -80,7 +91,7 @@ export function testPredicate(model: CompiledModel, p: TransitionPredicate, ctx:
 					if (known !== undefined)
 						return known
 					// 根的 observable 照樣看過濾；member 的 observable 在 member 自己的模型上，過濾不適用。
-					const value = testPredicate(observed, observed.observables![p.name]!, observed === model && ctx.allow ? { snapshot, allow: ctx.allow } : { snapshot }, budget, depth + 1, memo)
+					const value = testPredicate(observed, observed.observables![p.name]!, observed === model && ctx.allow ? { snapshot, allow: ctx.allow, opposite: ctx.opposite } : { snapshot }, budget, depth + 1, memo)
 					values.set(p.name, value)
 					return value
 				}
@@ -96,7 +107,7 @@ export function testPredicate(model: CompiledModel, p: TransitionPredicate, ctx:
 				case 'deadEnd': {
 					if (isFinalSnapshot(observed, snapshot, budget))
 						return false
-					const allow = observed === model ? ctx.allow : undefined
+					const allow = observed === model ? ctx.opposite ?? ctx.allow : undefined
 					return enabledEvents(observed, snapshot, budget)
 						.every(event => !allowed(allow, snapshot, event, budget))
 				}

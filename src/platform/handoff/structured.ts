@@ -7,7 +7,7 @@ import { DECISION_TABLE_ASSUMPTIONS, decisionTableAssumptions, EXAMPLE_VALUES_AS
 import { deriveLifecyclePaths, type DerivedCoverage, type DerivedPathsStatus } from '../semantic/derived-paths'
 import { directDependencies, tableDependencies } from '../semantic/expression-impact'
 import { definitionText } from '../semantic/expression-compile'
-import type { GuardAbstraction } from '../semantic/guard-abstraction'
+import type { GuardAbstraction, GuardedStatus } from '../semantic/guard-abstraction'
 import { exampleColumnInfo, storedToKeyValue } from '../semantic/examples-columns'
 import { nounView } from '../semantic/expression-reads'
 import type { ExpressionWorld, WorldNoun } from '../semantic/expression-world'
@@ -78,8 +78,8 @@ export type HandoffDerivedPath = Readonly<{
 	unreachableUnderGuards?: true
 }>
 
-/** 交接的 assertion 結果：`underGuards` 是加上決策表的 guard 之後的結論（guard 抽象做完時才有，W-05）。 */
-export type HandoffLifecycleAssertion = LifecycleAssertionStatus & Readonly<{ underGuards?: 'pass' | 'fail' }>
+/** 交接的 assertion 結果：`underGuards` 是加上決策表的 guard 之後的結論（guard 抽象做完時才有，W-05；`incomplete` 是結論要看不知道會不會發生的事件，D568）。 */
+export type HandoffLifecycleAssertion = LifecycleAssertionStatus & Readonly<{ underGuards?: GuardedStatus }>
 
 /** Lifecycle 的內容（`detail: 'full'` 或用 `uri` 讀）：可用事件表和衍生路徑，附固定的假設說明（P1-25「每一項分析結果都帶」，D263）。 */
 export type HandoffLifecycleViews = Readonly<{
@@ -209,12 +209,13 @@ function lifecycleAssumptions(guards: GuardAbstraction | undefined): readonly st
 function assertionsUnderGuards(model: LifecycleModel | undefined, check: ReturnType<typeof checkLifecycle>, data: unknown, guards: GuardAbstraction | undefined): readonly HandoffLifecycleAssertion[] {
 	const statuses = lifecycleAssertionStatuses(data, check)
 	if (!model || !guards?.applied) return statuses
-	const under = new Map<string, 'pass' | 'fail'>()
+	const under = new Map<string, GuardedStatus>()
 	for (const result of check.assertions?.results ?? []) {
 		const status = guards.assertions.get(result.path.join('/'))
 		const id = model.compiled.locateConfigPath(result.path).element
 		if (status === undefined || id === undefined) continue
-		if (under.get(id) !== 'fail') under.set(id, status)
+		const known = under.get(id)
+		if (known === undefined || known === 'pass' || status === 'fail') under.set(id, status)
 	}
 	return statuses.map(item => under.has(item.id) ? { ...item, underGuards: under.get(item.id)! } : item)
 }

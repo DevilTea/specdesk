@@ -756,7 +756,7 @@ describe('the guard abstraction (D405, D463 (4))', () => {
 			expect([result.applied, codes, result.findings.some(item => item.message.includes('note'))]).toEqual([true, ruledOut, false])
 		}, 60_000)
 
-		it('keeps the counterexample of an assertion, and says which value may be missing', async () => {
+		it('does not settle an assertion by an edge that may not exist, and says which value may be missing (D568)', async () => {
 			const reached = { kind: 'state', member: 'trip', is: 'inspected' }
 			const lifecycle = keyViewOf({ subject: { title: '包裹', summary: '行程' }, model: { kind: 'composition', id: 'parcel', defs: {
 				seal: { kind: 'fsm', id: 'seal', initial: 'intact', states: { intact: { on: { damage: 'broken' } }, broken: {} } },
@@ -765,25 +765,25 @@ describe('the guard abstraction (D405, D463 (4))', () => {
 			const seenBy = async (value: unknown) => {
 				const { result, messages } = await analyze([NOTE, SEND, INSPECT, one('ready', value), ...tables()], lifecycle)
 				// 求得出值的不寫「求得出」。
-				expect(messages.filter(item => item.includes('worked out') && !item.includes('or those Rules may have no value'))).toEqual([])
+				expect(messages.filter(item => item.includes('= worked out') || item.includes('with  with'))).toEqual([])
 				return [[...result.assertions.values()], result.findings.filter(item => item.code === 'lifecycle.assertion_failed').map(item => item.kind), messages.some(item => item.includes('ready = no value (not proved to always have one)'))]
 			}
-			// 反例經過求不出值的條件：沒有證明走不到，照原本的結果；可達的也照原本的。
-			for (const value of [noted, seen(noted)]) expect(await seenBy(value)).toEqual([['fail', 'pass', 'fail'], ['knownContradiction', 'information'], true])
+			// 反例和走法都要經過求不出值的條件：兩個都沒有查完（D568；細節在 uncertain-edges.test.ts）。求得出值時寄出之後一定檢查不了，所以回不去的反例照舊。
+			for (const value of [noted, seen(noted)]) expect(await seenBy(value)).toEqual([['incomplete', 'incomplete', 'fail'], ['information'], true])
 			expect(await seenBy(asked)).toEqual([['pass', 'fail', 'fail'], ['information', 'knownContradiction', 'information'], false])
 		}, 60_000)
 
 		it('tries only the values a condition can have', async () => {
-			// 一定求不出值的只有一種；沿狀態讀到同一個 Predicate 的兩個操作一起求得出或求不出（兩條邊一起拿掉、都留著，或只是沿狀態讀的那一邊求不出）。
+			// 一定求不出值的只有一種；沿狀態讀到同一個 Predicate 的兩個操作一起求得出或求不出：求得出時兩條邊都在或都拿掉；求不出的三種是直接讀的那一邊、沿狀態讀的那一邊，或兩邊都不知道在不在（D568）。
 			const zero = await analyze([SEND, INSPECT, one('ready', divided(int('0'))), ...tables()], parcel({ drop: false }))
 			expect([zero.result.applied, zero.result.statistics?.combinations]).toEqual([true, 1])
 			const both = await analyze([NOTE, SEND, INSPECT, one('ready', noted), conditions()[0]!, table('inspect', ['ready'], [[{ ready: true }, true], [{ ready: false }, false]]), shared], parcel({ drop: false, conditions: ['damage'] }))
-			expect([both.result.applied, both.result.statistics?.removedEdgeSets]).toEqual([true, 3])
-			// 一個事件自己讀的條件併成一個值時，寫明「成立」也可能是求不出。
+			expect([both.result.applied, both.result.statistics?.removedEdgeSets]).toEqual([true, 5])
+			// 一個事件自己讀的條件併成一個值時，「成立」不包括求不出（D568）。
 			const lone = keyViewOf({ subject: { title: '包裹', summary: '行程' }, model: { kind: 'fsm', id: 'trip', initial: 'waiting', states: { waiting: { on: { send: 'sent' } }, sent: {} }, assertions: { never: { kind: 'invariant', assert: { kind: 'not', of: { kind: 'state', is: 'sent' } } } } }, assertions: { never: { necessary: true } } } as never)
-			for (const [value, label] of [[noted, 'met or cannot be worked out:'], [asked, 'met:']] as const) {
+			for (const value of [noted, asked]) {
 				const { messages } = await analyze([NOTE, SEND, one('ready', value), table('send', ['ready'], [[{ ready: true }, true], [{}, false]])], lone)
-				expect(messages.filter(item => item.includes(`the conditions of the operations that trigger send = ${label}`))).toHaveLength(1)
+				expect(messages.filter(item => item.includes(`the conditions of the operations that trigger send = met:`))).toHaveLength(1)
 			}
 		}, 60_000)
 
@@ -851,6 +851,26 @@ describe('the guard abstraction (D405, D463 (4))', () => {
 			const resend = [...pair, rule('ok', { anchors: [{ operationId: 'sendParcel', kind: 'condition', outcome: 'refused', predicate: 'isVip' }] }), operation('resendParcel', [outcome('resent', 'success', { events: [event('send', 'refused')] }), outcome('refused', 'failure')]), golden('resendParcel', 'resent')]
 			expect(await codes(SEND, noted, { note: null, vip: true, gold: true }, resend)).toEqual(unanswered)
 			expect(await codes(SEND, noted, { note: null, vip: true, gold: true, memo: '0' }, resend)).toEqual([])
+			// 狀態決定了讀參數的那一段，剩下的條件不讀參數；參數不給時前面那一段求不出，整條就求不出（D565 (3)），那一欄也有值時不能拿那一列的值說求得出。
+			const early = [VIP, noun('memo', { type: 'integer', min: '0', max: '9', optional: true }), define('m', { early: all(any({ op: 'gte', args: [{ noun: 'memo' }, int('1')] }, seal('intact')), is({ noun: 'vip' }, true)) })]
+			const needsEarly = [...early, rule('ok', { anchors: [{ operationId: 'sendParcel', kind: 'condition', outcome: 'refused', predicate: 'early' }] })]
+			expect(await codes(withMemo, noted, { memo: '3', vip: false }, needsEarly)).toEqual(unanswered)
+			expect(await codes(withMemo, noted, { memo: '3', vip: true }, needsEarly)).toEqual([])
+			expect(await codes(SEND, noted, { memo: '3', vip: false }, needsEarly)).toEqual(mismatch)
+			expect(await codes(SEND, noted, { memo: null, vip: false }, needsEarly)).toEqual(unanswered)
+			// 決定結果的表讀它時，有的呼叫會讓整張表沒有答案；不會有答案的呼叫不影響有答案的那些。
+			const decidesEarly = [...early, decide('send', 'sendParcel', ['early'], [[{ early: true }, 'sent'], [{}, 'refused']])]
+			expect(await codes(withMemo, noted, { memo: '3', vip: false }, decidesEarly)).toEqual(unanswered)
+			expect(await codes(withMemo, noted, { memo: '3', vip: true }, decidesEarly)).toEqual([])
+			expect(await codes(SEND, noted, { memo: '3', vip: false }, decidesEarly)).toEqual(mismatch)
+			// 可能求不出的那一段不讀參數時，用這一列的值就知道：讀參數的那一段不影響求不求得出。
+			const withVip = operation('sendParcel', [outcome('sent', 'success', { events: [event('send', 'refused')] }), outcome('refused', 'failure')], { params: ['vip'] })
+			const apart = [VIP, MEMO, GOLD, define('m', { apart: all(any({ op: 'gte', args: [{ noun: 'memo' }, int('1')] }, seal('intact')), any(seal('intact'), is({ noun: 'vip' }, true)), is({ noun: 'gold' }, true)) }), rule('ok', { anchors: [{ operationId: 'sendParcel', kind: 'condition', outcome: 'refused', predicate: 'apart' }] })]
+			expect(await codes(withVip, noted, { memo: '3', vip: true, gold: false }, apart)).toEqual(mismatch)
+			expect(await codes(withVip, noted, { memo: null, vip: true, gold: false }, apart)).toEqual(unanswered)
+			// 另一條條件確定不成立時照舊不會寄出。
+			const alsoFew = [...needsEarly, rule('also', { anchors: [{ operationId: 'sendParcel', kind: 'condition', outcome: 'refused', predicate: 'also' }], expression: { predicates: { also: { predicate: { op: 'gte', args: [{ noun: 'approvals' }, int('5')] } } } } })]
+			expect(await codes(withMemo, noted, { memo: '3', vip: false, approvals: '3' }, alsoFew)).toEqual(mismatch)
 			// 有沒有答案都一樣的表不影響這一列。
 			expect(await codes(SEND, noted, { note: null, approvals: '6' }, [table('send', ['ready'], [[{ ready: true }, true], [{}, true]]), second(['approvals'], [[approvals({ gte: '5' }), true], [{}, false]])])).toEqual([])
 			// 一張表已經給了排在前面的成功時，另一張只給成功的表有沒有答案都一樣。

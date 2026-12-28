@@ -28,8 +28,10 @@ import { allOf, anyOf, FALSE, notOf, TRUE } from './stored-conditions'
  * `doubt`：正式求值可能求不出值的原因。它只會讓「成立」「不成立」變成求不出：
  * - 前面的部分求不出值就整條求不出，不會看到後面決定結果的那一部分；這裡沒有求前面的，又證不出它一定有值。
  * - 讀到的決策表輸出在這個狀態沒有答案，或不一定有：不管它排在哪裡、用不用得到，整個都求不出（`output-facts.ts` 的 `undecidedIn`），和一般的運算式不同。
+ *
+ * `doubtOn`：那些部分求得出值的條件；讀到操作的參數時，每次呼叫不一樣。
  */
-export type SourceAtState = Readonly<({ status: 'value'; value: StoredInput } | { status: 'condition'; condition: unknown }) & { doubt?: string } | { status: 'unknown'; reason: string }>
+export type SourceAtState = Readonly<({ status: 'value'; value: StoredInput } | { status: 'condition'; condition: unknown }) & { doubt?: string; doubtOn?: readonly unknown[] } | { status: 'unknown'; reason: string }>
 
 export type StatefulSource = Readonly<{ kind: 'noun' | 'formula' | 'predicate' | 'output'; target: string }>
 
@@ -84,7 +86,7 @@ export async function sourceAtState(world: ExpressionWorld, source: StatefulSour
 	/** 正在代換的定義和輸出：循環（B 級，由依賴圖報）上沒有值。 */
 	const visiting = new Set<string>()
 	let blocked: string | undefined
-	let doubt: string | undefined
+	let doubt: Readonly<{ why: string; on: readonly unknown[] }> | undefined
 	const block = (reason: string): undefined => {
 		blocked ??= reason
 		return undefined
@@ -144,7 +146,7 @@ export async function sourceAtState(world: ExpressionWorld, source: StatefulSour
 			block(`${what} has no value there`)
 			return FAILS
 		}
-		if (holds !== TRUE) doubt ??= `${what} may have no value there`
+		if (holds !== TRUE) doubt = { why: doubt?.why ?? `${what} may have no value there`, on: [...doubt?.on ?? [], holds] }
 		return undefined
 	}
 
@@ -349,9 +351,12 @@ export async function sourceAtState(world: ExpressionWorld, source: StatefulSour
 	// 讀到的輸出沒有答案（見 {@link SourceAtState} 的 `doubt`）。
 	const read = { [source.kind]: source.target }
 	const unanswered = await undecidedIn(world, referencesIn(source.kind === 'predicate' ? read : { op: 'isPresent', args: [read] }), lifecycles, { impossible: true })
-	if (unanswered && await reduced(unanswered.predicate) !== FALSE) doubt = unanswered.why
+	if (unanswered) {
+		const left = await reduced(unanswered.predicate)
+		if (left !== FALSE) doubt = { why: unanswered.why, on: [...doubt?.on ?? [], left === undefined || left === FAILS ? unanswered.predicate : left] }
+	}
 	blocked = undefined
-	const doubts = () => doubt === undefined ? {} : { doubt }
+	const doubts = () => doubt === undefined ? {} : { doubt: doubt.why, doubtOn: doubt.on }
 	if (source.kind === 'predicate') {
 		const holds = await truthOf(source)
 		return holds === undefined || holds === FAILS ? unknown(blocked!) : holds === TRUE || holds === FALSE ? { status: 'value', value: holds === TRUE, ...doubts() } : { status: 'condition', condition: holds, ...doubts() }

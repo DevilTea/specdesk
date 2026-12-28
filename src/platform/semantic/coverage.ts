@@ -479,6 +479,8 @@ export type LifecycleView = Readonly<{
 	model?: LifecycleModel
 	/** 必要、而且 FAIL 的 assertion（顯示用的名稱：assertion 的 `key`，不在根的機器上時前面加上機器的 `key` 和 `/`）。 */
 	necessaryFailures: readonly string[]
+	/** 必要、在 guard 之下沒有查完的 assertion（D568；沒有時沒有這個欄位）。 */
+	necessaryUndecided?: readonly string[]
 	/** 綁定目前行為投影 digest 的豁免 Decision 的 ID（D278、D323）；沒有時是 `undefined`。一份豁免涵蓋這個 digest 的全部必要 assertion FAIL。 */
 	waiver?: string
 }>
@@ -527,18 +529,29 @@ export function lifecycleFacts(data: unknown, derivedOptions?: DerivedPathOption
  * key，和編譯結果的必要標示（`lifecycle-compile.ts` 的 `data.assertions`）對照，顯示時換成元素的 `key`。
  *
  * `guards` 是這份 Lifecycle 的 guard 抽象（W-05，11 §7.4〔共識：D405〕）：做完時改看 guard 之下的結論，原本 FAIL、guard 之下每個組合都
- * 成立的改列資訊，不算；原本成立、guard 之下不成立的算。沒有做完時照原本的分析。
+ * 成立的改列資訊，不算；原本成立、guard 之下不成立的算。沒有做完時照原本的分析。結論要看不知道會不會發生的事件的（`incomplete`，D568）不是 FAIL，不算；另外看
+ * {@link necessaryAssertionsUndecided}。
  */
 export function necessaryAssertionFailures(data: unknown, facts: LifecycleFacts, guards?: GuardAbstraction): readonly string[] {
+	// guard 之下沒有結論的（巢狀 `defs`、沒有做完的）照原本的結果。
+	const failing = guards?.applied
+		? [...facts.failing.filter(path => !guards.assertions.has(path.join('/'))), ...[...guards.assertions].flatMap(([path, status]) => status === 'fail' ? [path.split('/')] : [])]
+		: facts.failing
+	return necessaryNames(data, failing)
+}
+
+/** 標成必要、在 guard 之下沒有查完的 assertion（排序，D568）：檢查沒有完成，不能說沒有必要的 assertion FAIL。 */
+function necessaryAssertionsUndecided(data: unknown, guards: GuardAbstraction | undefined): readonly string[] {
+	return necessaryNames(data, [...guards?.assertions ?? []].flatMap(([path, status]) => status === 'incomplete' ? [path.split('/')] : []))
+}
+
+/** 這些 assertion（編譯結果裡的路徑）裡標成必要的，換成顯示用的名稱，排序。 */
+function necessaryNames(data: unknown, paths: readonly (readonly string[])[]): readonly string[] {
 	const model = lifecycleModelOf(data)
 	const marks = model?.compiled.data.assertions
 	if (!model || !marks) return []
-	// guard 之下沒有結論的（巢狀 `defs`、沒有做完的）照原本的結果。
-	const failing = guards?.applied
-		? [...facts.failing.filter(path => guards.assertions.get(path.join('/')) !== 'pass'), ...[...guards.assertions].flatMap(([path, status]) => status === 'fail' ? [path.split('/')] : [])]
-		: facts.failing
 	const names = new Set<string>()
-	for (const path of failing) {
+	for (const path of paths) {
 		const name = assertionKey(path)
 		if (Object.hasOwn(marks, name)) names.add(name.split('/').map(model.displayName).join('/'))
 	}
@@ -553,7 +566,8 @@ export function lifecycleView(resource: IndexedResource, decisions: CoverageDeci
 function viewWith(resource: IndexedResource, facts: LifecycleFacts, decisions: CoverageDecisionSource, guards?: GuardAbstraction): LifecycleView {
 	const model = lifecycleModelOf(resource.data)
 	const waiver = model && decisions(resource.id).find(decision => decision.kind === 'waive' && decision.digest === model.digest)
-	return { deleted: resource.deleted, facts, ...(model ? { model } : {}), necessaryFailures: necessaryAssertionFailures(resource.data, facts, guards), ...(waiver ? { waiver: waiver.id } : {}) }
+	const undecided = necessaryAssertionsUndecided(resource.data, guards)
+	return { deleted: resource.deleted, facts, ...(model ? { model } : {}), necessaryFailures: necessaryAssertionFailures(resource.data, facts, guards), ...(undecided.length > 0 ? { necessaryUndecided: undecided } : {}), ...(waiver ? { waiver: waiver.id } : {}) }
 }
 
 const INVARIANT_CLAIM = (target: string) => `The anchored ${target} is on a path derived from the Lifecycle model (11 §7.5), the Lifecycle check (the model check and the assertion check) finished, and no necessary assertion fails unless waived (D279). This is derived-path evidence: no assertion is linked to this Rule (D261) and no product test has run.`
@@ -675,6 +689,8 @@ export function anchorCell(anchor: LifecycleAnchor, view: LifecycleView | undefi
 	if (view.facts.status !== 'complete') return { cell: cell('check_incomplete') }
 	if (!visited) return { cell: cell(missed) }
 	if (view.necessaryFailures.length > 0 && view.waiver === undefined) return { cell: cell('necessary_assertion_failed') }
+	// 豁免只涵蓋不成立的（D278），沒有查完的照舊是沒有查完。
+	if (view.necessaryUndecided) return { cell: cell('check_incomplete') }
 	const waived = view.necessaryFailures.length > 0 ? ` The failing necessary assertion(s) ${view.necessaryFailures.join(', ')} are waived by Decision ${view.waiver} (D278).` : ''
 	return {
 		cell: cell('derived_path_evidence'),

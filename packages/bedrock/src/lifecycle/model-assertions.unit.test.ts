@@ -603,6 +603,177 @@ describe('state predicates under a filter', () => {
 	})
 })
 
+describe('uncertain transitions', () => {
+	type Graph = Readonly<Record<string, Readonly<Record<string, string>>>>
+	const machine = (states: Graph) => ({ kind: 'fsm', id: 'm', initial: 'a', states: Object.fromEntries(Object.entries(states)
+		.map(([name, on]) => [name, { on }])) }) as const satisfies LifecycleConfig
+	const at = (snapshot: unknown) => (snapshot as Record<string, string>).m!
+	/** `uncertain` 是 `<狀態>.<事件>`。 */
+	function views(states: Graph, assertion: LifecycleAssertion, uncertain: readonly string[], removed: readonly string[] = []) {
+		const definition = valid({ ...machine(states), assertions: { test: assertion } })
+		const [pessimistic, optimistic] = (['pessimistic', 'optimistic'] as const).map(view => verifyLifecycleAssertions(definition, {
+			...(removed.length > 0 ? { allowTransition: ({ snapshot, event }: { snapshot: unknown, event: string }) => !removed.includes(`${at(snapshot)}.${event}`) } : {}),
+			uncertain: { view, transition: ({ snapshot, event }) => uncertain.includes(`${at(snapshot)}.${event}`) },
+		}).results[0]!)
+		return { pessimistic: pessimistic!, optimistic: optimistic! }
+	}
+	const status = ({ pessimistic, optimistic }: ReturnType<typeof views>) => [pessimistic.status, optimistic.status]
+	const line = { a: { go: 'b' }, b: { back: 'a' } } as const
+
+	it('settles an obligation only when it does not depend on an uncertain edge', () => {
+		const reach = { kind: 'reachability', assert: state('b') } as const
+		const never = invariant({ kind: 'not', of: state('b') })
+		expect(views(line, reach, ['a.go']))
+			.toMatchObject({ pessimistic: { status: 'fail' }, optimistic: { status: 'pass', witness: { events: ['go'] } } })
+		expect(views(line, never, ['a.go']))
+			.toMatchObject({ pessimistic: { status: 'fail', witness: { events: ['go'] } }, optimistic: { status: 'pass' } })
+		// 不經過不確定的邊也走得到、也違反。
+		const twice = { a: { go: 'b', walk: 'c' }, b: {}, c: { on: 'b' } }
+		expect(status(views(twice, reach, ['a.go'])))
+			.toEqual(['pass', 'pass'])
+		expect(views(twice, never, ['a.go']))
+			.toMatchObject({ pessimistic: { status: 'fail', witness: { events: ['go'] } }, optimistic: { status: 'fail', witness: { events: ['walk', 'on'] } } })
+		expect(status(views(twice, { kind: 'transition', event: 'go', assert: { kind: 'unchanged' } }, ['a.go'])))
+			.toEqual(['fail', 'pass'])
+	})
+
+	it('needs a certain way back from every state an uncertain edge may reach', () => {
+		const home = { kind: 'recoverability', assert: state('a') } as const
+		// 兩條邊都在、都不在時都成立；只有去的那一條在時不成立。
+		expect(views(line, home, ['a.go', 'b.back']))
+			.toMatchObject({ pessimistic: { status: 'fail', witness: { events: ['go'], minimumSteps: null } }, optimistic: { status: 'pass' } })
+		expect(status(views(line, home, ['a.go'])))
+			.toEqual(['pass', 'pass'])
+		expect(status(views(line, home, ['b.back'])))
+			.toEqual(['fail', 'pass'])
+		const lost = { a: { go: 'b', slip: 'c' }, b: { back: 'a' }, c: {} }
+		expect(status(views(lost, home, ['b.back'])))
+			.toEqual(['fail', 'fail'])
+		expect(status(views(lost, home, ['a.slip'])))
+			.toEqual(['fail', 'pass'])
+	})
+
+	it('takes the worst and the best of the uncertain edges for a response', () => {
+		const done = { kind: 'response', assert: state('d'), within: 2 } as const
+		const fork = { a: { go: 'b' }, b: { end: 'd', loop: 'b' }, d: {} }
+		// 多一條邊就可能繞不出去；少一條邊就可能停在半路。
+		expect(views(fork, done, ['b.loop']))
+			.toMatchObject({ pessimistic: { status: 'fail', witness: { continuation: ['go', 'loop'], reason: 'deadline' } }, optimistic: { status: 'pass' } })
+		expect(views({ a: { go: 'b' }, b: { end: 'd' }, d: {} }, done, ['b.end']))
+			.toMatchObject({ pessimistic: { status: 'fail', witness: { continuation: ['go'], target: { m: 'b' }, reason: 'dead-end' } }, optimistic: { status: 'pass' } })
+		// 不確定的邊有好幾條時，挑得到一條走得到的就不能說不成立。
+		expect(status(views(fork, done, ['b.end', 'b.loop'])))
+			.toEqual(['fail', 'pass'])
+		expect(status(views(fork, done, ['b.end'])))
+			.toEqual(['fail', 'fail'])
+	})
+
+	it('reads enabled and deadEnd in both directions, through not, implies and observables', () => {
+		const enabled = { kind: 'enabled', event: 'go' } as const
+		const ended = { kind: 'deadEnd' } as const
+		for (const assertion of [enabled, { kind: 'not', of: ended }, { kind: 'implies', if: ended, then: state('b') }] as const) {
+			expect(status(views({ a: { go: 'b' }, b: {} }, { kind: 'invariant', when: state('a'), assert: assertion }, ['a.go'])))
+				.toEqual(['fail', 'pass'])
+			expect(status(views({ a: { go: 'b' }, b: {} }, { kind: 'invariant', when: state('a'), assert: { kind: 'not', of: assertion } }, ['a.go'])))
+				.toEqual(['fail', 'pass'])
+		}
+		// `when` 也不確定：可能要看，但不一定。
+		expect(status(views({ a: { go: 'b' }, b: {} }, { kind: 'invariant', when: enabled, assert: state('b') }, ['a.go'])))
+			.toEqual(['fail', 'pass'])
+		// observable 裡的 `deadEnd` 也看另一邊：不確定的邊在時不成立。
+		const stuck = valid({ ...machine({ a: { go: 'b' }, b: {} }), observables: { stuck: ended }, assertions: { test: { kind: 'invariant', when: state('a'), assert: { kind: 'observable', name: 'stuck' } } } })
+		expect((['pessimistic', 'optimistic'] as const).map(view => verifyLifecycleAssertions(stuck, { uncertain: { view, transition: () => true } }).results[0]!.status))
+			.toEqual(['fail', 'pass'])
+		// 同一個 observable 正著讀和反著讀是兩個答案。
+		const both = { ...machine({ a: { go: 'b' }, b: {} }), observables: { open: enabled }, assertions: { test: { kind: 'invariant', when: state('a'), assert: { kind: 'any', of: [{ kind: 'all', of: [{ kind: 'observable', name: 'open' }, state('b')] }, { kind: 'not', of: { kind: 'observable', name: 'open' } }] } } } } as const satisfies LifecycleConfig
+		const read = (view: 'pessimistic' | 'optimistic') => verifyLifecycleAssertions(valid(both), { uncertain: { view, transition: () => true } }).results[0]!.status
+		expect([read('pessimistic'), read('optimistic')])
+			.toEqual(['fail', 'pass'])
+	})
+
+	it('gives the plain results when no edge is uncertain', () => {
+		for (const assertion of [invariant({ kind: 'not', of: state('b') }), { kind: 'reachability', assert: state('b') }, { kind: 'recoverability', assert: state('b') }, { kind: 'response', assert: state('b'), within: 1 }] as const) {
+			const plain = one(machine(line), assertion)
+			expect(views(line, assertion, []))
+				.toEqual({ pessimistic: plain, optimistic: plain })
+		}
+	})
+
+	it('never settles what some choice of the uncertain edges contradicts', () => {
+		const names = ['a', 'b', 'c', 'd']
+		const events = ['x', 'y', 'z']
+		const atom = fc.oneof(fc.constantFrom(...names)
+			.map(name => state(name)), fc.constantFrom(...events)
+			.map((event): SnapshotPredicate => ({ kind: 'enabled', event })), fc.constant<SnapshotPredicate>({ kind: 'deadEnd' }))
+		const predicate = fc.oneof(atom, atom.map((of): SnapshotPredicate => ({ kind: 'not', of })), fc.tuple(atom, atom)
+			.map(([left, right]): SnapshotPredicate => ({ kind: 'implies', if: left, then: right })), fc.tuple(atom, atom)
+			.map(([left, right]): SnapshotPredicate => ({ kind: 'any', of: [left, right] })))
+		const edges = fc.array(fc.tuple(fc.constantFrom('certain', 'uncertain', 'uncertain', 'removed', 'none'), fc.constantFrom(...names)), { minLength: 12, maxLength: 12 })
+		let settled = 0
+		let exact = 0
+		fc.assert(fc.property(edges, predicate, predicate, fc.integer({ min: 0, max: 3 }), (list, when, assert, within) => {
+			const graph: Record<string, Record<string, string>> = Object.fromEntries(names.map(name => [name, {}]))
+			const uncertain: string[] = []
+			const removed: string[] = []
+			list.forEach(([kind, to], index) => {
+				const from = names[Math.floor(index / 3)]!
+				const event = events[index % 3]!
+				// 每個事件都要宣告：沒有這條邊的接到自己、再拿掉。
+				graph[from]![event] = kind === 'none' ? from : to
+				if (kind === 'uncertain')
+					uncertain.push(`${from}.${event}`)
+				if (kind === 'removed' || kind === 'none')
+					removed.push(`${from}.${event}`)
+			})
+			for (const assertion of [
+				{ kind: 'invariant', when, assert },
+				{ kind: 'transition', when, assert },
+				{ kind: 'reachability', assert },
+				{ kind: 'recoverability', when, assert },
+				{ kind: 'recoverability', when, assert, within },
+				{ kind: 'response', when, assert, within },
+			] as const satisfies readonly LifecycleAssertion[]) {
+				const definition = valid({ ...machine(graph), assertions: { test: assertion } })
+				const outcomes = new Set<string>()
+				for (let choice = 0; choice < 2 ** uncertain.length; choice++) {
+					const gone = [...removed, ...uncertain.filter((_, index) => (choice >> index) % 2 === 0)]
+					outcomes.add(verifyLifecycleAssertions(definition, { allowTransition: ({ snapshot, event }) => !gone.includes(`${at(snapshot)}.${event}`) }).results[0]!.status)
+				}
+				const { pessimistic, optimistic } = views(graph, assertion, uncertain, removed)
+				if (pessimistic.status === 'pass') {
+					expect([...outcomes])
+						.toEqual(['pass'])
+				}
+				if (optimistic.status === 'fail') {
+					expect([...outcomes])
+						.toEqual(['fail'])
+				}
+				// 反過來：不看可用事件的謂詞，找一個快照或一條邊的義務沒有漏掉確定的答案。
+				if (!/enabled|deadEnd/u.test(JSON.stringify(assertion)) && ['invariant', 'transition', 'reachability'].includes(assertion.kind)) {
+					expect(outcomes.size === 1)
+						.toBe(pessimistic.status === 'pass' || optimistic.status === 'fail')
+					exact++
+				}
+				if (uncertain.length > 0 && (pessimistic.status === 'pass' || optimistic.status === 'fail'))
+					settled++
+				// 確定的反例只走確定的邊。
+				if (optimistic.status === 'fail' && optimistic.witness && 'events' in optimistic.witness) {
+					let from = 'a'
+					for (const event of optimistic.witness.events) {
+						expect(uncertain)
+							.not.toContain(`${from}.${event}`)
+						from = graph[from]![event]!
+					}
+				}
+			}
+		}), { seed: 20261228, numRuns: 300 })
+		expect(settled)
+			.toBeGreaterThan(300)
+		expect(exact)
+			.toBeGreaterThan(50)
+	}, 60_000)
+})
+
 describe('assertion schema parity', () => {
 	const validate = new Ajv({ ownProperties: true })
 		.compile(schema)

@@ -468,6 +468,9 @@ describe('human-accepted evidence and waivers bound to a digest (D278)', () => {
 		expect(waived).toMatchObject({ kind: 'invariant_anchor', state: onLocked.state })
 		expect(waived!.claim).toContain('state locked')
 		expect(waived!.claim).toMatch(/neverLocked are waived by Decision decision-w1 \(D278\)/u)
+		// 豁免只涵蓋不成立的：沒有查完的必要 assertion 有沒有豁免都是沒有查完（D278、D568）。
+		for (const waiver of [{}, { waiver: 'decision-w1' }]) expect(anchorCell(onLocked, { ...base, necessaryUndecided: ['neverLocked'], ...waiver })).toEqual({ cell: expect.objectContaining({ status: 'check_incomplete' }) })
+		expect(anchorCell(onLocked, { ...base, necessaryFailures: ['neverLocked'], necessaryUndecided: ['other'], waiver: 'decision-w1' }).cell.status).toBe('check_incomplete')
 	})
 
 	it('treats anchors that a truncated derivation did not reach as check incomplete, and still counts the ones on the listed paths (D276)', () => {

@@ -27,6 +27,15 @@ export interface LifecycleAssertionOptions {
 	 * 不做因式分解和閒置圖的加速，每個宣告都探索完整的可達圖。過濾必須是決定性的純函數。
 	 */
 	readonly allowTransition?: (transition: LifecycleTransitionQuery) => boolean
+	/**
+	 * 有的邊不知道存不存在：`transition` 對 `allowTransition` 留下的邊回傳 true 的那些。每一條各自可能在、可能不在，所以一次只問一邊：
+	 * - `pessimistic`：`pass` 是不管不確定的邊在不在都成立；`fail` 只是不能確定，附的是可能的反例。
+	 * - `optimistic`：`fail` 是不管不確定的邊在不在都不成立，附的反例只走確定的邊；`pass` 只是不能確定（`reachability` 附可能走得到的路）。
+	 *
+	 * 找反例的義務（`reachability` 以外）在 `pessimistic` 探索全部的邊、在 `optimistic` 只探索確定的邊；`reachability` 相反。每種義務怎麼算見 README。
+	 * 兩邊都沒有給確定的答案時，不一定真的有一種「在、不在」的組合讓結論不同（不確定的邊當成彼此無關）。過濾必須是決定性的純函數。
+	 */
+	readonly uncertain?: Readonly<{ transition: (transition: LifecycleTransitionQuery) => boolean, view: 'pessimistic' | 'optimistic' }>
 }
 export interface LifecycleAssertionStatistics {
 	readonly work: number
@@ -88,6 +97,25 @@ interface AnalysisScope {
 }
 
 type EdgeFilter = ((snapshot: LifecycleSnapshot, event: string) => boolean) | undefined
+
+/** 探索哪些邊、謂詞照哪些邊看。沒有不確定的邊時（沒有 `view`）`possible` 和 `certain` 相同。 */
+interface Edges {
+	readonly possible: EdgeFilter
+	readonly certain: EdgeFilter
+	readonly view?: 'pessimistic' | 'optimistic'
+}
+
+/** `when` 是「可能成立」就要看（悲觀）還是「一定成立」才看（樂觀）；`assert` 相反。 */
+function predicateEdges({ possible, certain, view }: Edges, part: 'when' | 'assert') {
+	if (!view)
+		return { allow: possible }
+	return (part === 'when') === (view === 'pessimistic') ? { allow: possible, opposite: certain } : { allow: certain, opposite: possible }
+}
+
+/** 義務要在哪些快照上看：悲觀時是可能走得到的，樂觀時是一定走得到的；`reachability` 找的是成立的那一個，相反。 */
+function exploredEdges({ possible, certain, view }: Edges, kind: LifecycleAssertion['kind']): EdgeFilter {
+	return (kind === 'reachability') === (view === 'pessimistic') ? certain : possible
+}
 
 /**
  * Only an ungated composition has the exact product decomposition. Keep
@@ -167,7 +195,10 @@ type Verdict = (
 	| { readonly status: 'fail', readonly witness?: LifecycleAssertionWitness }
 )
 
-function analyzeScope(verified: VerifiedModel, assertion: LifecycleAssertion, scope: AnalysisScope, limits: LifecycleAssertionLimits, budget: EngineBudget, counters: Counters, allow: EdgeFilter): Verdict {
+function analyzeScope(verified: VerifiedModel, assertion: LifecycleAssertion, scope: AnalysisScope, limits: LifecycleAssertionLimits, budget: EngineBudget, counters: Counters, edges: Edges): Verdict {
+	const allow = exploredEdges(edges, assertion.kind)
+	const whenEdges = predicateEdges(edges, 'when')
+	const assertEdges = predicateEdges(edges, 'assert')
 	budget.consume()
 	const { model, initial } = verified
 	const queue: Entry[] = []
@@ -183,12 +214,12 @@ function analyzeScope(verified: VerifiedModel, assertion: LifecycleAssertion, sc
 		const entry: Entry = { snapshot, previous, event }
 		seen.add(key)
 		queue.push(entry)
-		const ctx = { snapshot, allow }
+		const ctx = { snapshot, ...assertEdges }
 		if (assertion.kind === 'reachability') {
 			if (testPredicate(model, assertion.assert, ctx, budget))
 				return { status: 'pass', witness: Object.freeze({ events: witness(entry, budget), snapshot }) }
 		}
-		else if (assertion.kind === 'invariant' && (!assertion.when || testPredicate(model, assertion.when, ctx, budget))) {
+		else if (assertion.kind === 'invariant' && (!assertion.when || testPredicate(model, assertion.when, { snapshot, ...whenEdges }, budget))) {
 			matched = true
 			if (!testPredicate(model, assertion.assert, ctx, budget))
 				return { status: 'fail', witness: Object.freeze({ events: witness(entry, budget), snapshot }) }
@@ -205,7 +236,7 @@ function analyzeScope(verified: VerifiedModel, assertion: LifecycleAssertion, sc
 		const reachable = verified.reachable.lookup(entry.snapshot, budget)
 		if (!reachable)
 			throw new Error('Expected verified reachable snapshot.')
-		const applies = assertion.kind === 'transition' && (!assertion.when || testPredicate(model, assertion.when, { snapshot: entry.snapshot, allow }, budget))
+		const applies = assertion.kind === 'transition' && (!assertion.when || testPredicate(model, assertion.when, { snapshot: entry.snapshot, ...whenEdges }, budget))
 		for (const name of reachable.enabled) {
 			budget.consume()
 			if ((scope.alphabet && !scope.alphabet.has(name)) || (allow && !allow(entry.snapshot, name)))
@@ -221,7 +252,7 @@ function analyzeScope(verified: VerifiedModel, assertion: LifecycleAssertion, sc
 			const edge = result.result
 			if (applies && assertion.kind === 'transition' && (assertion.event === undefined || assertion.event === name) && (!scope.observed || scope.observed.has(name))) {
 				matched = true
-				if (!testPredicate(model, assertion.assert, { snapshot: edge.transition.target, edge, allow }, budget))
+				if (!testPredicate(model, assertion.assert, { snapshot: edge.transition.target, edge, ...assertEdges }, budget))
 					return { status: 'fail', witness: Object.freeze({ events: witness(entry, budget, name), transition: edge.transition, signals: edge.signals }) }
 			}
 			const verdict = discover(edge.transition.target, entry, name)
@@ -235,15 +266,22 @@ function analyzeScope(verified: VerifiedModel, assertion: LifecycleAssertion, sc
 }
 
 interface FutureEntry extends Entry {
-	successors: { event: string, to: FutureEntry }[]
+	previous: FutureEntry | undefined
+	event: string | undefined
+	successors: { event: string, to: FutureEntry, certain: boolean }[]
 	predecessors: FutureEntry[]
 	distance: number
 	pending: number
 	when: boolean
+	/** 可能停在這裡：沒有一條確定的邊（悲觀）。 */
+	mayStop: boolean
 }
 
-function analyzeFuture(v: VerifiedModel, assertion: Extract<LifecycleAssertion, { kind: 'recoverability' | 'response' }>, limits: LifecycleAssertionLimits, budget: EngineBudget, counters: Counters, allow: EdgeFilter): Verdict {
+function analyzeFuture(v: VerifiedModel, assertion: Extract<LifecycleAssertion, { kind: 'recoverability' | 'response' }>, limits: LifecycleAssertionLimits, budget: EngineBudget, counters: Counters, edges: Edges): Verdict {
 	const universal = assertion.kind === 'response'
+	const { possible: allow, certain, view } = edges
+	const whenEdges = predicateEdges(edges, 'when')
+	const assertEdges = predicateEdges(edges, 'assert')
 	// 過濾可能依任何 member 的狀態決定，投影到相關的事件不再精確：探索完整的圖。
 	const relevant = allow ? undefined : analysisScopes(v, assertion, budget)[0]!.alphabet
 
@@ -270,7 +308,7 @@ function analyzeFuture(v: VerifiedModel, assertion: Extract<LifecycleAssertion, 
 			if (counters.exploredSnapshots >= limits.maxSnapshots)
 				throw new AnalysisLimit('snapshots')
 			counters.exploredSnapshots++
-			const goal = !idle && testPredicate(v.model, assertion.assert, { snapshot, allow }, budget)
+			const goal = !idle && testPredicate(v.model, assertion.assert, { snapshot, ...assertEdges }, budget)
 			const entry: FutureEntry = {
 				snapshot,
 				previous,
@@ -279,7 +317,8 @@ function analyzeFuture(v: VerifiedModel, assertion: Extract<LifecycleAssertion, 
 				predecessors: [],
 				distance: goal ? 0 : Infinity,
 				pending: 0,
-				when: !idle && (!assertion.when || testPredicate(v.model, assertion.when, { snapshot, allow }, budget)),
+				when: !idle && (!assertion.when || testPredicate(v.model, assertion.when, { snapshot, ...whenEdges }, budget)),
+				mayStop: false,
 			}
 			entries.set(key, entry)
 			queue.push(entry)
@@ -298,10 +337,13 @@ function analyzeFuture(v: VerifiedModel, assertion: Extract<LifecycleAssertion, 
 				if ((allowed && !allowed.has(event)) || (allow && !allow(e.snapshot, event)))
 					continue
 				const target = discover(step(e.snapshot, event), e, event)
-				e.successors.push({ event, to: target })
-				target.predecessors.push(e)
-				e.pending++
+				e.successors.push({ event, to: target, certain: !view || certain!(e.snapshot, event) })
 			}
+			e.pending = e.successors.length
+			if (view)
+				settleUncertain(e)
+			for (const { to } of e.successors)
+				to.predecessors.push(e)
 			// The idle graph's goal is a local terminal, regardless of
 			// the root's unrelated enabled events.
 			if (idle && e.pending === 0) {
@@ -315,7 +357,7 @@ function analyzeFuture(v: VerifiedModel, assertion: Extract<LifecycleAssertion, 
 				budget.consume()
 				if (p.distance !== Infinity)
 					continue
-				if (universal && --p.pending !== 0)
+				if (universal && (p.mayStop || --p.pending !== 0))
 					continue
 				p.distance = e.distance + 1
 				winning.push(p)
@@ -323,7 +365,39 @@ function analyzeFuture(v: VerifiedModel, assertion: Extract<LifecycleAssertion, 
 		}
 		return queue
 	}
-	const queue = graph(relevant, false)
+	/**
+	 * 不確定的邊照對這個義務最壞（悲觀）或最好（樂觀）的情況算進之後的路：
+	 * - `recoverability` 有一條路就好：悲觀只算確定的邊，樂觀全部都算。
+	 * - `response` 每一條路都要：悲觀全部都算，沒有確定的邊時還可能停在這裡；樂觀只算確定的邊，沒有確定的邊時挑最好的一條不確定的邊。
+	 */
+	function settleUncertain(e: FutureEntry) {
+		const sure = e.successors.filter(next => next.certain)
+		if (view === 'pessimistic' && universal)
+			e.mayStop = sure.length === 0
+		else if (universal ? sure.length > 0 : view === 'pessimistic')
+			e.successors = sure
+		e.pending = view === 'optimistic' && universal && sure.length === 0 ? 1 : e.successors.length
+	}
+	/** 樂觀時義務只在只走確定的邊就走得到的快照上看，反例也只走這些邊。 */
+	function obligeCertain(start: FutureEntry) {
+		const seen = new Set([start])
+		const reached = [start]
+		for (const e of reached) {
+			budget.consume()
+			for (const { event, to, certain } of e.successors) {
+				budget.consume()
+				if (!certain || seen.has(to))
+					continue
+				seen.add(to)
+				to.previous = e
+				to.event = event
+				reached.push(to)
+			}
+		}
+		return reached
+	}
+	const explored = graph(relevant, false)
+	const queue = view === 'optimistic' ? obligeCertain(explored[0]!) : explored
 	const idleStarts: FutureEntry[] = []
 	let idleDelay = 0
 	if (universal && relevant && v.model.kind === 'composition') {
@@ -377,6 +451,8 @@ function analyzeFuture(v: VerifiedModel, assertion: Extract<LifecycleAssertion, 
 					budget.consume()
 					return x.to.distance > remaining - 1
 				})
+				if (!next && current.mayStop)
+					break
 				if (!next)
 					throw new Error('Expected losing continuation.')
 				continuation.push(next.event)
@@ -391,17 +467,17 @@ function analyzeFuture(v: VerifiedModel, assertion: Extract<LifecycleAssertion, 
 	return { status: 'pass', applicability: matched ? 'matched' : 'none', maximumSteps: matched ? maximum : null }
 }
 
-function analyze(verified: VerifiedModel, assertion: LifecycleAssertion, limits: LifecycleAssertionLimits, budget: EngineBudget, counters: Counters, allow: EdgeFilter): Verdict {
+function analyze(verified: VerifiedModel, assertion: LifecycleAssertion, limits: LifecycleAssertionLimits, budget: EngineBudget, counters: Counters, edges: Edges): Verdict {
 	if (assertion.kind === 'recoverability' || assertion.kind === 'response')
-		return analyzeFuture(verified, assertion, limits, budget, counters, allow)
+		return analyzeFuture(verified, assertion, limits, budget, counters, edges)
 	// 過濾可能依任何 member 的狀態決定，因式分解不再精確：只用一個完整的案例。
-	const scopes = allow ? [{}] : analysisScopes(verified, assertion, budget)
+	const scopes = edges.possible ? [{}] : analysisScopes(verified, assertion, budget)
 	if (scopes.length === 1)
-		return analyzeScope(verified, assertion, scopes[0]!, limits, budget, counters, allow)
+		return analyzeScope(verified, assertion, scopes[0]!, limits, budget, counters, edges)
 	let failure: Extract<Verdict, { status: 'fail' }> | undefined
 	let matched = false
 	for (const scope of scopes) {
-		const verdict = analyzeScope(verified, assertion, scope, limits, budget, counters, allow)
+		const verdict = analyzeScope(verified, assertion, scope, limits, budget, counters, edges)
 		if (verdict.status === 'fail') {
 			if (failure)
 				budget.consume(1 + Math.min(verdict.witness!.events.length, failure.witness!.events.length))
@@ -419,7 +495,8 @@ function analyze(verified: VerifiedModel, assertion: LifecycleAssertion, limits:
  * Verify all declared obligations, once per lexical declaration (including
  * unused definitions). A fresh shared analysis ledger never affects runtime
  * validity. Each result identifies the declaration and local assertion key.
- * `allowTransition` restricts every analysis to the filtered subgraph.
+ * `allowTransition` restricts every analysis to the filtered subgraph;
+ * `uncertain` marks edges that may or may not exist and picks one bound.
  */
 export function verifyLifecycleAssertions(definition: ValidLifecycleDefinition, options: LifecycleAssertionOptions = {}): LifecycleAssertionReport {
 	const models = getAssertionModels(definition)
@@ -432,8 +509,12 @@ export function verifyLifecycleAssertions(definition: ValidLifecycleDefinition, 
 	for (const verified of models) {
 		const assertions = verified.model.assertions!
 		const declaration = verified.model.path
-		const filter = options.allowTransition
+		const { allowTransition: filter, uncertain } = options
 		const allow: EdgeFilter = filter && ((snapshot, event) => filter({ declaration, snapshot, event }))
+		const possible: EdgeFilter = allow ?? (uncertain && (() => true))
+		const edges: Edges = uncertain
+			? { possible, certain: (snapshot, event) => possible!(snapshot, event) && !uncertain.transition({ declaration, snapshot, event }), view: uncertain.view }
+			: { possible, certain: possible }
 		for (const key of Object.keys(assertions)
 			.sort()) {
 			const assertion = assertions[key]!
@@ -444,7 +525,7 @@ export function verifyLifecycleAssertions(definition: ValidLifecycleDefinition, 
 			}
 			else {
 				try {
-					result = { ...identity, ...analyze(verified, assertion, limits, budget, counters, allow) }
+					result = { ...identity, ...analyze(verified, assertion, limits, budget, counters, edges) }
 				}
 				catch (error) {
 					if (!(error instanceof AnalysisLimit) && !(error instanceof EngineBudgetExceeded))

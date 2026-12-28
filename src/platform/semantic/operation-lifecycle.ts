@@ -11,6 +11,7 @@ import { defineLifecycleModel } from './lifecycle-check'
 import { lifecycleElementIdOfName } from './lifecycle-elements'
 import type { LifecycleModel, LifecycleStateRef } from './lifecycle-model'
 import { outcomeEventsRepaired, type StoredOutcome, type StoredOutcomeEvent } from './operation'
+import { cellHas, classesOf, isNumeric } from './cell-classes'
 import { answerHas, isStatefulKind, operationOutcomeRegions, unansweredSource, type ComposedSource, type Unanswered } from './operation-composition'
 import type { StoredBox, StoredRegion } from './decision-table-compile'
 import type { StoredCell, StoredInput, ValueType } from './decision-table'
@@ -404,36 +405,56 @@ export function operationAvailabilityFindings(world: ExpressionWorld, operationI
 export type DerivedVariable = Readonly<{ key: string; display: string; type: ValueType; label: (value: StoredInput) => string; unanswered?: Unanswered }>
 
 /**
- * 一個操作讓事件可能發生的區域。`tables` 是決定結果的表裡，有欄可能求不出值、又會影響事件會不會發生的（D565）：`failing` 有一欄求不出時整張表沒有答案。`answer` 是區域裡說那張表有沒有答案的 key
- * （`0` 是有，`others` 是沒有答案時的每一種可能，見 `operation-composition.ts`），它不是變數，由 {@link answersAllow} 看。
- * `open` 是投影掉的欄（讀到參數）可能求不出：有的呼叫會讓表沒有答案。
+ * 一個操作讓事件可能發生的區域（`operation` 是操作的 key），觸發這個事件的每個結果合在一起：會不會發生要合起來看（D568）。`boxes` 裡的值選得到其中一個結果；`doubtful` 是求不出來、不能說不會選到的，
+ * `why` 是原因（表有缺口）。`tables` 是決定結果的表裡，有欄可能求不出值、又會影響是不是這個結果的（D565）：`failing` 有一欄求不出時整張表沒有答案。
+ * `answer` 是方塊裡說那張表有沒有答案的 key（`0` 是有，`others` 是沒有答案時的每一種可能，見 `operation-composition.ts`），它不是變數，由 {@link answersAllow} 看。
+ * `open` 是投影掉的欄（讀到參數）可能求不出：有的呼叫會讓表沒有答案；`never` 是每次呼叫都沒有答案的原因。讀參數的條件怎麼呼叫都求不出值時也寫成一筆，`others` 是它能分出差別的每一種值。
+ * `classes` 是一欄能分出差別的值，不知道它的型別時沒有。
  */
-export type DerivedTable = Readonly<{ table: string; answer: string; others: readonly string[]; failing: ReadonlySet<string>; open: boolean }>
-export type DerivedPart = Readonly<{ boxes: StoredRegion; tables: readonly DerivedTable[] }>
+export type DerivedTable = Readonly<{ table: string; answer: string; others: readonly string[]; failing: ReadonlySet<string>; open: boolean; never?: string }>
+export type DerivedPart = Readonly<{ operation: string; boxes: StoredRegion; doubtful: readonly Readonly<{ why: string; boxes: StoredRegion }>[]; tables: readonly DerivedTable[]; classes: (key: string) => Readonly<{ values: readonly StoredInput[]; numeric: boolean }> | undefined }>
 
-/** 事件會不會發生看哪些變數：區域的欄，和決定結果的表裡可能求不出值的欄（沒有規則看的也算）。 */
-export const derivedKeys = (parts: readonly DerivedPart[]): readonly string[] => [...new Set(parts.flatMap(({ boxes, tables }) => {
-	const answers = new Set(tables.map(table => table.answer))
-	return [...boxes.flatMap(box => Object.keys(box).filter(key => !answers.has(key))), ...tables.flatMap(table => [...table.failing])]
+/** 可能選得到這個結果的方塊：確定的和求不出來的。 */
+export const regionOf = ({ boxes, doubtful }: Pick<DerivedPart, 'boxes' | 'doubtful'>): StoredRegion => [...boxes, ...doubtful.flatMap(item => item.boxes)]
+
+/** 事件會不會發生看哪些變數：區域的欄，和決定結果的表裡可能求不出值的欄（沒有規則看的也算，D565）。 */
+export const derivedKeys = (parts: readonly Omit<DerivedPart, 'classes'>[]): readonly string[] => [...new Set(parts.flatMap((part) => {
+	const answers = new Set(part.tables.map(table => table.answer))
+	return [...regionOf(part).flatMap(box => Object.keys(box).filter(key => !answers.has(key))), ...part.tables.flatMap(table => [...table.failing])]
 }))]
 
 /** 方塊要的每張表的答案做不做得到；`answers` 說一張表可能有答案、沒有答案，或都可能。 */
 export const answersAllow = (box: StoredBox, tables: readonly DerivedTable[], answers: (table: DerivedTable) => 'answered' | 'silent' | 'either') => tables.every((table) => {
 	if (!Object.hasOwn(box, table.answer)) return true
+	const cell = box[table.answer]!
 	const state = answers(table)
-	return (state !== 'silent' && answerHas(box[table.answer]!, '0')) || (state !== 'answered' && table.others.some(value => answerHas(box[table.answer]!, value)))
+	return (state !== 'silent' && answerHas(cell, '0')) || (state !== 'answered' && table.others.some(value => answerHas(cell, value)))
 })
 
-/** 逐一試表的答案時最多幾種組合；超過就當成不知道。 */
-const ANSWER_COMBINATIONS_LIMIT = 1024
+/** 逐一試不知道的值和表的答案時最多幾種組合；超過就當成不知道。 */
+const COVERED_COMBINATIONS_LIMIT = 1024
 
-/** 可能沒有答案的 `tables` 不管是哪一種可能，`boxes` 都有一個成立（方塊的其他欄由呼叫端先看過）。`others` 已經包含表給得出的每一個結果，所以那張表其實有答案時也成立。 */
-export function answersCovered(boxes: readonly StoredBox[], tables: readonly DerivedTable[]): boolean {
-	const used = tables.filter(table => boxes.some(box => Object.hasOwn(box, table.answer)))
-	if (used.some(table => table.others.length === 0) || used.reduce((product, table) => product * table.others.length, 1) > ANSWER_COMBINATIONS_LIMIT) return false
-	const every = (left: readonly StoredBox[], [table, ...rest]: readonly DerivedTable[]): boolean => left.length > 0
-		&& (table === undefined || table.others.every(value => every(left.filter(box => !Object.hasOwn(box, table.answer) || answerHas(box[table.answer]!, value)), rest)))
-	return every(boxes, used)
+/**
+ * 不管不知道的是什麼，`boxes` 都有一個成立（方塊裡知道的欄由呼叫端先看過）：`unknown` 的欄試每一種能分出差別的值，沒有答案的表試它給得出的每一種。合成的方塊互斥，好幾個合起來才涵蓋得了，
+ * 也不會因為 Rule 的先後不同（D568）。`others` 已經包含表給得出的每一個結果，所以那張表其實有答案時也成立。
+ */
+export function covers({ tables, classes }: Pick<DerivedPart, 'tables' | 'classes'>, boxes: readonly StoredBox[], silent: (table: DerivedTable) => boolean, unknown: (key: string) => boolean): boolean {
+	const answerOf = new Map(tables.map(table => [table.answer, table]))
+	const holds = new Map<string, readonly ((cell: StoredCell) => boolean)[]>()
+	for (const key of new Set(boxes.flatMap(box => Object.keys(box)))) {
+		const table = answerOf.get(key)
+		if (table) holds.set(key, (silent(table) ? table.others : ['0']).map(value => cell => answerHas(cell, value)))
+		else if (unknown(key)) {
+			const found = classes(key)
+			holds.set(key, (found?.values ?? []).map(value => cell => cellHas(cell, value, found!.numeric)))
+		}
+	}
+	/** 沒有一種可能的（不知道有哪些值）不能拿來涵蓋。 */
+	const usable = boxes.filter(box => Object.keys(box).every(key => holds.get(key)?.length !== 0))
+	const every = (left: readonly StoredBox[], [key, ...rest]: readonly string[]): boolean => left.length > 0
+		&& (key === undefined || holds.get(key)!.every(test => every(left.filter(box => !Object.hasOwn(box, key) || test(box[key]!)), rest)))
+	const used = [...holds.keys()].filter(key => usable.some(box => Object.hasOwn(box, key)))
+	return used.reduce((product, key) => product * holds.get(key)!.length, 1) <= COVERED_COMBINATIONS_LIMIT && every(usable, used)
 }
 
 /**
@@ -488,6 +509,9 @@ async function computeDerivedGuards(world: ExpressionWorld, lifecycleId: string,
 			const composed = await operationOutcomeRegions(world, operationId, lifecycles)
 			if (composed.status !== 'complete') return { status: 'incomplete', reason: composed.reason }
 			const params = new Set(Array.isArray(operation.data.params) ? operation.data.params.filter((item): item is string => typeof item === 'string') : [])
+			/** 投影掉的欄裡，不管參數是什麼都求不出值的（D568）：方塊裡換成 {@link DerivedTable} 的一欄。 */
+			const neverAnswered = new Map<string, Readonly<{ table: DerivedTable; cell: (cell: StoredCell) => StoredCell }>>()
+			const composedBoxes = [...composed.regions.values(), ...[...composed.possible.values()].flatMap(list => list.map(item => item.region))].flat()
 			/** 一欄的變數的 key；投影掉的欄沒有。`used` 是它影響事件會不會發生，讀到的名詞才算進 `nouns`。 */
 			const keyOf = async (column: Readonly<{ display: string; source: ComposedSource; type: ValueType; label: (value: StoredInput) => string }>, used: boolean): Promise<string | undefined> => {
 				const source = column.source
@@ -518,41 +542,60 @@ async function computeDerivedGuards(world: ExpressionWorld, lifecycleId: string,
 				return key
 			}
 			const keys = new Map<string, string | undefined>()
-			for (const [name, column] of composed.columns) keys.set(name, await keyOf(column, true))
+			for (const [name, column] of composed.columns) {
+				const key = await keyOf(column, true)
+				keys.set(name, key)
+				if (key === undefined && isStatefulKind(column.source.kind) && await unansweredSource(world, column.source as StatefulSource, lifecycles) === 'always') {
+					const values = classesOf({ type: column.type, conditions: composedBoxes.flatMap(box => Object.hasOwn(box, name) ? [box[name]!] : []) })
+					neverAnswered.set(name, {
+						table: { table: column.display, answer: `never\u0000${operationId}\u0000${name}`, others: values.map((_, at) => String(at + 1)), failing: new Set(), open: false, never: `${column.display} has no value for any params` },
+						cell: cell => values.flatMap((value, at) => cellHas(cell, value, isNumeric(column.type)) ? [String(at + 1)] : []),
+					})
+				}
+			}
 			const outcomesOf = (outcome: string, visited: ReadonlySet<string>): readonly string[] => {
 				if (visited.has(outcome)) return []
 				const next = new Set([...visited, outcome])
 				return [outcome, ...operation.outcomes.filter(item => (item.events ?? []).some(entry => entry.whenUnavailable === outcome)).flatMap(item => outcomesOf(item.id, next))]
 			}
 			const selected = new Set(list.filter(item => item.operation === operationId).flatMap(item => outcomesOf(item.outcome, new Set())))
-			const boxes: StoredBox[] = []
 			const answers = new Map(composed.tables.map(item => [item.answer, `answer\u0000${operationId}\u0000${item.answer}`]))
-			for (const outcome of selected) {
-				for (const box of composed.regions.get(outcome) ?? []) {
-					const projected: Record<string, StoredCell> = {}
-					for (const [name, cell] of Object.entries(box)) {
-						const key = answers.get(name) ?? keys.get(name)
-						if (key !== undefined) projected[key] = cell as StoredCell
-					}
-					boxes.push(projected)
-				}
-			}
-			const tables: DerivedTable[] = []
+			const project = (box: StoredBox): StoredBox => Object.fromEntries(Object.entries(box).flatMap(([name, cell]) => {
+				const silent = neverAnswered.get(name)
+				if (silent) return [[silent.table.answer, silent.cell(cell)]]
+				const key = answers.get(name) ?? keys.get(name)
+				return key === undefined ? [] : [[key, cell]]
+			}))
+			const boxes = [...selected].flatMap(outcome => composed.regions.get(outcome) ?? []).map(project)
+			const doubtful = [...selected].flatMap(outcome => composed.possible.get(outcome) ?? []).map(({ table, region }) => ({ why: `the decision table ${table} has no rule for some values`, boxes: region.map(project) }))
+			const mentioned = new Set(regionOf({ boxes, doubtful }).flatMap(box => Object.keys(box)))
+			const tables: DerivedTable[] = [...neverAnswered.values()].flatMap(({ table }) => mentioned.has(table.answer) ? [table] : [])
 			for (const { table, answer, others, columns } of composed.tables) {
 				const key = answers.get(answer)!
 				// 有沒有答案都一樣的表不看（區域裡沒有它的 `answer`）。
-				if (!boxes.some(box => Object.hasOwn(box, key))) continue
+				if (!mentioned.has(key)) continue
 				const failing = new Set<string>()
 				let open = false
+				let never = false
 				for (const column of columns) {
 					const from = await keyOf(column, true)
-					if (from === undefined) open = true
+					if (from === undefined) {
+						open = true
+						never ||= await unansweredSource(world, column.source as StatefulSource, lifecycles) === 'always'
+					}
 					// 跟著狀態變的值在哪些快照求不出，由讀的一方看（`guard-abstraction.ts`、`examples-check.ts`）。
 					else failing.add(from)
 				}
-				tables.push({ table, answer: key, others, failing, open })
+				tables.push({ table, answer: key, others, failing, open, ...(never ? { never: `the decision table ${table} never has an answer` } : {}) })
 			}
-			parts.push({ boxes, tables })
+			const classes = new Map<string, ReturnType<DerivedPart['classes']>>()
+			parts.push({ operation: typeof operation.data.key === 'string' ? operation.data.key : operationId, boxes, doubtful, tables, classes: (key) => {
+				if (!classes.has(key)) {
+					const type = variables.get(key)?.type
+					classes.set(key, type && { values: classesOf({ type, conditions: boxes.flatMap(box => Object.hasOwn(box, key) ? [box[key]!] : []) }), numeric: isNumeric(type) })
+				}
+				return classes.get(key)
+			} })
 		}
 		regions.set(event, parts)
 		nouns.set(event, read)
