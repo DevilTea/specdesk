@@ -4182,6 +4182,18 @@ const If = (condition, then, other) => ({ op: 'if', condition, then, else: other
   tn('D575 從整個系統存進來，不知道是哪一筆', [...store(N('pins'), {}, [], ...mess('pins')), can], 'unfinished', two); tn('D575 從自己這一種存進來，不知道是哪一筆', [...store(N('lead1'), {}, [], ...mess('lead1', 'acc')), can], { v: 'holds', len: 2 }, two)
   // 參數：給這一份有的就確定；呼叫的人也可能給別份的
   tn('D575 從參數存進來，做得到', [...store(N('x'), {}, ['x']), can], { v: 'holds', len: 1 }, two); tn('D575 從參數存進來，可能是別份的', [...store(N('x'), {}, ['x']), never], 'unfinished', two); tn('D575 參數沒有存進去', [...store({ absent: true }, {}, ['x']), never], 'holds', two)
+  // 存 ref 的名詞和主張無關時也不能先篩掉：直接看預設篩選的結論（tn 比整份和篩過的時候，有一邊是沒有查完就算過）
+  {
+    const cur = noun('cur', R, { initial: null, ...sys }), mine = noun('mine', R, { initial: null, ...own }), e = bool('e'), sift = { size: 3, subjects: 2, only: undefined }, mk = (k, ...ps) => [op('mess', ps, ok([k, 'e'])), eff('mess', { e: L(true) })]
+    const keep = (to, from, ps, ...b) => [acc, seats, cur, mine, l1, x, e, bool('done'), ...b, op('go', ['acc', ...ps], ok([to, 'done']), no()), ...(b.length ? [cond('go', N('e'))] : []), eff('go', { [to]: from, done: L(true) })]
+    tn('D575 預設篩選，從整個系統存進來', [...keep('mine', N('cur'), [], ...mk('cur')), can], 'unfinished', sift)
+    tn('D575 預設篩選，從參數存進來', [...keep('mine', N('x'), ['x']), never], 'unfinished', sift)
+    tn('D575 預設篩選，存到整個系統', [...keep('cur', N('lead1'), [], ...mk('lead1', 'acc')), never], 'unfinished', sift)
+    tn('D575 預設篩選，從自己這一種存進來', [...keep('mine', N('lead1'), [], ...mk('lead1', 'acc')), can], { v: 'holds', len: 2 }, sift)
+    // 整份清單換掉，裡面的欄位存著 ref
+    const rows = (k, per, v) => noun(k, list('id', { id: Id, to: R }), { initial: v, ...per })
+    tn('D575 預設篩選，整份清單從整個系統存進來', [acc, seats, rows('from', sys, []), rows('into', own, []), e, bool('done'), ...mk('from'), op('go', ['acc'], ok(['into', 'done']), no()), cond('go', N('e')), eff('go', { into: N('from'), done: L(true) }), can], 'unfinished', sift)
+  }
   // 只看這一步新增或改到的：原本那一筆和這一步無關
   const pl = noun('pl', list('id', { id: Id, to: R }), { initial: [{ id: 'A', to: 'A' }], ...sys }), row = (set, ...ps) => [acc, seats, pl, x, bool('done'), op('go', ps, ok(['pl', 'done'])), eff('go', { pl: set, done: L(true) }), can]
   tn('D573 只看改到的，新增一筆空的', row(add({ id: lit('enum', 'B') })), { v: 'holds', len: 1 }, two); tn('D573 只看改到的，新增一筆有存的', row(add({ id: lit('enum', 'B'), to: lit('enum', 'A') })), 'unfinished', two); tn('D573 只看改到的，移除', row(remove()), { v: 'holds', len: 1 }, two)

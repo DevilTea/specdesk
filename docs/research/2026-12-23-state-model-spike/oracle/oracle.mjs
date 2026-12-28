@@ -795,12 +795,15 @@ class Shape {
       }
       return UNK
     }
+    // 清單 l 屬於某一種主體時，來源（這次呼叫給的是 null）和存進去的名詞都要屬於同一種，才看得出指的是同一份（D573 (3)、D575 (1)）
+    const alike = (l, from) => { const k = this.nounKind.get(l) ?? null; return k === null || (from === k && this.nounKind.get(noun) === k) }
+    const ownerOf = n => inCall.has(n) ? null : this.nounKind.get(n) ?? null
     // 存下來的 ref 做完之後指的那一筆還在不在：值是從指到同一份清單的 ref 讀來的，而且這個結果不會移掉任何一筆；或就是這次新增的那一筆
     const refOk = (v, l, env) => {
       const lt = this.nounType(l), edits = m.sets.filter(s => s.outcome === o.key && s.noun === l)
       if (edits.some(s => (s.x.edit?.add ?? []).some(r => same(val(r, {}, env)?.[lt.identity], v)))) return true
       if (o.changes?.includes(l) && (this.mayDrop(m, o.key, l) || edits.some(s => has(s.x.edit?.change?.set, lt.identity)))) return false
-      return [...env].some(([k, x]) => same(x, v) && k.length && this.varRef(k) === l)
+      return [...env].some(([k, x]) => same(x, v) && k.length && this.varRef(k) === l && alike(l, ownerOf(k.split(' ')[k[0] === 'n' ? 1 : 2])))
     }
     const bad = (v, ft, env) => { // 這個值確定不合型別
       ft = this.type(ft)
@@ -845,7 +848,7 @@ class Shape {
         const shape = q => JSON.stringify({ ...this.type(q), optional: undefined })
         for (const x of srcs) {
           const st = x?.noun !== undefined ? this.nounType(x.noun) : null
-          if (st ? shape(st) !== shape(t) || (st.optional && !t.optional) : !t.optional) return true
+          if (st ? shape(st) !== shape(t) || (st.optional && !t.optional) || this.refLists(noun).some(l => !alike(l, ownerOf(x.noun))) : !t.optional) return true
         }
         continue
       }
