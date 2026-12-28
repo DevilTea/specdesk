@@ -1,5 +1,13 @@
 // 給 fuzz 用的另一份答案：照 17 章的文字把小規格的每一步直接列出來，不用驗算的任何程式（合成的 Lifecycle 也自己走）。
-// 只做 fuzz 的 gen、genHap、genIds、genComp 產生得出來、而且小的寫法；做不到的回 { skip }。
+// 只做 fuzz 的 gen、genHap、genIds、genComp、genBorn、genLims、genTwice 產生得出來、而且小的寫法；做不到的回 { skip }。
+//
+// 比不了的（一律 skip，所以這些地方對不對，這裡看不出來）：
+// - 文字的 pattern、maxLength：哪些值合型別這裡不看。GEN=text 另外有一份照文字算的答案，可是只有約 3% 的份數說得出結論。
+// - 決策表，和 choices 的限制（choice 錨點）；操作有好幾個成功結果時也不做。
+// - 寫死的日期（instant 的固定值）；日期只走相對的先後，一格一小時。
+// - 兩份以上的 Lifecycle、用名詞指出來的主體、不相關的期限、期限的 each 和 outcome。
+// - 一個整份換掉、另一個逐筆改同一份清單，或同一筆一個移除、一個改（好幾個 effect）。
+// 別的主體會改到共用的資料、清單放不下、數超出 lim 時記 cut，只說得出一邊的結論。
 //
 // 回 { fails, holds }：fails 是只走確定做得到的步驟就有反例（reachability 是全部看完也走不到），holds 是連可能做得到的都看完、沒有反例。
 // 兩個都不是 true 就是這裡也說不出來。清單的筆數照呼叫的人給的，放不下的那一步不走，記 cut，之後不說 holds（reachability、recoverability 不說 fails）。
@@ -97,6 +105,10 @@ function run(batch, size, most, lim) {
   const put = (v, t) => v === null || v === undefined ? null : t.type === 'list' ? v.map(r => Object.fromEntries(Object.entries(t.fields).map(([f, ft]) => [f, put(r[f], ft)]))) : base(t).type === 'integer' ? Number(v) : v
   const sort = (k, rows) => nouns[k].type.ordered ? rows : [...rows].sort((a, b) => JSON.stringify(a) < JSON.stringify(b) ? -1 : 1)
   const eq = (a, b) => a === U || b === U || a === null || b === null ? U : a === b
+  // 會建立主體的操作，這一次沒有建立：沒有參數指出是哪一個，所以對每一個都是不知道
+  const nobody = a => subject && info[a.op].creates && !ops.find(o => o.key === a.op).outcomes.find(x => x.key === a.outcome).creates
+  // 一段條件裡有沒有說不出碰到哪一個的 happens
+  const blur = (x, e) => { let r = false; walk(x, y => { if (y.happens && val(y, e) === U) r = true }); return r }
   // e：{ d 資料, over 參數和挑的值, act 剛做的事, row, p }
   const val = (x, e) => {
     if (e.d === TOP && !x.literal) return U
@@ -111,7 +123,7 @@ function run(batch, size, most, lim) {
       if (!a || a.op !== h.operationId || (h.outcome && h.outcome !== a.outcome)) return false
       let r = true
       for (const [k, w] of Object.entries(h.with ?? {})) { if (!has(a.args, k)) return false; const q = eq(a.args[k], val(w, e)); if (q === false) return false; if (q === U) r = U }
-      return r
+      return about && nobody(a) ? U : r // 說不出碰到的是哪一個（D570 (6)）
     }
     const go = y => val(y, e), truth = v => v === true || v === false ? v : U
     if (x.op === 'if') { const c = truth(go(x.condition)); return c === U ? U : go(c ? x.then : x.else) }
@@ -173,16 +185,26 @@ function run(batch, size, most, lim) {
       const v = { ...d.v }, born = x.creates && subject
       if (born) for (const k of kept.filter(mine)) v[k] = first(k)
       const e = { d: born ? { ...d, live: true, v: { ...v }, s: starts(lc) } : d, over: p.over }
-      let full = false
+      let full = false, clash = false, vague = false // clash：好幾個 effect 算出不同的值；vague：算出來不知道，又看不出一定合型別（D570 (1)、(2)）
+      const bool = (y, t) => t.type === 'boolean' && y.op !== undefined && y.op !== 'if' // 比較的結果一定是 boolean，不知道也合型別
+      // 好幾個 effect 改同一個地方：每一個都用操作之前的值，算出來相同才用
+      const one = (ys, e, t) => { const vs = ys.map(y => val(y, e)); if (vs.length > 1 && vs.some(w => w === U || w !== vs[0])) { clash = true; if (ys.some(y => !bool(y, t))) vague = true; return U } if (vs[0] === U && !bool(ys[0], t)) vague = true; return vs[0] }
       for (const k of x.changes) {
-        const set = info[o.key].effs.find(f => f.outcome === x.key && has(f.set, k))?.set[k]
-        if (!set) throw new Skip('沒有寫 effect')
-        if (!set.edit) { v[k] = val(set, e); if (typeof v[k] === 'number' && Math.abs(v[k]) > lim) full = true; continue }
-        let rows = val({ noun: k }, e)
-        const { remove, change, add } = set.edit, hit = (z, r) => z.where ? val(z.where, { ...e, row: r }) : true
-        if (remove) rows = rows.filter(r => hit(remove, r) !== true)
-        if (change) rows = rows.map(r => hit(change, r) === true ? { ...r, ...Object.fromEntries(Object.entries(change.set).map(([f, y]) => [f, val(y, { ...e, row: r })])) } : r)
-        for (const r of add ?? []) rows = [...rows, Object.fromEntries(Object.entries(r.record).map(([f, y]) => [f, val(y, e)]))]
+        const sets = info[o.key].effs.filter(f => f.outcome === x.key && has(f.set, k)).map(f => f.set[k])
+        if (!sets.length) throw new Skip('沒有寫 effect')
+        if (sets.some(q => q.edit) && sets.some(q => !q.edit)) throw new Skip('整份和逐筆一起改')
+        if (!sets[0].edit) { if (listOf(k) && sets.length > 1) throw new Skip('整份換掉兩次'); v[k] = one(sets, e, nouns[k].type); if (typeof v[k] === 'number' && Math.abs(v[k]) > lim) full = true; continue }
+        const old = val({ noun: k }, e), fs = nouns[k].type.fields, hit = (z, r) => { const w = z.where ? val(z.where, { ...e, row: r }) : true; if (w === U) throw new Skip('不知道改到哪幾筆'); return w }
+        if (sets.filter(q => q.edit.add).length > 1 && nouns[k].type.ordered) throw new Skip('兩個都往有順序的清單新增')
+        let rows = []
+        for (const r of old) {
+          const gone = sets.some(q => q.edit.remove && hit(q.edit.remove, r)), turns = sets.filter(q => q.edit.change && hit(q.edit.change, r)).map(q => q.edit)
+          if (gone && turns.some(q => sets.find(z => z.edit === q).edit.remove === undefined)) throw new Skip('同一筆又移除又改')
+          if (gone) continue
+          const by = {}; for (const q of turns) for (const [f, y] of Object.entries(q.change.set)) (by[f] ??= []).push(y)
+          rows.push({ ...r, ...Object.fromEntries(Object.entries(by).map(([f, ys]) => [f, one(ys, { ...e, row: r }, fs[f])])) })
+        }
+        for (const q of sets) for (const r of q.edit.add ?? []) rows.push(Object.fromEntries(Object.entries(r.record).map(([f, y]) => [f, one([y], e, fs[f])])))
         if (rows.length > cap[k]) full = true
         v[k] = sort(k, rows)
       }
@@ -196,7 +218,8 @@ function run(batch, size, most, lim) {
         if (about && apart && !cs.length) out.push({ d: { ...d }, args: null, sure: p.sure && ok }); else cut = true
         continue
       }
-      out.push(ok ? { d: next, args: only, sure: p.sure } : { d: TOP, args: only, sure: false })
+      out.push(ok ? { d: next, args: only, sure: p.sure && !clash && !vague } : { d: TOP, args: only, sure: false })
+      if (ok && vague) out.push({ d: TOP, args: only, sure: false })
     }
     return out
   }
@@ -265,10 +288,10 @@ function run(batch, size, most, lim) {
   const reach = (from, sureOnly) => { const seen = new Set(from), todo = [...from]; while (todo.length) for (const e of expand(todo.pop())) if ((!sureOnly || e.sure) && !seen.has(e.to)) { seen.add(e.to); todo.push(e.to) } return seen }
 
   const answers = ps.map(vs => {
-    const p = Object.fromEntries(forKeys.map((k, i) => [k, vs[i]])), at = (n, x, quiet = false) => { if (about && n.d !== TOP && !n.d.live) return null; const v = val(x, { d: n.d, act: quiet || n.d === TOP ? null : n.act, p }); return v === true || v === false ? v : U } // null：還沒有那一個主體
+    const p = Object.fromEntries(forKeys.map((k, i) => [k, vs[i]])), at = (n, x, quiet = false, part = '') => { if (about && n.d !== TOP && !n.d.live) return n.act && !quiet && (part === 'when' || part === 'after' || part === 'assert' && ['invariant', 'reachability'].includes(claim.kind)) && blur(x, { d: n.d, act: n.act, p }) ? U : null; const v = val(x, { d: n.d, act: quiet || n.d === TOP ? null : n.act, p }); return v === true || v === false ? v : U } // null：還沒有那一個主體
     const from = begin.filter(d => !claim.assume || val(claim.assume, { d, p }) === true).map(d => node(tick(d, null, dueT.map(() => false), 0), null))
     if (!from.length) return { none: true }
-    const sure = reach(from, true), all = reach(from, false), as = (n, k) => k === 'when' && !claim.when ? (about && n.d !== TOP && !n.d.live ? null : true) : at(n, claim[k])
+    const sure = reach(from, true), all = reach(from, false), as = (n, k) => k === 'when' && !claim.when ? (about && n.d !== TOP && !n.d.live ? null : true) : at(n, claim[k], false, k)
     if (claim.kind === 'invariant') return { fails: [...sure].some(n => as(n, 'assert') === false), holds: !cut && [...all].every(n => [true, null].includes(as(n, 'assert'))) }
     if (claim.kind === 'reachability') return { holds: [...sure].some(n => as(n, 'assert') === true), fails: !cut && !timed && [...all].every(n => [false, null].includes(as(n, 'assert'))) }
     if (claim.kind === 'recoverability') {
@@ -280,8 +303,8 @@ function run(batch, size, most, lim) {
       const look = strict => { // strict：只算確定的反例；不然是可能的
         const yes = v => strict ? v === true : v === true || v === U, seen = new Set(), todo = []
         const push = (n, on) => { if (on && !seen.has(n)) { seen.add(n); todo.push(n) } }
-        for (const n of strict ? sure : all) if (yes(as(n, 'after'))) { if (yes(at(n, claim.never, true))) return true; push(n, true) }
-        while (todo.length) for (const e of expand(todo.pop())) if (e.sure || !strict) { const u = claim.until ? as(e.to, 'until') : false; if (strict ? u !== false : u === true) continue; if (yes(as(e.to, 'never'))) return true; push(e.to, true) }
+        for (const n of strict ? sure : all) if (yes(as(n, 'after'))) { if (!strict && as(n, 'after') === U) return true; if (yes(at(n, claim.never, true))) return true; push(n, true) }
+        while (todo.length) for (const e of expand(todo.pop())) if (e.sure || !strict) { const u = claim.until ? as(e.to, 'until') : false; if (!strict && u === U) return true; if (strict ? u !== false : u === true) continue; if (yes(as(e.to, 'never'))) return true; push(e.to, true) }
         return false
       }
       return { fails: look(true), holds: !cut && !look(false) }
@@ -324,5 +347,5 @@ function run(batch, size, most, lim) {
   }).filter(a => !a.none)
   if (!answers.length) return { skip: '沒有起點符合 assume' }
   const and = claim.kind === 'reachability' // 每一組 for 都要走得到
-  return { fails: answers.some(a => a.fails), holds: answers.every(a => a.holds), states: nodes.size, and }
+  return { fails: answers.some(a => a.fails), holds: answers.every(a => a.holds), states: nodes.size, and, cut }
 }

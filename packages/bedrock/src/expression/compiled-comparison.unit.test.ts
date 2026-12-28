@@ -68,6 +68,10 @@ describe('compiled evaluation compared with the interpreter', () => {
 			.toBeGreaterThan(100)
 		expect(tally.counts.get('unknown, and it depends'))
 			.toBeGreaterThan(20)
+		for (const kind of ['followUp known', 'followUp outside']) {
+			expect(tally.counts.get(kind), kind)
+				.toBeGreaterThan(20)
+		}
 	})
 })
 
