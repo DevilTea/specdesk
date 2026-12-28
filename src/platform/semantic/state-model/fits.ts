@@ -2,8 +2,9 @@ import { isRecord } from '../../../domain/validation'
 import { definitionGraph } from '../definition-graph'
 import type { ExpressionWorld } from '../expression-world'
 import { listChange } from '../list-map'
-import { mayLack, type StoredField, type StoredFieldType, type StoredListType, type StoredNounType } from '../noun-type'
-import type { OutcomePart } from './parts'
+import { mayLack, refReferences, type StoredField, type StoredFieldType, type StoredListType, type StoredNounType } from '../noun-type'
+import type { EffectPart, OutcomePart } from './parts'
+import { ownerOf } from './subjects'
 import { nounPlace, placeField, type Place } from './terms'
 
 /**
@@ -18,8 +19,27 @@ export function alwaysFits(world: ExpressionWorld, part: OutcomePart, noun: stri
 	const effects = part.changes.get(noun) ?? []
 	if (effects.length === 0) return true
 	if (!target) return false
+	if (borrowedRefs(world, noun, effects).size > 0) return false
 	if (target.type !== 'list') return effects.every(({ entry }) => fits(world, target, evaluate(world, entry, NO_SCOPE)))
 	return listFits(world, noun, target, part, effects.map(effect => effect.entry))
+}
+
+/**
+ * 這個名詞指到的清單裡，屬於某一種主體、`effect` 又從別處讀到指到它的 `ref` 的那幾份（17 §1.5〔共識：D575 (1)〕）：參數、整個系統的或別種主體的名詞存的 `ref`，看不出指的是哪一份。
+ *
+ * 只看 `effect` 有沒有讀到，不看讀到的有沒有存進去：只拿來比的也算，只會多說看不出來。這個名詞自己原本存的不算。
+ */
+export function borrowedRefs(world: ExpressionWorld, noun: string, effects: readonly EffectPart[]): ReadonlySet<string> {
+	const pointsTo = (id: string, list: string) => refReferences(world.noun(id)?.type).some(({ target }) => target === list)
+	return new Set(refReferences(world.noun(noun)?.type).flatMap(({ target }) => {
+		const list = ownerOf(world, target)
+		if (list.kind !== 'subject') return []
+		const elsewhere = (id: string) => {
+			const owner = ownerOf(world, id)
+			return id !== noun && definitionGraph(world).computed(id) === undefined && !(owner.kind === 'subject' && owner.subject === list.subject)
+		}
+		return effects.some(({ reads }) => [...reads.given].some(id => pointsTo(id, target)) || [...reads.nouns].some(id => pointsTo(id, target) && elsewhere(id))) ? [target] : []
+	}))
 }
 
 /** 清單的欄位各自合型別之外，識別值不能重複，也不能超過筆數。 */

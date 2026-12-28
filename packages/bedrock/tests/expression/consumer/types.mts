@@ -1,5 +1,5 @@
-import type { ExpressionBoundaryInputs, ExpressionBoundaryInputsResult, ExpressionBoundaryOptions, ExpressionBoundaryPoint, ExpressionBranchesResult, ExpressionCheckResult, ExpressionClaim, ExpressionDefinition, ExpressionEvaluationResult, ExpressionFollowUpClaim, ExpressionFollowUpEvaluation, ExpressionMonotonicityResult, ExpressionMutantAssessment, ExpressionMutants, ExpressionMutantVector, ExpressionProofResult, ExpressionPropertyEvaluation, ExpressionRangesResult, ExpressionSampleResult, ExpressionUncertainEvaluation, ExpressionUncertainInputs, ExpressionUncertainPropertyEvaluation, ValidatedExpressionDefinition } from 'bedrock/expression'
-import { analyzeExpressionBranches, analyzeExpressionMonotonicity, analyzeExpressionRanges, assessExpressionMutants, checkExpression, compileExpressionEvaluation, compileExpressionProperty, compileUncertainExpressionEvaluation, compileUncertainExpressionProperty, defineExpression, evaluateExpression, evaluateExpressionFollowUp, evaluateExpressionProperty, findExpressionBoundaryInputs, generateExpressionMutants, getExpressionDependencies, proveExpression, sampleExpression, UNKNOWN_VALUE } from 'bedrock/expression'
+import type { ExpressionBoundaryInputs, ExpressionBoundaryInputsResult, ExpressionBoundaryOptions, ExpressionBoundaryPoint, ExpressionBranchesResult, ExpressionCheckResult, ExpressionClaim, ExpressionDefinition, ExpressionEvaluationResult, ExpressionFollowUpClaim, ExpressionFollowUpEvaluation, ExpressionMonotonicityResult, ExpressionMutantAssessment, ExpressionMutants, ExpressionMutantVector, ExpressionProofResult, ExpressionPropertyEvaluation, ExpressionRangesResult, ExpressionSampleResult, ExpressionUncertainEvaluation, ExpressionUncertainFollowUp, ExpressionUncertainInputs, ExpressionUncertainPropertyEvaluation, ValidatedExpressionDefinition } from 'bedrock/expression'
+import { analyzeExpressionBranches, analyzeExpressionMonotonicity, analyzeExpressionRanges, assessExpressionMutants, checkExpression, compileExpressionEvaluation, compileExpressionProperty, compileUncertainExpressionEvaluation, compileUncertainExpressionFollowUp, compileUncertainExpressionProperty, defineExpression, evaluateExpression, evaluateExpressionFollowUp, evaluateExpressionProperty, findExpressionBoundaryInputs, generateExpressionMutants, getExpressionDependencies, proveExpression, sampleExpression, UNKNOWN_VALUE } from 'bedrock/expression'
 
 const definition = {
 	nouns: { price: { type: { type: 'money', currency: 'TWD', scale: 0 } } },
@@ -19,6 +19,9 @@ if (checked.valid) {
 	void compileExpressionProperty(handle, 'steady')
 	const unsure: ExpressionUncertainInputs = { price: UNKNOWN_VALUE }
 	const uncertain: ExpressionUncertainEvaluation = compileUncertainExpressionEvaluation(handle)(unsure)
+	const next: ExpressionUncertainFollowUp = compileUncertainExpressionFollowUp(handle, 'step')(unsure)
+	if (next.success && next.nouns.price?.status === 'outside')
+		void next.nouns.price.diagnostic
 	if (uncertain.success && uncertain.formulas.doubled?.status === 'failed')
 		void uncertain.formulas.doubled.diagnostic
 	const moved: ExpressionUncertainPropertyEvaluation = compileUncertainExpressionProperty(handle, 'steady')(unsure)

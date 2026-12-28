@@ -37,6 +37,22 @@ async function judge(nouns: readonly SemanticOperation[], params: readonly unkno
 const expected = (cases: readonly Case[]) => cases.map(([name, , , fits]) => [name, fits])
 
 describe('做完一定合型別', () => {
+	it('ref 指的清單屬於某一種主體時，從別處來的看不出來（D575 (1)）', async () => {
+		const [ofCar, ofHall] = ['plate', 'hall'].map(key => ({ per: { nounId: key } }))
+		const refs = (list: string) => ({ type: 'set', of: { type: 'ref', list } })
+		const list = (key: string, extra: Json) => noun(key, { type: 'list', identity: 'id', fields: [field('id', TEXT)] }, { initial: [], ...extra })
+		const cases: readonly Case[] = [
+			['同一輛車存的', 'lead', n('spare'), true],
+			['整個系統存的', 'lead', n('pins'), false],
+			['別種主體存的', 'lead', n('bay'), false],
+			['參數', 'lead', n('sent'), false],
+			['清單是整個系統一份的，從哪裡來都一樣', 'crew', n('team'), true],
+		]
+		const nouns = [noun('plate', TEXT), noun('hall', TEXT), list('seats', { ...ofCar }), list('people', SYSTEM), noun('sent', refs('seats')), noun('team', refs('people'))]
+		const stored = [noun('lead', refs('seats'), { initial: [], ...ofCar }), noun('spare', refs('seats'), { initial: [], ...ofCar }), noun('pins', refs('seats'), { initial: [], ...SYSTEM }), noun('bay', refs('seats'), { initial: [], ...ofHall }), noun('crew', refs('people'), { initial: [], ...ofCar })]
+		const reset = operation('reset', [outcome('empty', { changes: ['seats', 'people', 'lead', 'spare', 'pins', 'bay', 'crew'] })], ['plate', 'hall'])
+		expect(await judge([...nouns, ...stored, reset], ['plate', 'hall', 'sent', 'team'], cases)).toEqual(expected(cases))
+	})
 	it('整數照範圍算，讀到的每一個值都當成型別裡的任何一個', async () => {
 		const cases: readonly Case[] = [
 			['沒有上下限的加一', 'free', cmp('add', n('free'), int(1)), true],

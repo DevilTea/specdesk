@@ -3,7 +3,7 @@
 import type { OnFallback } from '../../../src/expression/compiled'
 import type { Built } from './evaluations'
 import type { Random } from './optional-values'
-import { defineExpression, evaluateExpression, evaluateExpressionProperty, UNKNOWN_VALUE } from '../../../src/expression/index'
+import { compileUncertainExpressionFollowUp, defineExpression, evaluateExpression, evaluateExpressionProperty, UNKNOWN_VALUE } from '../../../src/expression/index'
 import { compileEvaluationWith, compilePropertyWith } from '../../../src/expression/recorded'
 import { workProbe } from '../../../src/expression/work-probe'
 import { broken, countParts, nounTypes, randomCase, randomInputs, randomValue } from './evaluations'
@@ -242,6 +242,8 @@ export function compareUncertain(tally: Tally, seed: number, count: number, sour
 		}
 		const inputs = holes.reduce((known, { path }) => replaced(known, path, UNKNOWN_VALUE), legal)
 		const candidates = [legal, ...substitutions(source, random, legal, holes)]
+		for (const property of Object.keys(built.definition.properties ?? {}))
+			compareFollowUp(tally, `seed ${seed}, inputs ${index}, followUp of ${property}`, built, property, inputs, candidates)
 		for (const { name, original, uncertain } of all) {
 			const about = `seed ${seed}, inputs ${index}, ${name}, holes ${JSON.stringify(holes.map(({ path }) => path))}`
 			const results = candidates.map(original)
@@ -267,6 +269,33 @@ export function compareUncertain(tally: Tally, seed: number, count: number, sour
 					settle(tally, `${about}, ${key}`, item.status === 'unknown' ? undefined : item, results.map(result => result[kind][key])
 						.filter(want => want.diagnostic?.code !== 'EVALUATION_LIMIT'), inputs)
 				}
+			}
+		}
+	}
+}
+/** 每個名詞各自的答案：有一種代入的方法算得出第二組輸入時，每個名詞都不能說不合型別，知道的地方要相同；代入之後不合型別的，照那一組再問一次時一定有一個名詞不合。 */
+function compareFollowUp(tally: Tally, about: string, { handle }: Built, property: string, inputs: Written, candidates: readonly Written[]): void {
+	const run = compileUncertainExpressionFollowUp(handle, property) as (inputs: Written) => Written
+	const got = run(inputs)
+	for (const candidate of candidates) {
+		const want = evaluateExpressionProperty(handle, property, candidate) as Written
+		const own = run(candidate)
+		if (want.followUp && ['holds', 'violated'].includes(want.outcome)) {
+			for (const [answer, exact] of [[got, false], [own, true]] as const) {
+				if (!answer.success)
+					continue
+				add(tally, 'followUp known')
+				for (const [noun, next] of Object.entries<Written>(answer.nouns)) {
+					if (next.status !== 'value' || (exact ? JSON.stringify(next) !== JSON.stringify({ status: 'value', value: want.followUp[noun] }) : !agrees({ [noun]: next.value }, { [noun]: want.followUp[noun] })))
+						tally.problems.push(`${about}, ${noun}\n  inputs ${JSON.stringify(exact ? candidate : inputs)}\n  got ${JSON.stringify(next)}\n  want ${JSON.stringify(want.followUp[noun])}`)
+				}
+			}
+		}
+		if (want.outcome === 'discarded' && want.diagnostic.code === 'INPUT_OUT_OF_RANGE' && own.success) {
+			add(tally, 'followUp outside')
+			if (!Object.values<Written>(own.nouns)
+				.some(next => next.status === 'outside')) {
+				tally.problems.push(`${about}\n  inputs ${JSON.stringify(candidate)}\n  got ${JSON.stringify(own)}\n  want ${JSON.stringify(want)}`)
 			}
 		}
 	}
