@@ -57,6 +57,7 @@ checkTransitions(graph, { kind: 'invariant', assert: stock => stock < 3 })
 - `recoverability` 的 `when`、`assert` 有些時刻是不知道沒有關係：從每一個 `when` 不是確定不成立的時刻，都有確定的路走到 `assert` 確定成立，就是成立。
 - `absence` 每一刻先看 `until`，還在看才看 `never`，最後看 `after`；`after` 成立的那一刻看 `neverAtStart`。`trace.watchedFrom` 是從第幾個時刻開始看。
 - **`vacuous`**：`subject` 是從來沒有要判斷的時刻，`premise` 是前提（`when`、`after`）一次都不可能成立，`unsure` 是不確定碰不碰得到：只有不知道，或只在可能走得到的時刻成立（D570 (4)）。
+- **`losses`** 是走到「不知道會變成什麼」的每一種原因，各附一條走法，只看走過的那一部分。從只展開一半的狀態就找到確定的答案時，剩下的不會再走，`losses` 可能比沒有上限時少，而且沒有標 `exhausted`：不能因為它是空的，就說沒有會不合型別的走法。
 - 主體從來沒有存在過、又有 `omitted` 時，分不出是做不到還是試得不夠，回 `undecided`（D570 (8)）。
 - **呼叫端要自己看的**：成立只在列出來的範圍裡算數。有 `omitted` 時碰不碰得到門檻（17 章 §5.1），和 `vacuous: 'subject'` 的時候 `limits` 是不是讓主體沒有機會建立（D570 (8)），這裡看不出來，因為不知道限定的是什麼。
 

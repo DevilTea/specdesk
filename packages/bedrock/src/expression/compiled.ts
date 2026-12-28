@@ -15,7 +15,7 @@ import type { StepBudget } from './pattern'
 import type { Factor, Units } from './scaled'
 import type { NumericExpressionType, TimeKind } from './time'
 import type { ExpressionAbsentSource, ExpressionCollect, ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionInputScalar, ExpressionListMap, ExpressionListSource, ExpressionListType, ExpressionNode, ExpressionOutputValue, ExpressionPairing, ExpressionPredicate, ExpressionPropertyEvaluation, ExpressionRoundingMode, ExpressionScalarType, ExpressionWithinItem } from './types'
-import type { ExpressionUncertainEvaluation, ExpressionUncertainInputs, ExpressionUncertainItem, ExpressionUncertainPropertyEvaluation, ExpressionUnknown } from './unknown'
+import type { ExpressionUncertainEvaluation, ExpressionUncertainFollowUp, ExpressionUncertainInputs, ExpressionUncertainItem, ExpressionUncertainNext, ExpressionUncertainPropertyEvaluation, ExpressionUnknown } from './unknown'
 import { exact } from './arithmetic'
 import { diagnostic } from './definition'
 import { absentDiagnostic, evaluateCompiled, evaluateCompiledProperty, failureKey, FOLLOW_UP_OUTSIDE, followUpProblem, misplacedText, neededText, negativeLimitText, outsideText, repeatedText, scalarInput, STEPS_PER_WORK, tiedText, tooManyText } from './evaluation'
@@ -54,6 +54,8 @@ class Failed {
 function failure(...given: Parameters<typeof diagnostic>): Failed {
 	return new Failed(diagnostic(...given))
 }
+/** 要寫進去的地方一定要有值，算出來卻是沒有（{@link unfilled}）：不合型別，和算到一半求不出值不同。 */
+const UNFILLED = new WeakSet<Failed>()
 function worse(known: Failed | undefined, found: Failed): Failed {
 	return known === undefined || found.key < known.key ? found : known
 }
@@ -832,7 +834,7 @@ class Program {
 			return {
 				absent: cell.absent,
 				optional: declared.optional === true,
-				missing: lacking(path, neededText(label)),
+				missing: unfilled(path, neededText(label)),
 				fits: this.fits(declared),
 				outside: this.lazily((text: string) => failure('RESULT_OUT_OF_RANGE', path, text)),
 				text: (value: Given) => outsideText(label, value, declared),
@@ -1771,15 +1773,68 @@ class Program {
 		}
 	}
 
-	/** `followUp` 的一個名詞：算出第二組輸入的值寫進 `next`；放不進型別是 `outside`，求不出值是 `failed`；{@link UNKNOWN} 是寫好了，但不知道合不合型別。 */
-	private followUpStep(noun: string, entry: DeepReadonly<ExpressionNode | ExpressionListMap> | { readonly formula: string }, at: SourcePath, orders: Map<string, Layout>): (source: State, next: (Value | Rows | undefined)[]) => { readonly outside?: Failed, readonly failed?: Failed } | Failed | undefined {
+	/** 一個性質的 `followUp` 算出每個名詞的新值，不看 ref 指不指得到、識別值有沒有重複，也不求 `holds`。求不出的值當成不知道。 */
+	followUp(name: string): (raw: unknown) => ExpressionUncertainFollowUp | undefined {
+		const { followUp = {} } = this.definition.properties![name]!
+		const path: SourcePath = ['properties', name, 'followUp']
+		this.ordered(new Set(this.compiled.order))
+		const read = this.inputs(this.compiled.properties.get(name)!)
+		const orders = new Map<string, Layout>()
+		const steps = Object.entries(followUp)
+			.map(([noun, entry]) => {
+				const { type } = this.definition.nouns[noun]!
+				const condition = type.type === 'list' ? undefined : onlyIfOf(type)
+				return {
+					noun,
+					slot: this.nounSlots.get(noun)!,
+					step: this.followUpStep(noun, entry as ExpressionNode | ExpressionListMap | { readonly formula: string }, [...path, noun], orders),
+					governor: condition && { slot: this.nounSlots.get(condition.key)!, values: condition.values, outside: failure('INPUT_OUT_OF_RANGE', [...path, noun], FOLLOW_UP_OUTSIDE) },
+				}
+			})
+		const shown = this.shownInputs(orders)
+		return (raw) => {
+			const source = read(raw)
+			if (!source)
+				return undefined
+			const next = [...source.inputs]
+			const outside = new Map<string, Failed>()
+			const failed = new Map<string, Failed>()
+			for (const { noun, slot, step } of steps) {
+				const failures: Failed[] = []
+				const problem = step(source, next, failures)
+				const found = problem instanceof Failed ? undefined : problem?.outside ?? (problem?.failed && UNFILLED.has(problem.failed) ? problem.failed : undefined)
+				if (found)
+					outside.set(noun, found)
+				else if (problem && !(problem instanceof Failed))
+					failures.push(problem.failed!)
+				if (problem && !(problem instanceof Failed))
+					next[slot] = UNKNOWN
+				if (failures.length > 0)
+					failed.set(noun, failures.reduce(worse))
+			}
+			for (const { noun, slot, governor } of steps) {
+				if (governor && !(next[slot] instanceof Absent) && next[slot] !== UNKNOWN && next[governor.slot] !== UNKNOWN && !governor.values.includes(next[governor.slot] as string))
+					outside.set(noun, governor.outside)
+			}
+			const values = shown(next)
+			return { success: true, nouns: Object.assign(Object.create(null), Object.fromEntries(steps.map(({ noun }): [string, ExpressionUncertainNext] => [noun, outside.has(noun)
+				? { status: 'outside', diagnostic: outside.get(noun)!.diagnostic }
+				: { status: 'value', value: values[noun]!, ...(failed.has(noun) ? { diagnostic: failed.get(noun)!.diagnostic } : {}) }]))) }
+		}
+	}
+
+	/**
+	 * `followUp` 的一個名詞：算出第二組輸入的值寫進 `next`；放不進型別是 `outside`，求不出值是 `failed`；{@link UNKNOWN} 是寫好了，但不知道合不合型別。給 `failures` 時，`map` 求不出的那一格當成不知道、
+	 * 原因放進去，其他照算，而且一定要有值卻沒有的也是 `outside`。
+	 */
+	private followUpStep(noun: string, entry: DeepReadonly<ExpressionNode | ExpressionListMap> | { readonly formula: string }, at: SourcePath, orders: Map<string, Layout>): (source: State, next: (Value | Rows | undefined)[], failures?: Failed[]) => { readonly outside?: Failed, readonly failed?: Failed } | Failed | undefined {
 		const { type } = this.definition.nouns[noun]!
 		const slot = this.nounSlots.get(noun)!
 		if (type.type !== 'list') {
 			const scalar = type as ScalarType
 			const code = this.aligned(this.node(entry as Node, at), scaleOf(scalar))
 			const fits = this.fits(scalar)
-			const missing = lacking(at)
+			const missing = unfilled(at)
 			const outside = { outside: failure('INPUT_OUT_OF_RANGE', at, FOLLOW_UP_OUTSIDE) }
 			const kept = this.unknowns ? this.retained(entry as Node, scalar, at) : undefined
 			return (source, next) => {
@@ -1842,13 +1897,13 @@ class Program {
 					cell,
 					code: this.aligned(this.node(expression, [...at, 'set', field], scope), cell.scale),
 					fits: this.fits(cell.type),
-					missing: lacking([...at, 'set', field]),
+					missing: unfilled([...at, 'set', field]),
 					kept: this.unknowns ? this.retained(expression, type.fields[field]!.type === 'ref' ? { ...cell.type, ...(cell.lacks ? { optional: true } : {}) } as ScalarType : type.fields[field] as ScalarType, [...at, 'set', field], scope) : undefined,
 					governor: condition && { slot: layout.slots.get(condition.key)!.slot, values: condition.values },
 				}
 			})
 		const each = set.reduce((total, { code }) => total + code.cost, 0)
-		return (source, next) => {
+		return (source, next, failures) => {
 			const rows = source.inputs[slot] as Rows | Failed
 			if (rows instanceof Failed) {
 				next[slot] = UNKNOWN
@@ -1869,6 +1924,12 @@ class Program {
 						value = cell.lacks ? cell.absent : missing(value)
 					if (value === UNKNOWN) {
 						doubtful ||= !kept!(source)
+						values[cell.slot] = UNKNOWN
+						continue
+					}
+					if (value instanceof Failed && failures && !UNFILLED.has(value)) {
+						failures.push(value)
+						doubtful = true
 						values[cell.slot] = UNKNOWN
 						continue
 					}
@@ -1893,6 +1954,9 @@ class Program {
 				}
 				changed.push(new Row(values, row.index))
 			}
+			// 有一格確定放不進型別時，別的格不知道也一樣放不進。
+			if (failures && (failed || place))
+				return { outside: failed ?? failure('INPUT_OUT_OF_RANGE', place!, FOLLOW_UP_OUTSIDE) }
 			if (doubtful && (failed || place))
 				return { failed: UNKNOWN }
 			if (failed)
@@ -1953,6 +2017,16 @@ function lacking(path: SourcePath, message?: string): (value: Absent) => Failed 
 			failed = new Failed(absentDiagnostic(path, value.from, message))
 			known.set(value, failed)
 		}
+		return failed
+	}
+}
+
+/** {@link lacking}，沒有值的是要寫進去的那一個。 */
+function unfilled(path: SourcePath, message?: string): (value: Absent) => Failed {
+	const missing = lacking(path, message)
+	return (value) => {
+		const failed = missing(value)
+		UNFILLED.add(failed)
 		return failed
 	}
 }
@@ -2021,6 +2095,7 @@ function guarded<T>(run: (raw: unknown) => T | undefined, original: (raw: unknow
 }
 
 const UNFIT = 'An identity is repeated or a ref points to no item'
+const TOO_MUCH = diagnostic('EVALUATION_LIMIT', [], 'Evaluation with unknown values exceeded its limits', 'incomplete')
 
 type Request = Pick<ExpressionEvaluationRequest, 'formulas' | 'predicates' | 'sourceOnly'> & Pick<Options, 'remember'>
 interface Failure { success: false, diagnostics: readonly ExpressionDiagnostic[] }
@@ -2050,6 +2125,16 @@ export function compileUncertainProperty(compiled: CompiledExpression, property:
 	return guarded<ExpressionUncertainPropertyEvaluation>(programmed(compiled, { unknowns: true, remember }, program => program.property(property)), (inputs, reason) => uncertain(inputs, reason, original), onFallback)
 }
 
+/** 內部用：{@link Program.followUp}；`property` 要存在。 */
+export function compileUncertainFollowUp(compiled: CompiledExpression, property: string, { remember }: Pick<Options, 'remember'>, onFallback?: OnFallback): (inputs: unknown) => ExpressionUncertainFollowUp {
+	// 原本的求值器沒有這種問法：輸入不合法時用它寫診斷，超過上限的照實說。
+	const original = (inputs: unknown): ExpressionUncertainFollowUp => {
+		const result = evaluateCompiledProperty(compiled, property, inputs)
+		return result.success ? { success: false, diagnostics: [TOO_MUCH] } : result
+	}
+	return guarded<ExpressionUncertainFollowUp>(programmed(compiled, { unknowns: true, remember }, program => program.followUp(property)), (inputs, reason) => uncertain(inputs, reason, original), onFallback)
+}
+
 function unavailable(): undefined {
 	throw UNSUPPORTED
 }
@@ -2074,7 +2159,7 @@ function uncertain<T extends { readonly success: boolean }>(inputs: unknown, rea
 	if (removed.size === 0)
 		return original(inputs)
 	if (reason === 'limit' || reason === 'unsupported')
-		return { success: false, diagnostics: [diagnostic('EVALUATION_LIMIT', [], 'Evaluation with unknown values exceeded its limits', 'incomplete')] }
+		return { success: false, diagnostics: [TOO_MUCH] }
 	const result = original(known)
 	const diagnostics = 'diagnostics' in result ? (result as Failure).diagnostics.filter(({ code, path }) => code !== 'INPUT_MISSING' || !removed.has(JSON.stringify(path))) : []
 	return { success: false, diagnostics: diagnostics.length > 0 ? diagnostics : [diagnostic('INPUT_INVALID', [], UNFIT)] }

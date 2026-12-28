@@ -98,9 +98,13 @@ evaluate({ attempts: UNKNOWN_VALUE, limit: '3' })
 - 沿 ref 走時，ref 不知道，或指不到而對方有不知道的識別值，是不知道。
 - 清單公式、`record` 公式的結果有一個值不知道時，整個公式不知道。
 - 性質的 `outcome` 多一種 `unknown`；第二組輸入算得出來時照樣寫在 `followUp`，不知道的地方是 `UNKNOWN_VALUE`。`followUp` 算出來的值不知道、可能不合型別時，就算 `holds` 沒有讀到它也是 `unknown`；照抄一個同型別的輸入時不會。
+- `compileUncertainExpressionFollowUp(handle, property, { remember? })` 只算 `followUp`，每個名詞各自回答，所以一個名詞求不出值或不合型別時，其他的照樣有答案：`{ success: true, nouns: { <名詞>: … } }`。
+  - `{ status: 'value', value, diagnostic? }`：做完之後的值，不知道的地方是 `UNKNOWN_VALUE`，求不出的也是（`diagnostic` 是其中一個原因）。`map`（和只有 `change` 的 `edit`）求不出的只有那一筆的那一格；有 `remove`、`add` 或整份換掉的是整份。不知道的地方合不合型別，由呼叫端判斷。
+  - `{ status: 'outside', diagnostic }`：確定不合型別，包括一定要有值的地方算出來沒有值。拿沒有的值去算是求不出，不是這一種。
+  - 不求 `assume` 和 `holds`，也不看做完之後 ref 指不指得到、`map` 改過的識別值有沒有重複。
 - 知道的部分照樣檢查，不合法時是 `success: false`。有不知道的值又可能用完上限時，整個是 `success: false` 的 `EVALUATION_LIMIT`；`maxDigits` 太小或小數位數太多、沒有編譯的定義也一樣。展開之後的節點超過 `maxNodes` 時照樣編譯，因為沒有別的求值器可以用。
 
-RFC 17 章的決策表的一列（照 `inputs` 的順序看格子，§1.5）還沒有三值的版本，留到接上狀態模型的時候；這裡只有公式、Predicate 和性質。
+這裡只有公式、Predicate、性質和做完之後的名詞。RFC 17 章的決策表的一列（照 `inputs` 的順序看格子，§1.5）由使用端自己算。
 
 逐次的求值器不認得 `UNKNOWN_VALUE`，當成不合型別的值（`INPUT_INVALID`）。
 

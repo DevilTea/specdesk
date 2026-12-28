@@ -25,6 +25,17 @@ export type ExpressionUncertainPropertyEvaluation
 		| { success: true, outcome: 'discarded' | 'failed', diagnostic: ExpressionDiagnostic, followUp?: ExpressionUncertainInputs }
 		| { success: false, diagnostics: readonly ExpressionDiagnostic[] }
 
+/**
+ * `followUp` 的一個名詞做完之後的值。`value` 不知道的地方是 {@link UNKNOWN_VALUE}，包括求不出的（`diagnostic` 是其中一個原因）；不知道的地方合不合型別，由呼叫端判斷。`outside` 是確定不合這個名詞的型別：
+ * 超出範圍、一定要有值的地方沒有值、筆數太多，或新的那一份清單裡識別值重複（`map` 改的識別值不看）。
+ */
+export type ExpressionUncertainNext
+	= | { readonly status: 'value', readonly value: ExpressionUncertainInputs[string], readonly diagnostic?: ExpressionDiagnostic }
+		| { readonly status: 'outside', readonly diagnostic: ExpressionDiagnostic }
+export type ExpressionUncertainFollowUp
+	= | { success: true, nouns: Readonly<Record<string, ExpressionUncertainNext>> }
+		| { success: false, diagnostics: readonly ExpressionDiagnostic[] }
+
 /** 拿掉不知道的地方；`removed` 是拿掉了哪些位置（JSON）。 */
 export function withoutUnknowns(value: unknown, removed: Set<string>, path: readonly (string | number)[] = []): unknown {
 	if (typeof value !== 'object' || value === null)
