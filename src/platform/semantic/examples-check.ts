@@ -2207,7 +2207,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			/**
 			 * 這一列每個操作可能成立的方塊，和它看了哪些不知道的（D565）。`cells` 是方塊自己缺值或求不出的欄（值不符合、但是有的參數會讓它求不出的也算）；`lacking` 是它看的表裡缺值或求不出、會讓那張表沒有答案的欄；
 			 * `tables` 是要沒有答案才成立、只有參數會讓它沒有答案的表。`open` 的欄不限；參數每次呼叫各自取值，要表有答案的方塊照舊算成立。
-			 * `why` 是求不出來、不能說不會選到的方塊的原因（D568）：成立也不能說會發生；同一個原因有一個方塊什麼都不缺就成立時，只留那一個。`certain` 是不管不知道的是什麼都有方塊成立。
+			 * `why` 是求不出來、不能說不會選到的方塊的原因（D568）：成立也不能說會發生。`certain` 是不管不知道的是什麼都有方塊成立。
 			 */
 			const judged = parts.map(({ boxes, doubtful, tables }) => {
 				const lacking = new Map(tables.map(table => [table, [...table.failing].filter(key => failed.has(key) || missing.has(key))]))
@@ -2229,11 +2229,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				})
 				const possible = possibleOf(boxes)
 				const settled = possible.filter(item => item.cells.length === 0 && item.tables.length === 0).map(item => item.box)
-				const doubts = doubtful.flatMap(({ why, boxes: region }) => {
-					const found = possibleOf(region, why)
-					const alone = found.find(item => item.cells.length === 0 && item.lacking.length === 0 && item.tables.length === 0)
-					return alone ? [alone] : found
-				})
+				const doubts = doubtful.flatMap(({ why, boxes: region }) => possibleOf(region, why))
 				const never = tables.filter(table => table.never && [...possible, ...doubts].some(item => Object.hasOwn(item.box, table.answer))).map(table => `the decision table ${table.table} never has an answer`)
 				return { possible: [...possible, ...doubts], never, certain: answersCovered(settled, silent) }
 			})
