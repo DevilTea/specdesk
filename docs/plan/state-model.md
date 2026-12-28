@@ -2,7 +2,7 @@
 
 [← RFC 索引](../rfc/README.md)
 
-- 狀態：4a (1) 做完，其他還沒開始實作。語意在 [17 狀態模型](../rfc/domains/17-state-model.md)，決定是 D501–D503、D553–D564、D566、D567、D569–D575；設計過程和驗算在 [research/state-model](../rfc/research/state-model.md)。
+- 狀態：4a (1) 做完，其他還沒開始實作。語意在 [17 狀態模型](../rfc/domains/17-state-model.md)，決定是 D501–D503、D553–D564、D566、D567、D569–D576；設計過程和驗算在 [research/state-model](../rfc/research/state-model.md)。
 - 排在哪裡：[phase-1.md](phase-1.md)「補格式」的組 4，0.2.0 出版之後先做（D532）。
 - §4 的格式細節 2026-12-27 定案（D563），可以開工。
 - 遇到 17 章沒寫或寫得不清楚的，先改 17 章再實作（AGENTS.md「權威來源」）。
