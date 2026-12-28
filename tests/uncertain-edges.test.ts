@@ -373,6 +373,19 @@ describe('what one operation may give, taken together (D568, D565 (5))', () => {
 		expect(await conclude(by(late, 'refused'))).toEqual(OPEN)
 	}, 60_000)
 
+	it('does not contradict an example row where a condition on the params can never be worked out', async () => {
+		// 條件讀參數、除以 0：怎麼呼叫都求不出，所以不能說這一列選不到觸發的結果。
+		const zero = predicate('ready', { op: 'gte', args: [{ op: 'div', args: [{ op: 'coalesce', args: [{ noun: 'note' }, int('1')] }, int('0')], scale: 0, rounding: 'floor' }, int('2')] })
+		const failing = operation('sendParcel', [outcome('ok', 'success'), outcome('sent', 'failure', [['send', 'gone']]), outcome('gone', 'failure')], { params: ['note'] })
+		const by = (target: string) => condition('ok', 'sendParcel', target, { predicate: 'ready' })
+		const at = row('tmp:ok', ['send'], { approvals: '1' })
+		expect(await checked([NOTE, APPROVALS, zero, two([], { params: ['note'] }), by('refused'), at])).toEqual(['example.not_evaluable'])
+		expect(await checked([NOTE, APPROVALS, zero, failing, by('sent'), at])).toEqual(['example.not_evaluable'])
+		// 另一條條件在這一列確定不成立，給的也是 `sent`：不管求不出的那一條怎樣，都會寄。
+		const nine = condition('nine', 'sendParcel', 'sent', { op: 'gte', args: [{ noun: 'approvals' }, int('9')] })
+		expect(await checked([NOTE, APPROVALS, zero, failing, by('sent'), nine, at])).toEqual([])
+	}, 60_000)
+
 	it.each([['first', ['ready', 'enough']], ['last', ['enough', 'ready']]] as const)('does not look at which Rule comes first: the condition that cannot be worked out is %s', async (_, order) => {
 		// 兩條條件都給 `inspected`。核准不到 5 時，求不出的那一條不管成不成立，都是 `inspected`。
 		const look = operation('inspectParcel', [outcome('ok', 'success'), outcome('inspected', 'failure', [['inspect', 'gone']]), outcome('gone', 'failure')])

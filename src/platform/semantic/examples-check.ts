@@ -2212,7 +2212,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			const judged = parts.map((part) => {
 				const { boxes, doubtful, tables } = part
 				const lacking = new Map(tables.map(table => [table, [...table.failing].filter(key => failed.has(key) || missing.has(key))]))
-				const maySilence = (table: typeof tables[number]) => lacking.get(table)!.length > 0 || table.open || [...table.failing].some(key => unanswered.has(key))
+				const maySilence = (table: typeof tables[number]) => table.never !== undefined || lacking.get(table)!.length > 0 || table.open || [...table.failing].some(key => unanswered.has(key))
 				/** 沒有答案時要逐一試它給得出的結果：讀的欄不知道，或怎麼呼叫都沒有答案。 */
 				const silent = tables.filter(table => table.never !== undefined || lacking.get(table)!.length > 0)
 				const possibleOf = (region: StoredRegion, why?: string) => region.flatMap((box) => {
