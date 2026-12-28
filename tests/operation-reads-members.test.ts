@@ -863,6 +863,11 @@ describe('the guard abstraction (D405, D463 (4))', () => {
 			expect(await codes(withMemo, noted, { memo: '3', vip: false }, decidesEarly)).toEqual(unanswered)
 			expect(await codes(withMemo, noted, { memo: '3', vip: true }, decidesEarly)).toEqual([])
 			expect(await codes(SEND, noted, { memo: '3', vip: false }, decidesEarly)).toEqual(mismatch)
+			// 可能求不出的那一段不讀參數時，用這一列的值就知道：讀參數的那一段不影響求不求得出。
+			const withVip = operation('sendParcel', [outcome('sent', 'success', { events: [event('send', 'refused')] }), outcome('refused', 'failure')], { params: ['vip'] })
+			const apart = [VIP, MEMO, GOLD, define('m', { apart: all(any({ op: 'gte', args: [{ noun: 'memo' }, int('1')] }, seal('intact')), any(seal('intact'), is({ noun: 'vip' }, true)), is({ noun: 'gold' }, true)) }), rule('ok', { anchors: [{ operationId: 'sendParcel', kind: 'condition', outcome: 'refused', predicate: 'apart' }] })]
+			expect(await codes(withVip, noted, { memo: '3', vip: true, gold: false }, apart)).toEqual(mismatch)
+			expect(await codes(withVip, noted, { memo: null, vip: true, gold: false }, apart)).toEqual(unanswered)
 			// 另一條條件確定不成立時照舊不會寄出。
 			const alsoFew = [...needsEarly, rule('also', { anchors: [{ operationId: 'sendParcel', kind: 'condition', outcome: 'refused', predicate: 'also' }], expression: { predicates: { also: { predicate: { op: 'gte', args: [{ noun: 'approvals' }, int('5')] } } } } })]
 			expect(await codes(withMemo, noted, { memo: '3', vip: false, approvals: '3' }, alsoFew)).toEqual(mismatch)
