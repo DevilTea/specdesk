@@ -1114,6 +1114,8 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 			const after = await h.service.get(h.projectId, opened.id, h.admin)
 			expect(after, older).toMatchObject({ available: true, changedPaths: ['workspace.json'], contentLostAt: null })
 			expect(manifestAt(h.clone, after.headCommit), older).toMatchObject(settingsMarked('ja-JP'))
+			// 重建和同步之後的新備份要先推完：還沒推完就弄丟 ref 時，備份比較舊，照規則標丟失（`stale_backup`）。
+			await backedUp(h, opened.id)
 			await loseRef(h, opened.id)
 			expect(await lostAt(h, opened.id), older).toBeNull()
 		}
