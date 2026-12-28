@@ -179,23 +179,60 @@ describe('清單和 ref', () => {
 			const { step } = await cars({ ...fire, trips: add(n('trips')) })
 			const done = `done ${LEFT} trips=1`
 			expect(step('go', { now, params: { who: 'a', plate: 'P' } })).toEqual(maybe(done))
-			expect(step('go', { now, params: { who: 'a', plate: 'P' }, others: { crew: [of('b'), []] } })).toEqual([done])
-			expect(step('go', { now, params: { who: 'a', plate: 'P' }, others: { crew: [] } })).toEqual([done])
-			expect(step('go', { now, params: { who: 'a', plate: 'P' }, others: { crew: [of('b'), of('b', 'a')] } })).toEqual([LOST])
-			expect(step('go', { now, params: { who: 'a', plate: 'P' }, others: { crew: [U] } })).toEqual(maybe(done))
+			expect(step('go', { now, params: { who: 'a', plate: 'P' }, all: { crew: { P: of('b'), Q: of('b'), R: [] } } })).toEqual([done])
+			expect(step('go', { now, params: { who: 'a', plate: 'P' }, all: { crew: { P: of('b') } } })).toEqual([done])
+			expect(step('go', { now, params: { who: 'a', plate: 'P' }, all: { crew: { P: of('b'), Q: of('b', 'a') } } })).toEqual([LOST])
+			expect(step('go', { now, params: { who: 'a', plate: 'P' }, all: { crew: { P: of('b'), Q: U } } })).toEqual(maybe(done))
 			// 自己指到的不見了，別輛怎樣都一樣。
 			expect(step('go', { now: { ...now, crew: of('a') }, params: { who: 'a', plate: 'P' } })).toEqual([LOST])
 		})
 		it('沒有碰到這種主體的操作，看的是每一個', async () => {
 			const { step } = await cars(fire)
 			expect(step('go', { now: { people: two }, params: { who: 'a' } })).toEqual(maybe(`done ${LEFT}`))
-			expect(step('go', { now: { people: two }, params: { who: 'a' }, others: { crew: [of('b'), of('b')] } })).toEqual([`done ${LEFT}`])
-			expect(step('go', { now: { people: two }, params: { who: 'a' }, others: { crew: [of('b'), of('b', 'a')] } })).toEqual([LOST])
+			expect(step('go', { now: { people: two }, params: { who: 'a' }, all: { crew: { P: of('b'), Q: of('b') } } })).toEqual([`done ${LEFT}`])
+			expect(step('go', { now: { people: two }, params: { who: 'a' }, all: { crew: { P: of('b'), Q: of('b', 'a') } } })).toEqual([LOST])
 		})
 		it('操作有指出哪一輛、卻沒有用到車的資料時，給了的那一輛照樣要看', async () => {
 			const { step } = await cars(fire)
-			expect(step('go', { now, params: { who: 'b', plate: 'P' }, others: { crew: [] } })).toEqual([LOST])
-			expect(step('go', { now, params: { who: 'a', plate: 'P' }, others: { crew: [] } })).toEqual([`done ${LEFT}`])
+			expect(step('go', { now, params: { who: 'b', plate: 'P' }, all: { crew: { P: of('b') } } })).toEqual([LOST])
+			expect(step('go', { now, params: { who: 'a', plate: 'P' }, all: { crew: { P: of('b') } } })).toEqual([`done ${LEFT}`])
+		})
+		it('沒有給是哪一輛，`moment` 還是列了某一輛的時，照它的值看', async () => {
+			const { step } = await space(noun('plate', { ...TEXT, optional: true }), lamp('car', { per: { nounId: 'plate' } }), people, crew, who, ...useCrew, ...go([fire], ['who', 'plate']))
+			expect(step('go', { now: { people: two, crew: of('a') }, params: { who: 'a', plate: null } })).toEqual([LOST])
+			expect(step('go', { now: { people: two, crew: of('a') }, params: { who: 'a', plate: null }, all: { crew: {} } })).toEqual([LOST])
+			expect(step('go', { now: { people: two, crew: of('b') }, params: { who: 'a', plate: null }, all: { crew: { P: of('b') } } })).toEqual([`done ${LEFT}`])
+		})
+		describe('這次改掉的那一輛，不看它原本的值', () => {
+			// 移除 `who`，同時把這一輛的 `lead` 換成 `sel`。
+			const set = { type: 'set', of: { type: 'ref', list: 'people' } }
+			const swap = async (plate: Json, inside: Json = {}, params: readonly string[] = ['who', 'sel', 'plate']) => space(noun('plate', { ...TEXT, ...plate }), lamp('car', { per: { nounId: 'plate' } }), people, noun('lead', set, { initial: [], per: { lifecycleId: 'tmp:car' } }), who, noun('sel', set), ...go([{ ...fire, lead: n('sel') }], params, inside))
+			const all = { lead: { P: ['a'] } }
+			const DONE = `done lead= ${LEFT}`
+			const GONE = 'lost done value_out_of_type(lead)'
+			const first = (lines: readonly string[]) => lines.map(line => line.split(' ~ ')[0])
+
+			it('知道是哪一輛，不管 `moment` 有沒有列', async () => {
+				const { step } = await swap({})
+				const params = { who: 'a', sel: [], plate: 'P' }
+				expect(step('go', { now: { people: two, lead: ['a'] }, params, all })).toEqual([DONE])
+				expect(step('go', { now: { people: two }, params, all })).toEqual([DONE])
+				expect(step('go', { now: { people: two }, params, all: { lead: { P: ['a'], Q: ['a'] } } })).toEqual([GONE])
+			})
+			it('不知道是哪一輛時不問，直接多算一步', async () => {
+				const params = { who: 'a', sel: [], plate: U }
+				for (const now of [{ people: two, lead: ['a'] }, { people: two }]) {
+					const must = await swap({})
+					expect(must.step('go', { now, params, all })).toEqual([`${DONE} ~ value_out_of_type(lead)`, `${GONE} ~ value_out_of_type(lead)`])
+					const optional = await swap({ optional: true })
+					expect(first(optional.step('go', { now, params, all }))).toEqual([DONE, 'lost done subject_not_given(plate)', GONE])
+				}
+			})
+			it('用挑的指出是哪一輛', async () => {
+				const { step } = await swap({}, { choices: ['plate'] }, ['who', 'sel'])
+				const ask = (others: Json) => step('go', { now: { people: two }, params: { who: 'a', sel: [] }, picks: { done: [{ plate: 'P' }, { plate: 'Q' }] }, all: { lead: others } })
+				expect(ask({ P: ['a'], Q: ['b'] })).toEqual(['done pick:plate=P lead= people=[{id:b}]', 'lost done plate=Q value_out_of_type(lead)'])
+			})
 		})
 		it('清單自己也是一輛車一份時，別的 ref 不一定指這一份，不說一定指不到', async () => {
 			const seats = noun('seats', { type: 'list', identity: 'id', fields: [field('id', TEXT)] }, { initial: [], per: { lifecycleId: 'tmp:car' } })
@@ -205,10 +242,10 @@ describe('清單和 ref', () => {
 			const { step } = await space(noun('plate', TEXT), lamp('car', { per: { nounId: 'plate' } }), seats, taken, who, ...reset, ...go([{ seats: { edit: { remove: { where: cmp('eq', f('id'), n('who')) } } } }], ['who', 'plate']))
 			const own = { seats: [{ id: 'a' }, { id: 'b' }], taken: of('b') }
 			const params = { who: 'a', plate: 'P' }
-			expect(step('go', { now: own, params, others: { taken: [[]] } })).toEqual(['done seats=[{id:b}]'])
-			expect(step('go', { now: own, params, others: { taken: [of('a')] } })).toEqual(['done seats=[{id:b}] ~ value_out_of_type(taken)', 'lost done value_out_of_type(taken) ~ value_out_of_type(taken)'])
+			expect(step('go', { now: own, params, all: { taken: { P: of('b'), Q: [] } } })).toEqual(['done seats=[{id:b}]'])
+			expect(step('go', { now: own, params, all: { taken: { P: of('b'), Q: of('a') } } })).toEqual(['done seats=[{id:b}] ~ value_out_of_type(taken)', 'lost done value_out_of_type(taken) ~ value_out_of_type(taken)'])
 			// 這一輛自己的指的就是這一份。
-			expect(step('go', { now: { ...own, taken: of('a') }, params, others: { taken: [] } })).toEqual(['lost done value_out_of_type(taken)'])
+			expect(step('go', { now: { ...own, taken: of('a') }, params, all: { taken: { P: of('a') } } })).toEqual(['lost done value_out_of_type(taken)'])
 		})
 		it('清單沒寫 effect、或自己那一份這次改掉，別輛照樣要看；只新增的不用', async () => {
 			const none = await cars({ trips: add(n('trips')) }, clear)
@@ -217,6 +254,42 @@ describe('清單和 ref', () => {
 			expect(own.step('go', { now, params: { who: 'a', plate: 'P' } })).toEqual(maybe(`done crew=[] ${LEFT}`))
 			const hire = await cars({ people: { edit: { add: [{ record: { id: n('who') } }] } }, trips: add(n('trips')) })
 			expect(hire.step('go', { now, params: { who: 'c', plate: 'P' } })).toEqual(['done people=[{id:a age:1}{id:b}{id:c}] trips=1'])
+		})
+	})
+
+	describe('存進去的 ref 從別處來，清單屬於某一種主體（D575 (1)）', () => {
+		const OF_CAR = { per: { lifecycleId: 'tmp:car' } }
+		const refs = { type: 'set', of: { type: 'ref', list: 'seats' } }
+		const seats = noun('seats', { type: 'list', identity: 'id', fields: [field('id', TEXT)] }, { initial: [], ...OF_CAR })
+		const base = [noun('plate', TEXT), noun('hall', TEXT), lamp('car', { per: { nounId: 'plate' } }), lamp('garage', { per: { nounId: 'hall' } }), seats, noun('lead2', refs, { initial: [], ...OF_CAR })]
+		const MAYBE = 'lost done value_out_of_type(lead2)'
+		const now = (value: unknown) => ({ seats: [{ id: 't1' }], src: value })
+
+		it.each([
+			['整個系統的名詞', SYSTEM, ['plate']],
+			['別種主體的名詞', { per: { lifecycleId: 'tmp:garage' } }, ['plate', 'hall']],
+			['參數', undefined, ['plate', 'src']],
+			['同一輛車的名詞', OF_CAR, ['plate']],
+		] as const)('%s', async (kind, per, params) => {
+			const reset = [operation('reset', [outcome('empty', { changes: ['seats', 'lead2', ...per ? ['src'] : []] })])]
+			const { step } = await space(...base, noun('src', refs, per ? { initial: [], ...per } : {}), ...reset, ...go([{ lead2: n('src') }], params))
+			const ask = (value: unknown) => step('go', { now: per ? now(value) : { seats: [{ id: 't1' }] }, params: { plate: 'P', ...kind === '別種主體的名詞' ? { hall: 'H' } : {}, ...per ? {} : { src: value } } }).map(line => line.replace(/(?:, value_unknown\([^)]*\))? ~ .*$/u, ' ~'))
+			const own = kind === '同一輛車的名詞'
+			expect(ask(['t1'])).toEqual(['done lead2=t1'])
+			expect(ask([])).toEqual(['done lead2='])
+			expect(ask(['t9'])).toEqual(own ? [MAYBE] : ['done lead2=t9 ~', `${MAYBE} ~`])
+			expect(ask(U)).toEqual(own ? ['done lead2=?'] : ['done lead2=? ~', `${MAYBE} ~`])
+		})
+		it('經過公式和 if 也一樣；清單沒有那一輛可以看時也不確定', async () => {
+			const pins = noun('src', refs, { initial: [], ...SYSTEM })
+			const reset = operation('reset', [outcome('empty', { changes: ['seats', 'lead2', 'src'] })])
+			const { step } = await space(...base, pins, noun('p', BOOL), reset, operation('go', [outcome('done', { changes: ['lead2'] })], ['plate', 'p']), rule('tmp:e', { anchors: [{ operationId: 'go', kind: 'effect', outcome: 'done' }], expression: { formulas: { mine: { type: { noun: 'src' }, expression: n('src') } }, effects: [{ outcome: 'done', set: { lead2: { op: 'if', condition: yes(n('p')), then: { formula: 'mine' }, else: n('lead2') } } }] } }))
+			const ask = (value: unknown, p: boolean) => step('go', { now: { ...now(value), lead2: ['t1'] }, params: { plate: 'P', p } }).map(line => line.replace(/(?:, value_unknown\([^)]*\))? ~ .*$/u, ' ~'))
+			expect(ask(['t1'], true)).toEqual(['done lead2=t1'])
+			expect(ask(['t9'], true)).toEqual(['done lead2=t9 ~', `${MAYBE} ~`])
+			expect(ask(U, true)).toEqual(['done lead2=? ~', `${MAYBE} ~`])
+			expect(ask(['t9'], false)).toEqual(['done lead2=t1'])
+			expect(step('go', { now: { src: ['t1'] }, params: { plate: 'P', p: true } })).toHaveLength(2)
 		})
 	})
 
@@ -258,6 +331,16 @@ describe('清單和 ref', () => {
 			expect(step('go', { now: { people: U }, picks })).toEqual(['done pick:one=[{of:a}] ~ value_unknown(people)', 'lost done choice_impossible(one) ~ choice_impossible(one)'])
 			expect(step('go', { now: { people: [] }, picks: { done: [] } })).toEqual(['lost done choice_impossible(one)'])
 			expect(step('go', { now: { people: U }, picks: { done: [] } })).toEqual(['lost done choice_impossible(one) ~ choice_impossible(one)'])
+		})
+		it('挑的是集合、挑好的存起來：前一步沒寫 effect 時一樣不確定；挑空的集合不用看清單', async () => {
+			const refs = { type: 'set', of: { type: 'ref', list: 'people' } }
+			const { step } = await space(people, noun('chosen', refs, { initial: [], ...SYSTEM }), noun('one', refs), ...useList, ...go([{ chosen: n('one') }], [], { choices: ['one'] }))
+			const ask = (list: unknown, one: readonly string[]) => step('go', { now: { people: list }, picks: { done: [{ one }] } }).map(line => line.replace(/ ~ .*$/u, ' ~'))
+			// `clear` 做完之後 `people` 是不知道。
+			expect(step('clear', { now: { people: two, chosen: [] } })).toEqual(['done people=?'])
+			expect(ask(two, ['a'])).toEqual(['done pick:one=a chosen=a'])
+			expect(ask(U, ['a'])).toEqual(['done pick:one=a chosen=a ~', 'lost done choice_impossible(one) ~'])
+			expect(ask(U, [])).toEqual(['done pick:one= chosen='])
 		})
 	})
 	it('清單名詞同時是參數、又有好幾個 effect 逐筆改時，比不出來', async () => {

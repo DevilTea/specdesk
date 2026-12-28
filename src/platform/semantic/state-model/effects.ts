@@ -12,12 +12,12 @@ import { listChange, mergedListEntry, wholeFormula } from '../list-map'
 import { refReferences, type StoredFieldType, type StoredListType, type StoredNounType } from '../noun-type'
 import { TRUE } from '../stored-conditions'
 import type { Evaluator } from './evaluate'
-import { alwaysFits } from './fits'
-import { hasUnknown, notGiven, settled, unknownReads, type View } from './moment'
+import { alwaysFits, borrowedRefs } from './fits'
+import { hasUnknown, settled, unknownReads, type View } from './moment'
 import type { EffectPart, OutcomePart } from './parts'
 import { mergeReads } from './reads'
 import { distinctReasons, type Reason } from './reasons'
-import { operationTouches, ownerOf } from './subjects'
+import { ownerOf } from './subjects'
 
 /**
  * 一個結果的 `effect` 做完之後（17 §1.4 第 6 點、§1.5〔共識：D555、D570〕）：全部用操作之前的值算，一次寫入。
@@ -35,8 +35,8 @@ export type Effects = Readonly<{
 	doubts: readonly Reason[]
 }>
 
-/** `others` 是同一種主體裡 `moment` 沒有給值的每一個存的這個名詞，沒有全部放進來時是 undefined（`step.ts` 的 `Call`）。 */
-type Others = ((noun: string) => readonly unknown[] | undefined) | undefined
+/** 除了 `subject` 以外的每一個主體存的這個名詞，沒有全部放進來時是 undefined（`step.ts` 的 `Call`）。 */
+type Others = ((noun: string, subject: unknown) => readonly unknown[] | undefined) | undefined
 export type CompiledEffects = (view: View, others?: Others) => Effects
 
 type Place = Readonly<{ operation: string; outcome: string }>
@@ -81,7 +81,7 @@ export function compileEffects(world: ExpressionWorld, evaluator: Evaluator, ope
 		return { closure, next: compileUncertainExpressionFollowUp(result.data, STEP, { remember: true }), same }
 	})()
 	if (written.length > 0 && !compiled) return undefined
-	const integrity = integrityOf(world, written, new Set(unwritten), operationTouches(world, operation).subjects, nouns)
+	const integrity = integrityOf(world, written, new Set(unwritten), nouns)
 
 	return (view, others) => {
 		const values = new Map<string, unknown>(unwritten.map(noun => [noun, UNKNOWN_VALUE]))
@@ -151,9 +151,9 @@ type Broken = Readonly<{ broken: ReadonlySet<string>; unsure: ReadonlyMap<string
 
 /**
  * 只看這一步改到的，和指到改過的清單的。沒寫 `effect` 的是型別裡的任何一個值，自己一定合型別（17 §1.5），不看；但是清單沒寫 `effect` 時，別的名詞指到的那一筆可能不在了（D573 (1)）。
- * `touched` 是操作碰到的主體。`ref` 屬於某一種主體時，沒有碰到的那幾個也要看（D573 (2)）。
+ * `ref` 屬於某一種主體時，這次沒有改到的那幾個也要看（D573 (2)）。
  */
-function integrityOf(world: ExpressionWorld, written: readonly WrittenNoun[], unwritten: ReadonlySet<string>, touched: ReadonlySet<string>, nouns?: ReadonlySet<string>): (view: View, values: ReadonlyMap<string, unknown>, others: Others) => Broken {
+function integrityOf(world: ExpressionWorld, written: readonly WrittenNoun[], unwritten: ReadonlySet<string>, nouns?: ReadonlySet<string>): (view: View, values: ReadonlyMap<string, unknown>, others: Others) => Broken {
 	const changed = new Map(written.map(item => [item.noun, item]))
 	/** 原本在的那一筆，做完之後可能不在了。 */
 	const shrinks = new Set([...[...unwritten].filter(noun => world.noun(noun)?.type?.type === 'list'), ...written.flatMap(({ noun, type, effects }) => type.type === 'list' && effects.some(({ entry }) => {
@@ -164,8 +164,8 @@ function integrityOf(world: ExpressionWorld, written: readonly WrittenNoun[], un
 		const owner = ownerOf(world, id)
 		if (deleted || !type || !(nouns?.has(id) ?? true) || owner.kind === 'none') return []
 		const subject = owner.kind === 'subject' ? owner.subject : undefined
-		const here = subject === undefined || touched.has(subject)
-		return [...new Set(refReferences(type).map(reference => reference.target))].filter(target => changed.has(id) || changed.has(target) || shrinks.has(target)).map(target => ({ id, type, target, subject, here }))
+		const borrowed = borrowedRefs(world, id, changed.get(id)?.effects ?? [])
+		return [...new Set(refReferences(type).map(reference => reference.target))].filter(target => changed.has(id) || changed.has(target) || shrinks.has(target)).map(target => ({ id, type, target, subject, borrowed: borrowed.has(target) }))
 	})
 	return (view, values, others) => {
 		const { moment } = view
@@ -182,7 +182,7 @@ function integrityOf(world: ExpressionWorld, written: readonly WrittenNoun[], un
 			if (new Set(known).size < known.length) broken.add(noun)
 			else if (open && !fits) unclear(noun)
 		}
-		for (const { id, type, target, subject, here } of referring) {
+		for (const { id, type, target, subject, borrowed } of referring) {
 			const list = world.noun(target)?.type
 			const items = list?.type === 'list' ? identities(list, after(target)) : undefined
 			// 清單自己也屬於某一種主體時，別的主體（或整個系統）的 `ref` 指的不一定是這一份：找不到也不能說一定指不到。
@@ -191,17 +191,19 @@ function integrityOf(world: ExpressionWorld, written: readonly WrittenNoun[], un
 				for (const ref of refsTo(type, target, value)) {
 					if (ref !== UNKNOWN_VALUE && items) {
 						if (items.known.includes(canonical(ref))) continue
-						if (items.open || !sameList) unclear(id, target)
+						if (items.open || !sameList || borrowed) unclear(id, target)
 						else broken.add(id)
 					}
 					// 不知道是哪一筆，或不知道對方有哪幾筆：原本在的不見了才會指不到；這次才存進來的另外看一不一定合型別。
-					else if (shrinks.has(target) || (!items && changed.get(id)?.fits === false)) unclear(id, target)
+					else if (shrinks.has(target) || borrowed || (!items && changed.get(id)?.fits === false)) unclear(id, target)
 				}
 			}
-			// 操作用不到這種主體，呼叫端還是給了其中一個的值時也要看：`others` 不包括它。
-			if (!unwritten.has(id) && !notGiven(view, subject) && (here || moment.nouns.has(id))) check(after(id), owner.kind !== 'subject' || owner.subject === subject)
+			// 做完之後的值，和 `moment` 裡沒有改到的那一份：不管這次有沒有碰到、有沒有指出是哪一個，存著就要看。
+			if (!unwritten.has(id) && (subject === undefined || values.has(id) || moment.nouns.has(id))) check(after(id), owner.kind !== 'subject' || owner.subject === subject)
 			if (subject === undefined || !shrinks.has(target)) continue
-			const rest = others?.(id)
+			// 沒有改到這個名詞時，每一個都還是原本的，全部都看。改到了就要扣掉改的那一個；不知道是哪一個時，問不出其他的是誰。
+			const own = values.has(id) ? view.given.get(subject) ?? UNKNOWN_VALUE : null
+			const rest = own === UNKNOWN_VALUE ? undefined : others?.(id, own)
 			if (!rest) unclear(id, target)
 			else for (const value of rest) check(value, owner.kind !== 'subject')
 		}

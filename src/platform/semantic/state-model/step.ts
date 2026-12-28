@@ -28,10 +28,13 @@ export type Call = Readonly<{
 	/** 用名詞指出來的主體已經有了沒有；結果要建立它時才會問。`fresh` 挑的一定還沒有，也由呼叫端回答。 */
 	exists?: (subject: string, value: unknown) => Truth
 	/**
-	 * 同一種主體裡，**`moment` 沒有給值的每一個**，存的這個名詞做這一步之前的值（`moment` 沒有列這個名詞時，就是每一個）。操作讓清單少一筆時，要看它們存的 `ref` 還指不指得到（D573 (2)）。
-	 * 那種主體沒有全部放進來時回 undefined；沒有給這個函式也一樣，一律多算一步「不知道會變成什麼」。
+	 * **除了 `subject` 以外的每一個主體**，存的這個名詞做這一步之前的值；`subject` 是 null 時就是全部。`subject` 是指出主體的那個名詞的值（這次給的或挑的）；不知道是哪一個時不會問。和 `moment` 有沒有列這個名詞無關。
+	 * 操作讓清單少一筆時，要看它們存的 `ref` 還指不指得到（D573 (2)）。
+	 *
+	 * **給不齊就要回 undefined，只給一部分會說錯**：漏掉的那一個可能指到不見的那一筆，這一步卻會說成確定做得到。那種主體沒有全部放進來、或有一個的值沒有列時都是給不齊；
+	 * 值不知道的列成 `UNKNOWN_VALUE`。回 undefined 和沒有給這個函式一樣，一律多算一步「不知道會變成什麼」。
 	 */
-	others?: (noun: string) => readonly unknown[] | undefined
+	others?: (noun: string, subject: unknown) => readonly unknown[] | undefined
 }>
 
 /**

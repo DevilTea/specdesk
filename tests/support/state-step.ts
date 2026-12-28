@@ -51,8 +51,8 @@ export type Asked = Readonly<{
 	picks?: Readonly<Record<string, readonly Json[]>>
 	some?: true
 	exists?: (value: unknown) => Truth
-	/** 同一種主體裡 `now` 沒有給值的每一個存的這個名詞；沒有列的是沒有全部放進來。 */
-	others?: Readonly<Record<string, readonly unknown[]>>
+	/** 每一個主體存的這個名詞，包括這次碰到的：名詞 → 主體的編號 → 值。沒有列的名詞是沒有全部放進來。 */
+	all?: Readonly<Record<string, Readonly<Record<string, unknown>>>>
 	nouns?: readonly string[]
 }>
 
@@ -70,12 +70,15 @@ export async function stepSpace(cleanup: string[], operations: readonly Semantic
 	const names = new Map(Object.entries(space.ids).map(([alias, id]) => [id, alias.slice(4)]))
 	const id = (name: string) => space.ids[`tmp:${name}`]!
 	const values = (written: Json = {}) => new Map(Object.entries(written).map(([key, value]) => [id(key), given(world.noun(id(key))!.type!, value)]))
-	const raw = (operation: string, { now, at = {}, params, picks, some, exists, others, nouns }: Asked = {}) => createStepper(world, nouns ? { nouns: new Set(nouns.map(id)) } : {})({
+	const raw = (operation: string, { now, at = {}, params, picks, some, exists, all, nouns }: Asked = {}) => createStepper(world, nouns ? { nouns: new Set(nouns.map(id)) } : {})({
 		operation: id(operation),
 		moment: { nouns: values(now), lifecycles: new Map(Object.entries(at).map(([key, row]) => [id(key), row === U ? UNKNOWN_VALUE : row as number])) },
 		params: values(params),
 		...(picks ? { picks: outcome => ({ options: (picks[outcome.key] ?? []).map(item => ({ values: values(item) })), complete: !some }) } : {}),
-		...(others ? { others: noun => others[names.get(noun)!]?.map(value => given(world.noun(noun)!.type!, value)) } : {}),
+		...(all ? { others: (noun, subject) => {
+			const values = all[names.get(noun)!]
+			return values && Object.entries(values).filter(([own]) => own !== subject).map(([, value]) => given(world.noun(noun)!.type!, value))
+		} } : {}),
 		...(exists ? { exists: (_, value) => exists(value) } : {}),
 	})
 	const outcomes = new Map(world.operations().flatMap(operation => operation.outcomes.map(outcome => [outcome.id, outcome.key])))
