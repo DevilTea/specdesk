@@ -1341,8 +1341,8 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			return model ? (member && member.length > 0 ? model.displayMember(member) : model.doc.machines[model.doc.root]?.key ?? lifecycleId) : lifecycleId
 		}
 		const stateInputName = (lifecycleId: string, member: readonly string[] | undefined): string => `the state of ${memberName(lifecycleId, member)} (no state column of it, and the eventPath does not reach it)`
-		/** 推出的 guard 的一個變數在路徑第 `step` 步的值（存放的寫法）；`free` 是只有文字的錨點（投影掉），`freeOrUnanswered` 是有的參數會讓它求不出。 */
-		const derivedValue = async (key: string, step: number): Promise<Readonly<{ value: StoredInput } | { missing: string } | { failed: string; incomplete?: true }> | 'free' | 'freeOrUnanswered'> => {
+		/** 推出的 guard 的一個變數在路徑第 `step` 步的值（存放的寫法）；`free` 是只有文字的錨點（投影掉），`freeOrUnanswered` 是有的參數會讓它求不出；`wavers` 是值和參數無關，但是有的參數會讓它求不出的原因。 */
+		const derivedValue = async (key: string, step: number): Promise<Readonly<{ value: StoredInput; wavers?: string } | { missing: string } | { failed: string; incomplete?: true }> | 'free' | 'freeOrUnanswered'> => {
 			if (pathDerived?.status !== 'complete') return 'free'
 			const variable = pathDerived.variables.get(key)
 			const display = variable?.display ?? key
@@ -1353,6 +1353,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			}
 			// 沿定義讀這份 Lifecycle 狀態的欄（D503 (3)）：那一步的狀態代進去就有值的用它；還要看那個操作的參數的投影掉；代不出來、或不確定求不求得出的報沒有算出來，不能安靜通過（D523）；其他的照那一步的狀態求值。
 			const follows = pathDerived.stateful.get(key)
+			let wavers: string | undefined
 			if (follows && follows.params.size > 0) {
 				const at = await sourceAtState(world, follows.source, eventPath!.lifecycleId, snapshotAt(step) ?? [], context.lifecycleDomains)
 				const failed = (reason: string) => ({ failed: `${display} changes with the state of the Lifecycle, and ${reason}` })
@@ -1362,6 +1363,8 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				if (at.doubt !== undefined && (at.status === 'value' || open)) return failed(at.doubt)
 				if (at.status === 'value') return { value: at.value }
 				if (open) return conditionDefined(world, at.condition) === TRUE ? 'free' : 'freeOrUnanswered'
+				// 剩下的條件不看參數，被省掉的那一段會：這一列那一欄的值不是這次呼叫的參數，不能說它求得出（D565 (3)）。
+				if (at.doubtOn?.some(condition => [...nounsInCondition(world, condition) ?? follows.params].some(noun => follows.params.has(noun)))) wavers = failed(at.doubt!).failed
 			}
 			const [kind, target, member] = (follows ? [follows.source.kind, follows.source.target, undefined] : key.split('\u0000')) as [string, string, string | undefined]
 			// 沒給（D498 (1)）是 {@link NO_VALUE}。
@@ -1374,13 +1377,13 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				}
 				case 'noun': {
 					const found = await nounInput(target, step)
-					if ('value' in found) return { value: asStored(found.value) }
+					if ('value' in found) return { value: asStored(found.value), ...(wavers === undefined ? {} : { wavers }) }
 					if ('missing' in found) return { missing: graph.computed(target) ? `${display} (needs ${nounNames(found.missing)})` : display }
 					return { failed: found.failed, ...(found.incomplete ? { incomplete: true as const } : {}) }
 				}
 				case 'output': {
 					const found = await outputInput(target, step)
-					if ('stored' in found) return { value: found.stored as StoredValue }
+					if ('stored' in found) return { value: found.stored as StoredValue, ...(wavers === undefined ? {} : { wavers }) }
 					if ('missing' in found) return { missing: `${display} (needs ${nounNames(found.missing)})` }
 					return { failed: found.failed, ...(found.incomplete ? { incomplete: true as const } : {}) }
 				}
@@ -1389,7 +1392,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 					if (result.missing) return { missing: `${display} (needs ${nounNames(result.missing)})` }
 					if (result.failed !== undefined) return { failed: `the ${kind} ${display} ${result.failed}`, ...(result.incomplete ? { incomplete: true as const } : {}) }
 					if (result.value?.status !== 'value') return { failed: `the ${kind} ${display} fails (${result.value?.status === 'failed' ? `${result.value.code}: ${result.value.message}` : 'no value'})`, ...(result.value?.status === 'failed' && result.value.code === 'EVALUATION_LIMIT' ? { incomplete: true as const } : {}) }
-					return { value: asStored(result.value.value) }
+					return { value: asStored(result.value.value), ...(wavers === undefined ? {} : { wavers }) }
 				}
 			}
 		}
@@ -2174,6 +2177,8 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			const open = new Set<string>()
 			/** 其中有的參數會讓它求不出的。 */
 			const unanswered = new Set<string>()
+			/** 值知道、但是有的參數會讓它求不出的，和原因：值符合的方塊有的呼叫會成立，不符合的不能說不成立。 */
+			const wavering = new Map<string, Readonly<{ failed: string; incomplete?: true }>>()
 			/** 這一列求不出的，和原因。 */
 			const failed = new Map<string, Readonly<{ failed: string; incomplete?: true }>>()
 			// 決定結果的表裡可能求不出值的欄，沒有規則看它也要算（D565）。
@@ -2181,7 +2186,13 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				const found = await derivedValue(key, step.index)
 				if (found === 'freeOrUnanswered') unanswered.add(key)
 				if (found === 'free' || found === 'freeOrUnanswered') open.add(key)
-				else if ('value' in found) known.set(key, found.value)
+				else if ('value' in found) {
+					known.set(key, found.value)
+					if (found.wavers !== undefined) {
+						wavering.set(key, { failed: found.wavers })
+						unanswered.add(key)
+					}
+				}
 				else if ('missing' in found) {
 					missingInputs.push(found.missing)
 					missing.add(key)
@@ -2194,7 +2205,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			}
 			const answers = new Set(parts.flatMap(part => part.tables.map(table => table.answer)))
 			/**
-			 * 這一列每個操作可能成立的方塊，和它看了哪些不知道的（D565）。`cells` 是方塊自己缺值或求不出的欄；`lacking` 是它看的表裡缺值或求不出、會讓那張表沒有答案的欄；
+			 * 這一列每個操作可能成立的方塊，和它看了哪些不知道的（D565）。`cells` 是方塊自己缺值或求不出的欄（值不符合、但是有的參數會讓它求不出的也算）；`lacking` 是它看的表裡缺值或求不出、會讓那張表沒有答案的欄；
 			 * `tables` 是要沒有答案才成立、只有參數會讓它沒有答案的表。`open` 的欄不限；參數每次呼叫各自取值，要表有答案的方塊照舊算成立。
 			 * `why` 是求不出來、不能說不會選到的方塊的原因（D568）：成立也不能說會發生；同一個原因有一個方塊什麼都不缺就成立時，只留那一個。`certain` 是不管不知道的是什麼都有方塊成立。
 			 */
@@ -2205,12 +2216,13 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				const silent = tables.filter(table => table.never || lacking.get(table)!.length > 0)
 				const possibleOf = (region: StoredRegion, why?: string) => region.flatMap((box) => {
 					const cells = Object.entries(box).filter(([key]) => !open.has(key) && !answers.has(key))
-					if (cells.some(([key, cell]) => known.has(key) && !cellHas(cell as StoredCell, known.get(key)!, numeric(key)))) return []
+					const unmet = cells.flatMap(([key, cell]) => known.has(key) && cellHas(cell as StoredCell, known.get(key)!, numeric(key)) ? [] : [key])
+					if (unmet.some(key => known.has(key) && !wavering.has(key))) return []
 					if (!answersAllow(box, tables, table => table.never ? 'silent' : maySilence(table) ? 'either' : 'answered')) return []
 					return [{
 						box,
 						why,
-						cells: cells.flatMap(([key]) => known.has(key) ? [] : [key]),
+						cells: unmet,
 						lacking: tables.flatMap(table => Object.hasOwn(box, table.answer) ? lacking.get(table)! : []),
 						tables: tables.flatMap(table => silent.includes(table) || answersAllow(box, [table], () => 'answered') ? [] : [table.table]),
 					}]
@@ -2228,7 +2240,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			if (judged.some(part => part.certain)) continue
 			const possible = judged.flatMap(part => part.possible)
 			const depends = new Set(possible.flatMap(item => [...item.cells, ...item.lacking]))
-			const cause = [...failed].find(([key]) => depends.has(key))?.[1]
+			const cause = [...failed, ...wavering].find(([key]) => depends.has(key))?.[1]
 			if (cause) {
 				report(cause.incomplete ? 'checkIncomplete' : 'unfinished', cause.incomplete ? 'example.evaluation_incomplete' : 'example.not_evaluable', rowAt, `${where}; whether the Rules anchored on ${step.operations.length === 1 ? 'it' : 'them'} select an outcome that triggers it cannot be computed for this row: ${cause.failed} (11 §7.4, D463).`, extra)
 				continue

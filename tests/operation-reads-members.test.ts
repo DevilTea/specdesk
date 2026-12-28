@@ -851,6 +851,21 @@ describe('the guard abstraction (D405, D463 (4))', () => {
 			const resend = [...pair, rule('ok', { anchors: [{ operationId: 'sendParcel', kind: 'condition', outcome: 'refused', predicate: 'isVip' }] }), operation('resendParcel', [outcome('resent', 'success', { events: [event('send', 'refused')] }), outcome('refused', 'failure')]), golden('resendParcel', 'resent')]
 			expect(await codes(SEND, noted, { note: null, vip: true, gold: true }, resend)).toEqual(unanswered)
 			expect(await codes(SEND, noted, { note: null, vip: true, gold: true, memo: '0' }, resend)).toEqual([])
+			// 狀態決定了讀參數的那一段，剩下的條件不讀參數；參數不給時前面那一段求不出，整條就求不出（D565 (3)），那一欄也有值時不能拿那一列的值說求得出。
+			const early = [VIP, noun('memo', { type: 'integer', min: '0', max: '9', optional: true }), define('m', { early: all(any({ op: 'gte', args: [{ noun: 'memo' }, int('1')] }, seal('intact')), is({ noun: 'vip' }, true)) })]
+			const needsEarly = [...early, rule('ok', { anchors: [{ operationId: 'sendParcel', kind: 'condition', outcome: 'refused', predicate: 'early' }] })]
+			expect(await codes(withMemo, noted, { memo: '3', vip: false }, needsEarly)).toEqual(unanswered)
+			expect(await codes(withMemo, noted, { memo: '3', vip: true }, needsEarly)).toEqual([])
+			expect(await codes(SEND, noted, { memo: '3', vip: false }, needsEarly)).toEqual(mismatch)
+			expect(await codes(SEND, noted, { memo: null, vip: false }, needsEarly)).toEqual(unanswered)
+			// 決定結果的表讀它時，有的呼叫會讓整張表沒有答案；不會有答案的呼叫不影響有答案的那些。
+			const decidesEarly = [...early, decide('send', 'sendParcel', ['early'], [[{ early: true }, 'sent'], [{}, 'refused']])]
+			expect(await codes(withMemo, noted, { memo: '3', vip: false }, decidesEarly)).toEqual(unanswered)
+			expect(await codes(withMemo, noted, { memo: '3', vip: true }, decidesEarly)).toEqual([])
+			expect(await codes(SEND, noted, { memo: '3', vip: false }, decidesEarly)).toEqual(mismatch)
+			// 另一條條件確定不成立時照舊不會寄出。
+			const alsoFew = [...needsEarly, rule('also', { anchors: [{ operationId: 'sendParcel', kind: 'condition', outcome: 'refused', predicate: 'also' }], expression: { predicates: { also: { predicate: { op: 'gte', args: [{ noun: 'approvals' }, int('5')] } } } } })]
+			expect(await codes(withMemo, noted, { memo: '3', vip: false, approvals: '3' }, alsoFew)).toEqual(mismatch)
 			// 有沒有答案都一樣的表不影響這一列。
 			expect(await codes(SEND, noted, { note: null, approvals: '6' }, [table('send', ['ready'], [[{ ready: true }, true], [{}, true]]), second(['approvals'], [[approvals({ gte: '5' }), true], [{}, false]])])).toEqual([])
 			// 一張表已經給了排在前面的成功時，另一張只給成功的表有沒有答案都一樣。

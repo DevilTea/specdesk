@@ -647,7 +647,8 @@ describe('the assertions of small random specs whose conditions may have no valu
 /** 例子列的小規格裡，一個操作：條件和決定結果的表都讀 `sources` 的 key；表的 `then` 是觸發事件的成功（`true`）、另一個成功（`'other'`）或失敗（`false`）。 */
 type RowTable = Readonly<{ columns: readonly string[]; rules: readonly Readonly<{ when: readonly (boolean | undefined)[]; then: boolean | 'other' }>[] }>
 type RowOperation = Readonly<{ params: readonly string[]; other?: 'before' | 'after'; conditions: readonly string[]; tables: readonly RowTable[] }>
-type RowSource = Readonly<{ node: Node; reads: string; value: (value: Value) => boolean | undefined }>
+/** `rest` 是狀態代進去之後剩下的條件還讀的名詞（不讀狀態的就是全部）。 */
+type RowSource = Readonly<{ node: Node; reads: readonly string[]; rest: readonly string[]; value: (...values: readonly Value[]) => boolean | undefined }>
 
 /**
  * 一次呼叫會不會觸發事件（D565 (1)、(2)）：`of` 是每一欄的值，求不出是 undefined。求不出的條件和求不出的表補成每一種可能再合起來，都一樣才知道，不然是 undefined。
@@ -700,26 +701,37 @@ describe('an example row whose operations read values it does not give, params a
 			const [note, memo] = ['note', 'memo'].map(key => noun(key, small, [NONE, 0, 1])) as [string, string]
 			const [vip, gold] = ['vip', 'gold'].map(key => noun(key, { type: 'boolean' }, [false, true])) as [string, string]
 			const sources = new Map<string, RowSource>()
-			const predicate = (key: string, reads: string, node: Node, value: RowSource['value']) => {
+			const predicate = (key: string, reads: readonly string[], node: Node, value: RowSource['value'], rest = reads) => {
 				const id = uid()
 				rule({ expression: { predicates: { [id]: { key, predicate: node } } } })
-				sources.set(key, { node: { predicate: id }, reads, value })
+				sources.set(key, { node: { predicate: id }, reads, rest, value })
 			}
 			const atLeast = (id: string): Node => ({ op: 'gte', args: [{ noun: id }, { literal: { type: 'integer', value: '1' } }] })
-			for (const [key, id] of [['noted', note], ['memoed', memo]] as const) predicate(key, id, atLeast(id), value => value === NONE ? undefined : value === 1)
-			predicate('asked', note, { op: 'all', args: [{ op: 'isPresent', args: [{ noun: note }] }, atLeast(note)] }, value => value === 1)
-			for (const [key, id] of [['isVip', vip], ['isGold', gold]] as const) predicate(key, id, { op: 'eq', args: [{ noun: id }, { literal: { type: 'boolean', value: true } }] }, value => value === true)
-			for (const [key, id] of [['vip', vip], ['gold', gold]] as const) sources.set(key, { node: { noun: id }, reads: id, value: value => value === true })
-			const [lifecycle, machine, send, waiting, sent] = [uid(), uid(), uid(), uid(), uid()]
-			add('lifecycle', { subject: { title: 'L', summary: 's' }, root: machine, machines: { [machine]: { key: 'trip', kind: 'fsm', initial: waiting, states: { [waiting]: { key: 'waiting', on: { [send]: sent } }, [sent]: { key: 'sent' } }, events: { [send]: { key: 'send' } } } } }, lifecycle)
+			const isTrue = (id: string): Node => ({ op: 'eq', args: [{ noun: id }, { literal: { type: 'boolean', value: true } }] })
+			for (const [key, id] of [['noted', note], ['memoed', memo]] as const) predicate(key, [id], atLeast(id), value => value === NONE ? undefined : value === 1)
+			predicate('asked', [note], { op: 'all', args: [{ op: 'isPresent', args: [{ noun: note }] }, atLeast(note)] }, value => value === 1)
+			for (const [key, id] of [['isVip', vip], ['isGold', gold]] as const) predicate(key, [id], isTrue(id), value => value === true)
+			for (const [key, id] of [['vip', vip], ['gold', gold]] as const) sources.set(key, { node: { noun: id }, reads: [id], rest: [id], value: value => value === true })
+			// 蓋子一直是關的，操作不改它。前面讀可以不給的那一段求不出，整條就求不出，就算狀態代進去之後剩下的條件不讀它。
+			const [lifecycle, root, trip, lid, atTrip, atLid, sending, send, waiting, sent, shut, open] = Array.from({ length: 12 }, uid) as [string, string, string, string, string, string, string, string, string, string, string, string]
+			const lidIs = (state: string): Node => ({ state: { lifecycleId: lifecycle, member: [atLid] }, in: [state] })
+			const both = (first: Node, second: Node, id: string): Node => ({ op: 'all', args: [{ op: 'any', args: [first, second] }, isTrue(id)] })
+			for (const [key, id, other] of [['early', memo, vip], ['earlyNote', note, gold]] as const) predicate(key, [id, other], both(atLeast(id), lidIs(shut), other), (value, then) => value === NONE ? undefined : then === true, [other])
+			predicate('late', [memo, vip], both(lidIs(shut), atLeast(memo), vip), (_, then) => then === true, [vip])
+			predicate('opened', [memo, vip], both(atLeast(memo), lidIs(open), vip), (value, then) => value === NONE ? undefined : value === 1 && then === true)
+			add('lifecycle', { subject: { title: 'L', summary: 's' }, root, machines: {
+				[root]: { key: 'parcel', kind: 'composition', events: { [send]: { key: 'send', dispatch: [{ member: atTrip, event: sending }] } }, members: { [atTrip]: { key: 'trip', machine: trip }, [atLid]: { key: 'lid', machine: lid } } },
+				[trip]: { key: 'trip', kind: 'fsm', initial: waiting, states: { [waiting]: { key: 'waiting', on: { [sending]: sent } }, [sent]: { key: 'sent' } }, events: { [sending]: { key: 'send' } } },
+				[lid]: { key: 'lid', kind: 'fsm', initial: shut, states: { [shut]: { key: 'shut' }, [open]: { key: 'open' } }, events: {} },
+			} }, lifecycle)
 
 			const operations = Array.from({ length: r.chance(.4) ? 2 : 1 }, (_, order): RowOperation => {
 				const made: RowOperation = {
 					params: [note, memo, vip].filter(() => r.chance(.12)),
 					...(r.chance(.3) ? { other: r.pick(['before', 'after'] as const) } : {}),
-					conditions: ['noted', 'memoed', 'isVip', 'isGold'].filter(() => r.chance(.15)),
+					conditions: ['noted', 'memoed', 'isVip', 'isGold', 'early', 'earlyNote', 'late', 'opened'].filter(() => r.chance(.12)),
 					tables: Array.from({ length: r.pick([1, 2, 2, 3]) }, () => {
-						const columns = [...new Set([r.pick(['noted', 'memoed', 'noted', 'memoed', 'asked']), r.pick(['vip', 'gold']), ...(r.chance(.2) ? [r.pick(['noted', 'memoed'])] : [])])]
+						const columns = [...new Set([r.pick(['noted', 'memoed', 'noted', 'memoed', 'asked', 'early', 'opened']), r.pick(['vip', 'gold']), ...(r.chance(.2) ? [r.pick(['noted', 'memoed'])] : [])])]
 						return { columns, rules: [] }
 					}),
 				}
@@ -753,11 +765,13 @@ describe('an example row whose operations read values it does not give, params a
 					const found = about.filter(item => `${item.path}/`.includes(`/rows/${order}/`) || item.example?.rows?.includes(rows[order]!.id)).map(item => item.code)
 					// 這一列沒有給的補成每一種值；參數每次呼叫各自取值，有一次會觸發就會發生。
 					const completed = combinations([...nouns.keys()].filter(id => !given.includes(id)), nouns).map(rest => new Map([...row, ...rest]))
-					const calls = (all: ReadonlyMap<string, Value>) => operations.flatMap(operation => combinations(operation.params, nouns).map(params => rowTriggers(operation, key => sources.get(key)!.value(params.get(sources.get(key)!.reads) ?? all.get(sources.get(key)!.reads)!))))
-					// 讀參數的欄不限，也不看幾欄合起來做不做得到（11 §7.4）：每一欄各自取值時有一種會觸發，就可以通過。
+					const valueAt = (source: RowSource, all: ReadonlyMap<string, Value>, params: ReadonlyMap<string, Value>) => source.value(...source.reads.map(id => params.get(id) ?? all.get(id)!))
+					const calls = (all: ReadonlyMap<string, Value>) => operations.flatMap(operation => combinations(operation.params, nouns).map(params => rowTriggers(operation, key => valueAt(sources.get(key)!, all, params))))
+					// 讀參數的欄不限，也不看幾欄合起來做不做得到（11 §7.4）：每一欄各自取值時有一種會觸發，就可以通過。剩下的條件不讀參數的，值和參數無關，有的呼叫求得出就用它。
 					const loose = (all: ReadonlyMap<string, Value>) => operations.some((operation) => {
-						const free = [...sources].filter(([, source]) => operation.params.includes(source.reads)).map(([key]) => key)
-						return combinations(free, new Map(free.map(key => [key, [true, false]]))).some(chosen => rowTriggers(operation, key => (chosen.get(key) as boolean | undefined) ?? sources.get(key)!.value(all.get(sources.get(key)!.reads)!)) === true)
+						const free = [...sources].filter(([, source]) => source.rest.some(id => operation.params.includes(id))).map(([key]) => key)
+						const calling = combinations(operation.params, nouns)
+						return combinations(free, new Map(free.map(key => [key, [true, false]]))).some(chosen => rowTriggers(operation, key => (chosen.get(key) as boolean | undefined) ?? calling.map(params => valueAt(sources.get(key)!, all, params)).find(value => value !== undefined)) === true)
 					})
 					const where = `case ${at}, turn ${turn}, row ${order}`
 					if (found.includes('example.mismatch')) {
