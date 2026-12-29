@@ -270,6 +270,11 @@ export function unsourcedNouns(world: ExpressionWorld, operationId: string): Rea
 	return new Set([...uses.choices.keys()].filter(noun => !listed(noun) && definedByOf(world.noun(noun)?.data) === undefined))
 }
 
+/** 有 `definedBy` 又被某個操作挑的名詞（`operation.choice_computed`，D523 (2)）：照定義算還是照挑的算不清楚，靠到它的證明不升覆蓋的層級（D577）。 */
+export function computedPicks(world: ExpressionWorld): ReadonlySet<string> {
+	return new Set([...nounUses(world).choices.keys()].filter(noun => definedByOf(world.noun(noun)?.data) !== undefined))
+}
+
 /** 錨在操作上的一筆錨點（`effect` 以外）讀到 `nouns` 裡的哪些，和經過哪些名詞讀到的：連到的 Predicate，或決定結果的決策表。 */
 export function nounsReadByAnchor(world: ExpressionWorld, rule: string, data: Readonly<JsonObject>, anchor: OperationAnchor, nouns: ReadonlySet<string>): ReadonlyMap<string, readonly string[]> {
 	if (anchor.kind !== 'invariant' && anchor.kind !== 'choice') return returnedReadByCondition(world, rule, data, anchor, nouns)

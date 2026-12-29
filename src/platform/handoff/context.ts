@@ -5,7 +5,7 @@ import { preExistingIn } from '../derived-index/new-contradictions'
 import { validateWith } from '../derived-index/validate'
 import { FIXTURE_RESOURCE_KIND } from '../fixtures/fixture'
 import { pinDigestOf, type ImpactPolicy } from '../impact/semantic-diff'
-import { computeCoverage, type CoverageOptions, exampleTargetGaps, operationOutcomeGaps, operationOutcomeIncomplete, type CoverageDecision, type CoverageEvidence, type CoverageReport, type CoverageRowStatus, type EvidenceLevel } from '../semantic/coverage'
+import { computeCoverage, necessaryAssertionPointers, type CoverageOptions, exampleTargetGaps, operationOutcomeGaps, operationOutcomeIncomplete, type CoverageDecision, type CoverageEvidence, type CoverageReport, type CoverageRowStatus, type EvidenceLevel } from '../semantic/coverage'
 import type { CoverageGapKind } from '../workspace/settings'
 import { summarizeNormalization, type NormalizationSummary } from '../semantic/normalization'
 import { FragmentDisplay } from '../semantic/fragment-display'
@@ -400,8 +400,8 @@ function coverageWith(index: DerivedIndex, policy: ImpactPolicy, gapsBlock: bool
  * 覆蓋（11 §6），帶著算數的 Decision：留言串裡有「接受為驗證依據」或 Lifecycle 整個節點的豁免時帶進去算（D278），沒有時用每份索引算一次的
  * 結果。交接和 Workbench 的追溯矩陣（W-03i1）用同一份，所以矩陣上的依據和交接的 `readiness` 一致。
  *
- * - 覆蓋只用這兩種（Rule 或 Scenario 上的豁免和覆蓋無關，不帶）。指定 `finding` 的豁免只涵蓋那一個矛盾，不當成「涵蓋那個 digest 下全部
- *   必要 assertion FAIL」的豁免〔判讀：保守〕；那一個矛盾在 `readiness` 照樣從 `blocking` 改列 `advisory`（`readiness.ts`）。
+ * - 覆蓋只用這兩種（Rule 或 Scenario 上的豁免和覆蓋無關，不帶）。豁免涵蓋哪些必要 assertion
+ *   和 `readiness` 用同一套判斷（`waivers.ts` 的 `covers`，D329、D577），所以交接不擋的，覆蓋也算豁免了。
  * - `lifecycles`：豁免只在這些 Lifecycle 上算（交接是整份帶進來的 Lifecycle，矩陣是全部的 Lifecycle）。
  * - `skipAnchors`：錨定在這些節點上的留言串不算（交接裡持有依賴鏈上決策表或公式的範圍外 Rule，D411、D423：那條 Rule 的覆蓋不在這份交接裡）。
  */
@@ -422,9 +422,19 @@ export function coverageWithDecisions(input: Readonly<{
 	for (const thread of [...input.threads].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)) {
 		const binding = thread.decision?.binding
 		if (input.skipAnchors?.has(anchorId(thread.anchor))) continue
-		if (!binding || binding.finding || binding.binds.length !== 1 || binding.binds[0]!.row !== undefined || !countsInHandoff(thread, input.source)) continue
+		if (!binding || !countsInHandoff(thread, input.source)) continue
+		// 豁免記在回報矛盾的 Lifecycle 上；它涵蓋哪些必要的 assertion 和 readiness 用同一套判斷，牽涉好幾個節點（有 guard 的決策表、觸發事件的操作）的也算。
+		if (binding.kind === 'waive') {
+			const node = binding.finding?.node ?? binding.binds[0]!.node
+			const own = binding.binds.find(bind => bind.node === node && bind.row === undefined)
+			if (!own || !input.lifecycles.has(node)) continue
+			const evaluator = waiverEvaluator(input.index, input.policy)
+			const covers = necessaryAssertionPointers(input.index.resources.find(resource => resource.id === node)?.data).filter(path => evaluator.covers(binding, { code: 'lifecycle.assertion_failed', node, path }))
+			if (covers.length > 0) coverageDecisions.set(node, [...(coverageDecisions.get(node) ?? []), { id: thread.id, kind: 'waive', digest: own.digest, covers }])
+			continue
+		}
 		const bind = binding.binds[0]!
-		if (binding.kind === 'waive' && !input.lifecycles.has(bind.node)) continue
+		if (binding.binds.length !== 1 || bind.row !== undefined) continue
 		coverageDecisions.set(bind.node, [...(coverageDecisions.get(bind.node) ?? []), { id: thread.id, kind: binding.kind, digest: bind.digest }])
 	}
 	if (input.rules !== undefined) return computeWith(input.index, input.policy, input.gapsBlock === true, coverageDecisions, { rules: input.rules, ...(input.gate ? { gate: input.gate } : {}) })

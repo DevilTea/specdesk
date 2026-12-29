@@ -81,7 +81,7 @@ export async function ruleReadingExample(index: DerivedIndex, world: ExpressionW
 		if (demonstrating.size === 0 && ![...analyses.values()].some(analysis => analysis.reached.has(ruleId))) return { kind: 'none' }
 	}
 	if (Array.isArray(data.anchors) && data.anchors.length > 0) {
-		const fragments = await anchorFragments(index, world, source, data)
+		const fragments = oneKind(await anchorFragments(index, world, source, data))
 		if (fragments.length > 0) return { kind: 'anchor', fragments }
 	}
 	return { kind: 'none' }
@@ -232,6 +232,13 @@ function valuesExample(index: DerivedIndex, world: ExpressionWorld, ruleId: stri
 		}
 	}
 	return undefined
+}
+
+/** 錨點連到好幾種東西時只顯示一種，依操作、Lifecycle、名詞的順序（D550 (9)）；同一種的全部留著。 */
+function oneKind(fragments: readonly AnchorFragment[]): readonly AnchorFragment[] {
+	const kindOf = (fragment: AnchorFragment) => fragment.at === 'operation' ? 0 : fragment.at === 'fields' ? 2 : 1
+	const first = Math.min(...fragments.map(kindOf))
+	return fragments.filter(fragment => kindOf(fragment) === first)
 }
 
 async function anchorFragments(index: DerivedIndex, world: ExpressionWorld, source: SemanticSource, data: JsonObject): Promise<readonly AnchorFragment[]> {

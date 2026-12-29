@@ -8,6 +8,7 @@ import { checkWriteAccess, cloneRepository, inspectWorkspaceInTree, listRemoteRe
 import { parseRemoteUrl, RemoteUrlError, type ParsedRemote } from '../../platform/git/remote-url'
 import { generateEd25519SshKey, normalizeImportedPrivateKey } from '../../platform/git/ssh-key'
 import { diagnostics } from '../../logging/diagnostics'
+import { PROJECT_ADMIN_KEY } from '../../platform/projects/permissions'
 import type { ProjectActor, ProjectService, ProjectView } from '../../platform/projects/service'
 import {
 	normalizeBotIdentity,
@@ -24,6 +25,7 @@ import {
 	type ProjectRepositoryStore,
 	type RepositoryChanges,
 	type RepositoryRecord,
+	type ReadableRepositoryView,
 	type RepositoryView,
 } from '../../platform/repositories/store'
 import { PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../../product/workspace-schema'
@@ -111,7 +113,7 @@ export type ProjectSetupOptions = Readonly<{
 }>
 
 export type ProjectSetup = Readonly<{
-	view(idOrSlug: string, actor: ProjectActor): Promise<Readonly<{ project: ProjectView; repository: RepositoryView | null }>>
+	view(idOrSlug: string, actor: ProjectActor): Promise<Readonly<{ project: ProjectView; repository: ReadableRepositoryView | null }>>
 	configure(idOrSlug: string, input: ConfigureRequest, actor: ProjectActor): Promise<RepositoryView>
 	scanHostKeys(idOrSlug: string, actor: ProjectActor): Promise<ScannedHostKeys>
 	confirmHostKeys(idOrSlug: string, input: Readonly<{ fingerprints: readonly string[] }>, actor: ProjectActor): Promise<RepositoryView>
@@ -314,8 +316,12 @@ export function createProjectSetup(options: ProjectSetupOptions): ProjectSetup {
 	}
 
 	async function view(idOrSlug: string, actor: ProjectActor) {
-		const { project } = await (await options.projects()).getProject(idOrSlug, actor)
-		return { project, repository: (await (await options.repositories()).view(project.id)) ?? null }
+		const { project, membership } = await (await options.projects()).getProject(idOrSlug, actor)
+		const repository = await (await options.repositories()).view(project.id)
+		if (!repository || membership?.permissions.includes(PROJECT_ADMIN_KEY)) return { project, repository: repository ?? null }
+		const readable: { -readonly [K in keyof ReadableRepositoryView]: ReadableRepositoryView[K] } = { ...repository }
+		delete readable.credential
+		return { project, repository: readable }
 	}
 
 	async function configure(idOrSlug: string, input: ConfigureRequest, actor: ProjectActor): Promise<RepositoryView> {

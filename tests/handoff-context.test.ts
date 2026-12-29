@@ -10,7 +10,7 @@ import { revisionForBytes } from '../src/persistence/file-native'
 import { clearDerivedIndexCache, type ValidationDiagnostic } from '../src/platform/derived-index/index'
 import { validateDerivedIndex } from '../src/platform/derived-index/validate'
 import { clearSnapshotDigestCache } from '../src/platform/derived-index/snapshot'
-import { buildHandoffContext, buildHandoffMaterials, DEFAULT_HANDOFF_LIMIT, HANDOFF_AUTHORITY_STATEMENT, handoffItemContent, HandoffRequestError, handoffUri, MAX_HANDOFF_LIMIT, pageHandoffItems, parseHandoffUri, pinHandoffScope, type HandoffContext, type HandoffItem } from '../src/platform/handoff/context'
+import { buildHandoffContext, buildHandoffMaterials, coverageWithDecisions, DEFAULT_HANDOFF_LIMIT, HANDOFF_AUTHORITY_STATEMENT, handoffItemContent, HandoffRequestError, handoffUri, MAX_HANDOFF_LIMIT, pageHandoffItems, parseHandoffUri, pinHandoffScope, type HandoffContext, type HandoffItem } from '../src/platform/handoff/context'
 import { expandHandoffScope, HandoffScopeError } from '../src/platform/handoff/expansion'
 import { normalizeMaterials, SPEC_MATERIALS, type SpecMaterial } from '../src/platform/handoff/materials'
 import { compareHandoffPins, handoffContextId, hasPinChanges, type HandoffSource } from '../src/platform/handoff/pinned'
@@ -829,6 +829,60 @@ describe('waivers and accepted evidence (W-03h2; 11 §6, §7.4, 18 §2; D265, D2
 		expect(new Set(binds.map(bind => bind.digest)).size).toBe(binds.length)
 	})
 
+	it('counts a waiver with a finding in the coverage for that one assertion only (11 §6, §7.4)', async () => {
+		const workspace = await doorWorkspace([rule('tmp:inv', 'tmp:f', '開門之後的狀態要一致。', { anchors: [{ lifecycleId: 'tmp:door', event: 'open', kind: 'invariant' }] })])
+		const { engine, ids } = workspace
+		const never = (is: string) => ({ kind: 'invariant', assert: { kind: 'not', of: { kind: 'state', is } } })
+		const view = keyViewOf({ ...DOOR, model: { ...DOOR.model, assertions: { neverLocked: never('locked'), neverOpened: never('opened') } } } as never) as unknown as JsonObject & { machines: Record<string, { assertions: Record<string, { necessary: boolean }> }> }
+		for (const item of Object.values(view.machines.door!.assertions)) item.necessary = true
+		await write(engine, [{ op: 'update', id: ids.door!, data: view }], { [ids.door!]: await revisionOf(engine, 'lifecycle', ids.door!) })
+		const { index, found, evaluator } = await at(workspace)
+		const [first, second] = found.filter(item => item.node === ids.door)
+		const waive = (finding?: KnownContradiction) => bound(bindDecision(evaluator, found, { node: ids.door!, kind: 'lifecycle' }, { kind: 'waive', ...(finding ? { finding } : {}) }))
+		const cell = async (...bindings: readonly DecisionBinding[]) => {
+			const threads = bindings.map((binding, position) => thread(`t${position + 1}`, { node: ids.door! }, decided(binding)))
+			const report = await coverageWithDecisions({ index, policy: PRODUCT_IMPACT_POLICY, source: MAIN, threads, lifecycles: new Set([ids.door!]) })
+			const row = report.rows.find(item => item.nodeId === ids.inv)!
+			return [row.lifecycle.map(item => item.status), row.evidence.map(item => /are waived by Decision ([^(]*) \(/u.exec(item.claim)?.[1])]
+		}
+		expect(await cell()).toEqual([['necessary_assertion_failed'], []])
+		// 只豁免其中一個：另一個照樣不成立。
+		expect(await cell(waive(first))).toEqual([['necessary_assertion_failed'], []])
+		expect(await cell(waive(second))).toEqual([['necessary_assertion_failed'], []])
+		// 每一個都有豁免，或一份沒寫 `finding` 的：主張寫出是哪幾份。
+		expect(await cell(waive(first), waive(second))).toEqual([['derived_path_evidence'], ['t1, t2']])
+		expect(await cell(waive())).toEqual([['derived_path_evidence'], ['t1']])
+	})
+
+	it('waives in the coverage exactly what it waives in the readiness, with a guard table on the Lifecycle or one added later (11 §6, §7.4; D329, D577)', async () => {
+		const guard = rule('tmp:gate', 'tmp:f', '管理員進得去。', { anchors: [{ lifecycleId: 'tmp:door', event: 'denied', kind: 'condition' }], decisionTable: roleTable('gate', [ADMIN, GUEST], { guards: [{ event: 'denied', output: 'allowed', values: ['no'] }] }) })
+		const cell = async (workspace: Workspace, binding: DecisionBinding) => {
+			const { ids } = workspace
+			const threads = [thread('t1', { node: ids.door! }, decided(binding))]
+			const { index } = await at(workspace)
+			const report = await coverageWithDecisions({ index, policy: PRODUCT_IMPACT_POLICY, source: MAIN, threads, lifecycles: new Set([ids.door!]) })
+			const built = await context(workspace, ids.f!, { threads })
+			return [report.rows.find(item => item.nodeId === ids.r1)!.lifecycle.map(item => item.status), built.readiness.blocking.filter(item => item.finding.code === 'lifecycle.assertion_failed').length]
+		}
+		const FAILED = ['necessary_assertion_failed'], PASSED = ['derived_path_evidence']
+		// 記錄時就有 guard：矛盾牽涉那條 Rule 和它讀的名詞，豁免綁定三個節點，照樣算。
+		const guarded = await doorWorkspace([guard])
+		await requireNeverLocked(guarded)
+		const before = await at(guarded)
+		const named = bound(bindDecision(before.evaluator, before.found, { node: guarded.ids.door!, kind: 'lifecycle' }, { kind: 'waive', finding: before.one(guarded.ids.door!, 'lifecycle.assertion_failed') }))
+		expect(named.binds.length).toBeGreaterThan(1)
+		expect(await cell(guarded, named)).toEqual([PASSED, 0])
+		// 記錄之後才加 guard：Lifecycle 自己沒有變，但是多牽涉了沒有看過的節點，寫不寫 `finding` 都不算。
+		const later = await doorWorkspace()
+		await requireNeverLocked(later)
+		const plain = await at(later)
+		const finding = plain.one(later.ids.door!, 'lifecycle.assertion_failed')
+		const waivers = [undefined, finding].map(item => bound(bindDecision(plain.evaluator, plain.found, { node: later.ids.door!, kind: 'lifecycle' }, { kind: 'waive', ...(item ? { finding: item } : {}) })))
+		for (const binding of waivers) expect(await cell(later, binding)).toEqual([PASSED, 0])
+		await write(later.engine, [{ ...guard, data: { ...(guard as { data: JsonObject }).data, parent: later.ids.f!, anchors: [{ lifecycleId: later.ids.door!, event: 'denied', kind: 'condition' }] } } as SemanticOperation])
+		for (const binding of waivers) expect(await cell(later, binding)).toEqual([FAILED, 1])
+	})
+
 	it('records a waiver on the node that reports the contradiction, and accepted evidence on a Rule; refuses what would bind nothing', async () => {
 		const workspace = await contradictory()
 		const { engine, ids } = workspace
@@ -1337,9 +1391,9 @@ describe('waivers and accepted evidence (W-03h2; 11 §6, §7.4, 18 §2; D265, D2
 		const swapped = await context(workspace, ids.f!, { threads: [thread('t1', { node: ids.c2! }, decided({ ...accepted, kind: 'waive' })), thread('t2', { node: ids.door! }, decided({ ...onDoor, kind: 'accept_as_evidence' }))] })
 		expect(item(swapped, 'c2').coverage).toBe('gap')
 		expect(kinds(swapped, 'r1')).toEqual(['scenario'])
-		// 指定了 finding 的 Lifecycle 豁免只涵蓋那一個矛盾，不當成整份 Lifecycle 的豁免。
+		// 指定了 finding 的 Lifecycle 豁免只涵蓋那一個矛盾；門只有這一個，涵蓋了就沒有未豁免的（好幾個時見上面「for that one assertion only」）。
 		const narrow = await context(workspace, ids.f!, { threads: [thread('t2', { node: ids.door! }, decided({ ...onDoor, finding: first.one(ids.door!, 'lifecycle.assertion_failed') }))] })
-		expect(kinds(narrow, 'r1')).toEqual(['scenario'])
+		expect(kinds(narrow, 'r1')).toEqual(['scenario', 'invariant_anchor'])
 		expect(narrow.decisions.map(decision => [decision.ref, decision.inEffect])).toEqual([['t2', true]])
 		// 帶著 Decision 算的覆蓋照（索引、缺口擋不擋、Decision）記住：同一份索引上，缺口擋不擋各算各的、換一組 Decision 重算，
 		// 再問一次原本那一組，結果和第一次相同（分頁和 `uri` 讀取每次都重組整份交接，共用同一份索引）。

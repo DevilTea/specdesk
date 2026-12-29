@@ -379,6 +379,80 @@ describe('what blocks the merge (5), (6)', () => {
 		})
 	})
 
+	it.each(['go', 'use'])('does not count a proof of the operation %s about a noun that is picked and also computed by a definition (D523 (2), D528)', async (reads) => {
+		const A = { literal: { type: 'text', value: 'a' } }
+		const fixed = rule('tmp:fixed', { expression: { formulas: { fixed: { type: TEXT, expression: A } } } })
+		const label = rule('tmp:shown', { expression: { formulas: { shown: { type: TEXT, expression: { noun: 'chosen' } } } } })
+		const levels = async (definedBy: Json, picks: boolean, read: string) => {
+			const row = scenario(['assigned'], [{ outcome: true }], [{ values: { assigned: 'z' }, expect: { outcome: 'ok' } }]) as unknown as { data: Json }
+			const space = await workspace([
+				noun('chosen', TEXT, definedBy), noun('label', TEXT, { definedBy: { formula: 'shown' } }), noun('own', TEXT), fixed, label, ASSIGNED, FEATURE,
+				operation('go', [outcome('ok', { changes: ['assigned'], ...(picks ? { choices: ['chosen'] } : {}) })]), operation('use', [outcome('ok', { changes: ['assigned'] })]),
+				rule('tmp:reader', { anchors: [{ operationId: reads, kind: 'invariant', outcome: 'ok', predicate: 'reader' }], expression: { predicates: { reader: { predicate: eq({ noun: read }, { noun: read }) } } } }),
+				{ ...row, data: { ...row.data, when: [`做 {{ref:${reads}}}`], demonstrates: ['tmp:reader'] } } as never,
+			])
+			const coverage = await computeCoverage(await indexOf(space.engine))
+			return coverage.rows.find(item => item.nodeId === space.ids['tmp:reader'])!.evidence.filter(item => item.kind === 'invariant_anchor').map(item => item.level)
+		}
+		const computed = { definedBy: { formula: 'fixed' } }
+		// 沒有操作挑它：照定義算，證明算數。
+		expect(await levels(computed, false, 'chosen')).toEqual(['proved'])
+		expect(await levels(computed, true, 'chosen')).toEqual(['examples'])
+		// 經過另一個名詞的定義讀到也一樣。
+		expect(await levels(computed, true, 'label')).toEqual(['examples'])
+	})
+
+	it.each(['go', 'use'])('nor a proof of the operation %s that reads such a noun through an effect or a condition of that outcome (D577)', async (reads) => {
+		const A = { literal: { type: 'text', value: 'a' } }
+		const levels = async (picks: boolean, by: 'effect' | 'condition' | 'otherOutcome') => {
+			const row = scenario(['assigned'], [{ outcome: true }], [{ values: { assigned: 'a' }, expect: { outcome: 'ok' } }]) as unknown as { data: Json }
+			const at = by === 'otherOutcome' ? 'no' : 'ok'
+			const sets = (outcome: string, value: Json) => rule(`tmp:sets-${outcome}`, { anchors: [{ operationId: reads, kind: 'effect', outcome }], expression: { effects: [{ outcome, set: { assigned: value } }] } })
+			const outcomes = (extra: Json = {}) => [outcome('ok', { changes: ['assigned'], ...extra }), outcome('no', { kind: 'failure', changes: ['assigned'] })]
+			const space = await workspace([
+				noun('chosen', TEXT, { definedBy: { formula: 'fixed' } }), noun('own', TEXT), rule('tmp:fixed', { expression: { formulas: { fixed: { type: TEXT, expression: A } } } }), ASSIGNED, FEATURE,
+				operation('go', outcomes(picks ? { choices: ['chosen'] } : {})), operation('use', outcomes()),
+				...(by === 'condition' ? [sets('ok', A), rule('tmp:when', { anchors: [{ operationId: reads, kind: 'condition', outcome: 'no', predicate: 'when' }], expression: { predicates: { when: { predicate: eq({ noun: 'chosen' }, A) } } } })] : [sets(at, { noun: 'chosen' }), ...(at === 'no' ? [sets('ok', A)] : [])]),
+				rule('tmp:reader', { anchors: [{ operationId: reads, kind: 'invariant', outcome: 'ok', predicate: 'reader' }], expression: { predicates: { reader: { predicate: eq({ noun: 'assigned' }, A) } } } }),
+				{ ...row, data: { ...row.data, when: [`做 {{ref:${reads}}}`], demonstrates: ['tmp:reader'] } } as never,
+			])
+			const coverage = await computeCoverage(await indexOf(space.engine))
+			return coverage.rows.find(item => item.nodeId === space.ids['tmp:reader'])!.evidence.filter(item => item.kind === 'invariant_anchor').map(item => item.level)
+		}
+		expect(await levels(false, 'effect')).toEqual(['proved'])
+		expect(await levels(true, 'effect')).toEqual(['examples'])
+		expect(await levels(false, 'condition')).toEqual(['proved'])
+		expect(await levels(true, 'condition')).toEqual(['examples'])
+		// 只有別的結果的 `effect` 讀到：和這個結果的結論無關。
+		expect(await levels(true, 'otherOutcome')).toEqual(['proved'])
+	})
+
+	it.each(['effect', 'predicate'])('still drops the evidence when there is a counterexample beside such a noun, read by the %s (D355 (3), D577)', async (by) => {
+		const INTEGER = { type: 'integer' }
+		const int = (value: string) => ({ literal: { type: 'integer', value } })
+		const evidence = async (picks: boolean) => {
+			const read = by === 'effect' ? 'stored' : 'chosen'
+			const row = scenario(['stored', 'n', 'q'], [{ outcome: true }], [{ values: { stored: '1', n: '1', q: '1' }, expect: { outcome: 'ok' } }]) as unknown as { data: Json }
+			const space = await workspace([
+				noun('chosen', INTEGER, { definedBy: { formula: 'one' } }), noun('stored', INTEGER), noun('n', INTEGER), noun('q', INTEGER), FEATURE,
+				rule('tmp:one', { expression: { formulas: { one: { type: INTEGER, expression: int('1') } } } }),
+				operation('go', [outcome('ok', { changes: ['stored', 'n'], ...(picks ? { choices: ['chosen'] } : {}) })], ['q']),
+				rule('tmp:sets', { anchors: [{ operationId: 'go', kind: 'effect', outcome: 'ok' }], expression: { effects: [{ outcome: 'ok', set: { stored: by === 'effect' ? { noun: 'chosen' } : int('1'), n: { noun: 'q' } } }] } }),
+				rule('tmp:reader', { anchors: [{ operationId: 'go', kind: 'invariant', outcome: 'ok', predicate: 'reader' }], expression: { predicates: { reader: { predicate: all(eq({ noun: read }, int('1')), cmp('lte', { noun: 'n' }, int('5'))) } } } }),
+				{ ...row, data: { ...row.data, demonstrates: ['tmp:reader'] } } as never,
+			])
+			const index = await indexOf(space.engine)
+			const node = space.ids['tmp:reader']
+			return [
+				(await validateDerivedIndex(index)).some(item => item.node === node && item.code === 'anchor.effect_breaks_invariant'),
+				(await computeCoverage(index)).rows.find(item => item.nodeId === node)!.evidence.filter(item => item.kind === 'invariant_anchor').map(item => item.level),
+			]
+		}
+		// `q` 可以大於 5：有反例，挑不挑都不是依據。
+		expect(await evidence(false)).toEqual([true, []])
+		expect(await evidence(true)).toEqual([true, []])
+	})
+
 	it('does not let another operation change it, or a definition compute it', async () => {
 		const other = await workspace([...go([limit]), operation('store', [outcome('ok', { changes: ['chosen'] })])])
 		expect((await found(other)).sort()).toEqual(['error operation.changes_chosen_noun /outcomes/0/changes/0', 'error operation.changes_chosen_noun /outcomes/1/choices/0/noun'])

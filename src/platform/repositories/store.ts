@@ -236,6 +236,9 @@ export type RepositoryView = Readonly<{
 	credential: CredentialView | null
 }>
 
+/** 給成員看的連線設定：認證的種類、公鑰、指紋和到期日只給專案管理，其他人看到的沒有 `credential` 這個欄位（和還沒設定的 null 分開）。 */
+export type ReadableRepositoryView = Omit<RepositoryView, 'credential'> & Readonly<{ credential?: CredentialView | null }>
+
 export type RepositoryRecord = Readonly<{
 	projectId: string
 	remoteUrl: string

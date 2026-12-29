@@ -91,6 +91,18 @@ export function readByOperation(world: ExpressionWorld, operationId: string, tar
 	return found
 }
 
+/**
+ * 一個操作的一個結果的結論靠不靠 `targets` 裡的名詞，不算 invariant 自己讀的：選到結果的條件（condition、permission）、限制挑值的 `choice`，和這個結果的 `effect`
+ * 讀到（遞移）就算。只看這個結果的 `effect`：別的結果改成什麼和這個結論無關。
+ */
+export function outcomeReads(world: ExpressionWorld, operationId: string, outcomeId: string, targets: ReadonlySet<string>): boolean {
+	if (targets.size === 0) return false
+	return operationAnchoredRules(world, operationId).some(entry => entry.anchors.some(anchor => anchor.kind === 'choice'
+		? anchor.predicate !== undefined && targetNounsRead(world, [{ kind: 'definition', id: anchor.predicate }], targets).length > 0
+		: returnedReadByCondition(world, entry.rule, entry.data, anchor, targets).size > 0))
+		|| operationTestDependencies(world, operationId).effects.some(effect => effect.outcome === outcomeId && returnedReadByEffect(world, effect, targets).size > 0)
+}
+
 /** 回傳的內容裡有算不出來的清單（docs/plan/phase-1.md 補格式組 3 的限制）：`record` 或清單的一筆裡面的清單，只能照抄原本的那一份，而回傳的名詞操作前沒有那一份。 */
 export const NO_INNER_LIST = 'there is no way yet to write how a list inside a returned record or list item is computed'
 

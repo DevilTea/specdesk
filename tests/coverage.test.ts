@@ -10,7 +10,7 @@ import { pinDigestOf } from '../src/platform/impact/semantic-diff'
 import type { LifecycleAnchor as Anchor } from '../src/platform/semantic/anchors'
 import { applySemanticBatch, SemanticBatchError, type SemanticOperation } from '../src/platform/semantic/batch'
 import { CHECK_LIMITS_DEFAULT, setCheckLimits } from '../src/platform/semantic/check-limits'
-import { anchorCell, clearCoverageCaches, computeCoverage, EVIDENCE_LEVELS, LIFECYCLE_ANALYSIS_ASSUMPTIONS, lifecycleFacts, lifecycleView, necessaryAssertionFailures, strongestEvidenceLevel, type CoverageDecision, type CoverageReport, type CoverageRow, type LifecycleView } from '../src/platform/semantic/coverage'
+import { anchorCell, clearCoverageCaches, computeCoverage, EVIDENCE_LEVELS, LIFECYCLE_ANALYSIS_ASSUMPTIONS, lifecycleFacts, lifecycleView, necessaryAssertionPointers, necessaryAssertionFailures, strongestEvidenceLevel, type CoverageDecision, type CoverageReport, type CoverageRow, type LifecycleView } from '../src/platform/semantic/coverage'
 import { clearDerivedPathsCache } from '../src/platform/semantic/derived-paths'
 import { lifecycleCompiledName, lifecycleElementIdOfName, lifecycleElementsDigest, type LifecycleElements } from '../src/platform/semantic/lifecycle-elements'
 import { lifecycleModelOf } from '../src/platform/semantic/lifecycle-model'
@@ -435,7 +435,7 @@ describe('human-accepted evidence and waivers bound to a digest (D278)', () => {
 		expect(accepted.status).toBe('covered')
 		expect(accepted.evidence).toEqual([{ kind: 'accepted', level: 'structure', decisionId: 'd1', claim: expect.stringContaining('Decision d1'), assumptions: [] }])
 		// 豁免不是驗證依據；digest 不同（內容改了）不算；沒有目前的 digest 可以比對時不算。
-		expect(rowOf(await computeCoverage(index, { decisions: decisions({ id: 'd2', kind: 'waive', digest }), nodeDigest }), target).status).toBe('gap')
+		expect(rowOf(await computeCoverage(index, { decisions: decisions({ id: 'd2', kind: 'waive', digest, covers: [] }), nodeDigest }), target).status).toBe('gap')
 		expect(rowOf(await computeCoverage(index, { decisions: decisions({ id: 'd3', kind: 'accept_as_evidence', digest: 'sha256:other' }), nodeDigest }), target).status).toBe('gap')
 		expect(rowOf(await computeCoverage(index, { decisions: decisions({ id: 'd4', kind: 'accept_as_evidence', digest }) }), target).status).toBe('gap')
 
@@ -498,19 +498,30 @@ describe('human-accepted evidence and waivers bound to a digest (D278)', () => {
 			clearDerivedIndexCache()
 			return (await indexOf(engine)).resources.find(item => item.id === lifecycleId)!
 		}
-		const waiver = (digest: string) => (id: string): readonly CoverageDecision[] => id === lifecycleId ? [{ id: 'w', kind: 'waive', digest }] : []
-		const digest = lifecycleElementsDigest((await engine.collection('lifecycle').read(lifecycleId))!.data)
-		expect(lifecycleView(await resourceOf(), waiver(digest)).waiver).toBe('w')
+		/** 門永遠不會鎖上：必要，而且不成立。 */
+		const required = (model: Model, title = '大門') => {
+			const view = keyViewOf(lifecycle(model, title, { unlock: { condition: true } })) as unknown as { machines: { door: { assertions: { neverLocked: { necessary: boolean } } } } }
+			view.machines.door.assertions.neverLocked.necessary = true
+			return view
+		}
+		const waiver = (digest: string, data: unknown) => (id: string): readonly CoverageDecision[] => id === lifecycleId ? [{ id: 'w', kind: 'waive', digest, covers: necessaryAssertionPointers(data) }] : []
+		const update = async (data: unknown) => {
+			const stored = (await engine.collection('lifecycle').read(lifecycleId))!
+			await applySemanticBatch(engine, { operations: [{ op: 'update', id: lifecycleId, data: data as never }], expectedRevisions: { [lifecycleId]: stored.revision } })
+			return (await engine.collection('lifecycle').read(lifecycleId))!.data
+		}
+		const first = await update(required(doorModel(NEVER_LOCKED)))
+		const waived = waiver(lifecycleElementsDigest(first), first)
+		expect(lifecycleView(await resourceOf(), waived).waiver).toBe('w')
 		expect(lifecycleView(await resourceOf()).waiver).toBeUndefined()
 
-		const update = async (data: ReturnType<typeof lifecycle>) => {
-			const stored = (await engine.collection('lifecycle').read(lifecycleId))!
-			await applySemanticBatch(engine, { operations: [{ op: 'update', id: lifecycleId, data: keyViewOf(data) }], expectedRevisions: { [lifecycleId]: stored.revision } })
-		}
-		await update(lifecycle(doorModel(), '大門', { unlock: { condition: true } }))
-		expect(lifecycleView(await resourceOf(), waiver(digest)).waiver).toBe('w')
-		await update(lifecycle(doorModel(NEVER_LOCKED), '大門', { unlock: { condition: true } }))
-		expect(lifecycleView(await resourceOf(), waiver(digest)).waiver).toBeUndefined()
+		// 只改文字：digest 不變，豁免照算。改了模型：不算，照新的 digest 重新豁免才算。
+		await update(required(doorModel(NEVER_LOCKED), '前門'))
+		expect(lifecycleView(await resourceOf(), waived).waiver).toBe('w')
+		const longer = doorModel({ ...NEVER_LOCKED, neverClosed: { kind: 'invariant', assert: { kind: 'not', of: { kind: 'state', is: 'closed' } } } })
+		const changed = await update(required(longer))
+		expect(lifecycleView(await resourceOf(), waived).waiver).toBeUndefined()
+		expect(lifecycleView(await resourceOf(), waiver(lifecycleElementsDigest(changed), changed)).waiver).toBe('w')
 	})
 })
 

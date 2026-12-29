@@ -1,12 +1,12 @@
 import { computed, inject, provide, type ComputedRef, type InjectionKey } from 'vue'
 import type { Membership, ProjectView } from '../../src/platform/projects/service'
-import type { RepositoryView } from '../../src/platform/repositories/store'
+import type { ReadableRepositoryView } from '../../src/platform/repositories/store'
 import { PROJECT_ADMIN_KEY, type ProjectPermissionKey } from '../../src/platform/projects/permissions'
 import { projectRefusal, type ProjectOperation, type ProjectStateRefusal } from '../../src/platform/projects/state'
 import { useResource, type Resource } from './useResource'
 
-/** `GET /api/projects/:slug/repository` 的回應：G0 設定（沒有機密）和最近一次 fetch 的結果。 */
-export type RepositoryRead = Readonly<{ project: ProjectView; repository: RepositoryView | null; fetch: Readonly<{ at: string; ok: boolean; failure?: string }> | null }>
+/** `GET /api/projects/:slug/repository` 的回應：G0 設定（沒有機密；認證的公開資訊只給專案管理）和最近一次 fetch 的結果。 */
+export type RepositoryRead = Readonly<{ project: ProjectView; repository: ReadableRepositoryView | null; fetch: Readonly<{ at: string; ok: boolean; failure?: string }> | null }>
 
 /** `GET /api/projects/:slug` 的回應：專案和我的成員資格（不是成員的平台管理員是 null，29 §2）。 */
 export type ProjectRead = Readonly<{ project: ProjectView; membership: Membership | null }>

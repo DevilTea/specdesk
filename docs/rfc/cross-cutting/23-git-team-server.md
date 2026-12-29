@@ -236,6 +236,7 @@
    | 匯入既有的 SSH 私鑰 | 專案管理者在 Workbench 貼上或上傳私鑰；第一版只接受沒有 passphrase 的 key | Workbench 要明確警告：這把 key 可能能存取帳號下的所有 repo；服務被入侵時整個帳號都會暴露；想停用 specdesk 的存取，就得把其他地方用的同一把 key 一起換掉 |
    | HTTPS token | 綁定 GitHub fine-grained token 或 GitLab project access token | 會過期，設定時由人填入到期日，到期前 14 天開始提醒專案管理者〔共識：D226〕；GitHub 的 PAT 綁定某個人的帳號 |
 
+   認證的種類、公鑰、指紋、使用者名稱和到期日不是機密，但是只給專案管理看；其他人讀連線設定時沒有這一欄〔共識：D577〕。
 2. **公鑰在平台上怎麼註冊**：specdesk 不區分，由團隊決定。部署文件說明各自的取捨：
 
    | 註冊方式 | 權限範圍 | 和個人帳號的關係 |
