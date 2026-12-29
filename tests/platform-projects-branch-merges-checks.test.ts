@@ -403,6 +403,13 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 		release.resolve()
 		await held
 		await kept()
+		// 已經停下來之後才按（服務關閉中、封存中）。
+		h.merges.stopMerges(h.projectId)
+		expect(await again()).toMatchObject({ code: 'branch_merge.result_unknown', recordedSourceCommit: pending!.sourceCommit })
+		// 別的來源和目的沒有結果不明的：照舊說停下來了。
+		expect(await quietly(() => refusal(h.branches.merge(h.projectId, { source: 'main', target: RELEASE }, h.admin)))).toMatchObject({ code: 'branch_merge.stopped' })
+		h.merges.resumeMerges(h.projectId)
+		await kept()
 		// 已經落地；比對祖先的 git 被砍掉，不能當成「不在目的分支上」。
 		git(h.clone, 'push', '-q', h.remote.path, `${pending!.mergeCommit}:refs/heads/main`)
 		const ancestor = await stopGitWhen(`--is-ancestor ${pending!.mergeCommit}`)

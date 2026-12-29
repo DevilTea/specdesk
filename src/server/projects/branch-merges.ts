@@ -326,7 +326,14 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 		if (expected !== undefined && !isCommitId(expected)) throw new BranchMergeError('branch_merge.invalid_input', 'expectedSourceCommit is a full commit ID.')
 		await assertState(projectId, 'branch.merge')
 		const key = activeKey(projectId, target)
-		const stopError = () => new BranchMergeError('branch_merge.stopped', 'The project is being archived or the server is shutting down, so it accepts no new merges (D185).')
+		// 這一組來源和目的有結果不明的分支合併時照實說，不說「已經停止」（和 `merge.ts` 相同，D544 (4)、D244）。
+		const stopError = async () => {
+			const why = 'The project is being archived or the server is shutting down'
+			const pending = await pendingMerge(projectId, source, target)
+			return pending
+				? new BranchMergeError('branch_merge.result_unknown', `${why}, and an earlier branch merge of ${source} into ${target} has an unknown result, so whether it lands is still not known (D244); a later fetch settles it, and merging again once merges are accepted again pushes the same commit.`, { recordedSourceCommit: pending.sourceCommit })
+				: new BranchMergeError('branch_merge.stopped', `${why}, so it accepts no new merges (D185).`)
+		}
 		return options.merges().whenChecked(projectId, stopError, () => unknownWhenPending(projectId, source, target, () => options.merges().runTracked(projectId, target, stopError, async () => {
 			active.set(key, (active.get(key) ?? 0) + 1)
 			try {
