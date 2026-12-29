@@ -115,6 +115,9 @@ describe('change set approvals over HTTP', { timeout: HEAVY_SERVER_SUITE_TIMEOUT
 		const roleId = await settingsRoleId()
 		expect((await call('GET', base, adminHeaders)).body.evaluation).toMatchObject({ satisfied: false, changedCategories: ['config'], writeSequence: 1, targetGeneration: 0, approvals: [] })
 		expect(await call('POST', base, adminHeaders, { writeSequence: 0, targetGeneration: 0, roleIds: [roleId] })).toMatchObject({ status: 409, body: { code: 'approval.stale' } })
+		// 序號一樣、看到的是另一份內容（資料庫從備份還原過）。
+		expect(await call('POST', base, adminHeaders, { writeSequence: 1, targetGeneration: 0, headCommit: '0'.repeat(40), roleIds: [roleId] })).toMatchObject({ status: 409, body: { code: 'approval.stale' } })
+		expect(await call('POST', base, adminHeaders, { writeSequence: 1, targetGeneration: 0, headCommit: 'main', roleIds: [roleId] })).toMatchObject({ status: 400, body: { code: 'approval.invalid_input' } })
 		const approved = await call('POST', base, adminHeaders, { writeSequence: changeSet.writeSequence, targetGeneration: changeSet.targetGeneration, roleIds: [roleId] })
 		expect(approved.status).toBe(201)
 		expect(approved.body).toMatchObject({ approval: { accountId: adminId, via: '', roles: [{ roleId, categories: ['config'] }] }, evaluation: { satisfied: true } })

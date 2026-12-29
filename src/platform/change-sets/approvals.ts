@@ -706,6 +706,11 @@ export function staleApproval(writeSequence: number, targetGeneration: number): 
 	return new ApprovalError('approval.stale', `The change set changed since you reviewed it (it is now at write sequence ${writeSequence}, target generation ${targetGeneration}); review the current version and approve again (23 §3, D182).`)
 }
 
+/** 寫入序號一樣，核准的人看到的卻是另一份內容：資料庫從備份還原之後，序號會重複。 */
+export function otherContent(headCommit: string): ApprovalError {
+	return new ApprovalError('approval.stale', `The version you reviewed (${headCommit}) is not this change set at its current write sequence, for example because the database was restored from a backup after you read it; read the change set again, review the current version and approve again (23 §3, D182).`)
+}
+
 function approvalOf(row: ChangeSetApprovalsTable, roles: readonly Readonly<{ roleId: string; roleName: string }>[]): StoredApproval {
 	return Object.freeze({
 		id: row.id,

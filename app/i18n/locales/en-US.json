@@ -397,7 +397,7 @@
       "backup_not_found": "There is no backup of this change set on the remote.",
       "backup_invalid": "This backup cannot be restored: its records are incomplete or its target branch is not allowed.",
       "exists": "This change set already exists here, so its backup is not restored again.",
-      "git_failed": "A Git operation failed. The change set did not change; try again.",
+      "git_failed": "A Git operation failed, and the change set may already have changed. Look at its current state before you try again.",
       "local_configuration": "The server cannot use this change set's files: they belong to another user or cannot be read. Nothing was moved or deleted. Ask the platform operator to fix the owner or permissions of the data directory.",
       "unavailable": "The change set's Git data is missing. It is restored from its remote backup after the next fetch, or once the merge result is known if that is still unknown.",
       "no_conflict": "This resource has no conflict in the change set.",

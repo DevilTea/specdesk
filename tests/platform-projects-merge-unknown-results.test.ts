@@ -373,6 +373,11 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 			return { fetched: false, reason: 'closed' }
 		} })
 		expect(await refusal(closing.merges.merge(h.projectId, id, h.admin))).toMatchObject({ code: 'merge.result_unknown' })
+		// 已經停下來之後才按（服務關閉中、封存中）。
+		expect(await refusal(closing.merges.merge(h.projectId, id, h.admin))).toMatchObject({ code: 'merge.result_unknown' })
+		const archiving = h.makeMerges()
+		archiving.stopMerges(h.projectId)
+		expect(await refusal(archiving.merge(h.projectId, id, h.admin))).toMatchObject({ code: 'merge.result_unknown' })
 		expect((await store.get(h.projectId, id))!.mergePending).toMatchObject({ commit: pending.commit })
 		expect(await quietly(() => h.merges.merge(h.projectId, id, h.admin))).toMatchObject({ commit: pending.commit, recovered: true })
 		expect(mergesOf(h.remote, id)).toEqual([pending.commit])

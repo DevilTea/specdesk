@@ -672,7 +672,7 @@ describe('change set actions (23 §3, D182, D212)', () => {
 			const before = detailReads
 			await page.locator('[data-approve]').click()
 			await expect.poll(() => approvals.length, { timeout: 4_000 }).toBe(1)
-			expect(approvals[0]).toMatchObject({ writeSequence: 3, targetGeneration: 0 })
+			expect(approvals[0]).toMatchObject({ writeSequence: 3, targetGeneration: 0, headCommit: detail.headCommit })
 			// 被拒絕之後重新讀。
 			await expect.poll(() => detailReads, { timeout: 4_000 }).toBeGreaterThan(before)
 			// 詳細資料已經是新的版本、核准區還是舊的（寫入 3）：不送出，重新讀並提醒。
