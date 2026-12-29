@@ -26,16 +26,18 @@ function wrong(kind: string, answer: string, { counter, open, lost }: Verdict, r
 /** 從 60 開始：只放一個的那一段把「別的主體有沒有建立過不知道」改壞時，這 12 份裡抓得到（種子 62）。 */
 const FIRST = Number(process.env.SPECDESK_TEST_SEED ?? 60)
 const COUNT = Number(process.env.SPECDESK_TEST_COUNT ?? 12)
+/** 主張說的那一種只間接影響別人的形狀，編號也可能是整數。 */
+const LINKED = Number(process.env.SPECDESK_TEST_LINKED ?? 8)
 
 describe('好幾個主體的隨機規格不說錯', () => {
-	it(`種子 ${FIRST} 開始的 ${COUNT} 份`, async () => {
+	it.each([[COUNT, false], [LINKED, true]] as const)(`種子 ${FIRST} 開始的 %i 份，間接影響：%s`, async (total, linked) => {
 		const found: string[] = []
 		const short = new Set<string>()
 		let concluded = 0
 		let all = 0
-		for (let seed = FIRST; seed < FIRST + COUNT; seed++) {
-			const spec = randomSubjects(rng(seed))
-			const other = randomSubjects(rng(seed), rng(seed + 1_000_000))
+		for (let seed = FIRST; seed < FIRST + total; seed++) {
+			const spec = randomSubjects(rng(seed), undefined, 5, linked)
+			const other = randomSubjects(rng(seed), rng(seed + 1_000_000), 5, linked)
 			const spaces: ClaimSpace[] = []
 			for (const { operations, claims } of [spec, other]) spaces.push(await claimSpace(cleanup, operations, Object.fromEntries(claims.map((claim, index) => [`c${index}`, claim.json]))))
 			const verdicts = spec.verdicts()
@@ -54,7 +56,7 @@ describe('好幾個主體的隨機規格不說錯', () => {
 			}
 		}
 		expect(found).toEqual([])
-		expect([...short].slice(0, Math.floor(COUNT / 20))).toEqual([...short])
+		expect([...short].slice(0, Math.floor(total / 20))).toEqual([...short])
 		// 量過的大約八成有結論。
 		expect(concluded / all).toBeGreaterThan(0.6)
 	})

@@ -9,6 +9,8 @@ import { cmp, effect, failure, int, type Json, lamp, lit, noun, operation, outco
  *
  * 形狀：一個主體的操作改整個系統的數，別的主體的條件讀它；好幾個主體都做過才會錯；一個操作同時改兩種主體；建立時順便改別的。`style` 給同一份規格換一種寫法（公式、Predicate、`definedBy`、決策表、拆成兩個操作），
  * 意思不變，答案也要一樣。
+ *
+ * `linked` 換成主張說的那一種只**間接**影響別人的形狀：建立別種主體要它同意，或環境事件的條件讀它；編號也可能是整數，操作另外有沒有人讀的別種型別的參數。
  */
 type Kind = Readonly<{
 	/** 指出它的名詞；沒有的是沒有寫 `per` 的 Lifecycle。 */
@@ -20,6 +22,8 @@ type Kind = Readonly<{
 	only: readonly string[] | undefined
 	/** 編號由系統挑新的，不是傳進來的。 */
 	fresh: boolean
+	/** 編號是整數；規格裡寫出來的那一個是 7。 */
+	integer: boolean
 	flag: string
 	count: string
 	/** 每一個各自一份、由外面決定的值；沒有寫起始值。 */
@@ -42,6 +46,9 @@ export type SubjectClaim = Readonly<{ kind: string; json: Json; main: Condition;
 export type SubjectSpec = Readonly<{ operations: readonly SemanticOperation[]; claims: readonly SubjectClaim[]; verdicts: () => readonly Verdict[] }>
 
 const COMPARE: Readonly<Record<string, (left: number, right: number) => boolean>> = { eq: (a, b) => a === b, neq: (a, b) => a !== b, lt: (a, b) => a < b, lte: (a, b) => a <= b, gt: (a, b) => a > b, gte: (a, b) => a >= b }
+/** 一份 Lifecycle 的 `turnOn` 要符合的條件，讀某一種主體；`life` 是哪一種主體的，沒有的是整個系統的 `job`。 */
+type Guard = Readonly<{ life: number | undefined; holds: Holds }>
+
 /** 主張說的那一個叫 `M`，其他的可以互換；`A` 是規格裡寫出來的。 */
 const MINE = 'M'
 const OTHERS = ['x', 'y', 'z']
@@ -50,22 +57,23 @@ const FAR = 9
 const FAR_OWN = 4
 const COUNT_MAX = 2
 
-export function randomSubjects({ pick, n: roll, chance }: Rng, style?: Rng, count = 5): SubjectSpec {
+export function randomSubjects({ pick, n: roll, chance }: Rng, style?: Rng, count = 5, linked = false): SubjectSpec {
 	const kindOf = (index: number, named: boolean): Kind => {
 		const only = named && chance(0.35) ? ['A', 'B'] : undefined
 		const lifecycle = `life${index}`
 		const id = named ? `who${index}` : undefined
-		const made = chance(0.6)
-		return { noun: id, lifecycle, per: { per: id === undefined ? { lifecycleId: `tmp:${lifecycle}` } : { nounId: `tmp:${id}` } }, made, only, fresh: made && named && !only && chance(0.4), level: chance(0.25) ? `k${index}` : undefined, outside: pick(['fixed', 'free'] as const), flag: `m${index}`, count: `t${index}` }
+		const made = linked && index === 1 ? true : chance(0.6)
+		const integer = linked && named && !only && chance(0.6)
+		return { noun: id, lifecycle, per: { per: id === undefined ? { lifecycleId: `tmp:${lifecycle}` } : { nounId: `tmp:${id}` } }, made, only, fresh: made && named && !only && chance(0.4), integer, level: chance(0.25) ? `k${index}` : undefined, outside: pick(['fixed', 'free'] as const), flag: `m${index}`, count: `t${index}` }
 	}
-	const pairs = chance(0.35)
-	const kinds = pairs ? [kindOf(0, true), kindOf(1, true)] : [kindOf(0, chance(0.55))]
+	const pairs = linked ? chance(0.7) : chance(0.35)
+	const kinds = pairs ? [kindOf(0, true), kindOf(1, true)] : [kindOf(0, linked || chance(0.55))]
 	/** 存下來的名字：最後一個做事的是誰。 */
 	const last = kinds[0]!.noun !== undefined && kinds[0]!.only === undefined && chance(0.35)
 	/** 自己的次數有沒有寫上限；沒有的照檢查的上限看。 */
 	const capped = chance(0.5)
 	const nonnegative = capped && chance(0.5)
-	const sys: Record<string, number | boolean | string> = { a: 0, g: false, ...(chance(0.4) ? { b: roll(2) } : {}), ...(last ? { last: 'A' } : {}) }
+	const sys: Record<string, number | boolean | string> = { a: 0, g: false, ...(chance(0.4) ? { b: roll(2) } : {}), ...(last ? { last: 'A' } : {}), ...(linked ? { job: false } : {}) }
 	const written: SemanticOperation[] = []
 
 	const own = (name: string): number | undefined => {
@@ -156,8 +164,31 @@ export function randomSubjects({ pick, n: roll, chance }: Rng, style?: Rng, coun
 	const every = kinds.map((_, at) => at)
 	const [first] = kinds
 	const [on, off] = [truth(first!.flag), no(truth(first!.flag))]
-	const shape = roll(7)
-	if (shape === 0) {
+	const shape = linked ? 7 : roll(7)
+	const guards: Guard[] = []
+	/** 這種形狀要問的：別人留下來的事，和主張說的那一個有沒有做過。 */
+	const wanted: Holds[] = []
+	const job: Holds = { json: { state: { lifecycleId: 'tmp:job' }, in: ['on'] }, value: ({ world }) => world.sys.job === true, kinds: [] }
+	if (linked) {
+		ops.push(op('allow', [0], chance(0.3) ? [condition([0])] : [], [flip(first!.flag, true), ...(chance(0.3) ? [inc(first!.count, 1)] : [])]))
+		if (pairs && chance(0.6)) {
+			// 建立第二種要第一種同意，只有第二種做的事看得到。
+			ops.push(op('make1', [0, 1], [on], chance(0.3) ? changes([1]).filter(item => item.kind === undefined) : [], 1), op('drive', [1], chance(0.3) ? [no(truth(kinds[1]!.flag))] : [], [flip('g', true), ...(chance(0.5) ? [flip(kinds[1]!.flag, true)] : [])]))
+			wanted.push(either(no(truth('g')), on))
+		}
+		else {
+			const life = pairs && chance(0.5) ? 1 : undefined
+			const guard = chance(0.7) ? on : condition([0])
+			guards.push({ life, holds: guard })
+			const lit: Holds = life === undefined ? job : { json: { state: { lifecycleId: `tmp:${kinds[1]!.lifecycle}` }, in: ['on'] }, value: scope => oneOf(scope, 1).on, kinds: [1] }
+			if (chance(0.5)) {
+				ops.push(op('drive', life === undefined ? [] : [1], [lit], [flip('g', true)]))
+				wanted.push(either(no(truth('g')), on))
+			}
+			else wanted.push(either(no(lit), on))
+		}
+	}
+	else if (shape === 0) {
 		// 「開著的有幾個」：關掉的時候要知道那一個開著。
 		ops.push(op('open', [0], [off], [flip(first!.flag, true), inc('a', 1)]), op('close', [0], chance(0.8) ? [on] : [], [flip(first!.flag, false), inc('a', -1)]))
 	}
@@ -173,7 +204,7 @@ export function randomSubjects({ pick, n: roll, chance }: Rng, style?: Rng, coun
 		// 一個操作同時改兩種主體：第二種被用過幾次，看別的第一種做了什麼。
 		ops.push(op('ship', [0, 1], [both(off, compared('lt', read(kinds[1]!.count), literal(1 + roll(2))))], [flip(first!.flag, true), inc(kinds[1]!.count, 1)]), op('back', [0, 1], [on], [flip(first!.flag, false), chance(0.5) ? inc(kinds[1]!.count, -1) : flip(kinds[1]!.flag, true)]))
 	}
-	while (ops.length < 2 + roll(2)) {
+	while (ops.length < (linked ? 1 : 2) + roll(2)) {
 		const seen = every.filter(() => chance(0.7))
 		const q = chance(0.15)
 		const when = chance(0.8) ? [condition(seen, q), ...(chance(0.25) ? [condition(seen, q)] : [])] : []
@@ -181,11 +212,13 @@ export function randomSubjects({ pick, n: roll, chance }: Rng, style?: Rng, coun
 		// 有些不是傳進來的，是這個結果挑已經有的那一個。
 		ops.push({ ...next, pick: next.named.length === 1 && next.touches.length === 1 && kinds[next.touches[0]!]!.only !== undefined && chance(0.4) })
 	}
-	for (const [at, kind] of kinds.entries()) if (kind.made) {
+	for (const [at, kind] of kinds.entries()) if (kind.made && !ops.some(item => item.creates === at)) {
 		const others = pairs && chance(0.4) ? [1 - at] : []
 		// 建立時讀到的是新的那一個，條件只讀別的。
 		ops.push(op(`make${at}`, [at, ...others], chance(0.4) ? [condition(others)] : [], changes(others), at))
 	}
+	// 沒有操作會改的名詞不能寫 `per`（17 §1.1），引擎當成不屬於誰：每一個自己的都要有操作改到。
+	for (const [at, { flag, count }] of kinds.entries()) for (const name of [flag, count]) if (!ops.some(item => item.done.some(change => change.name === name))) ops.push(op(`set${name}`, [at], [], [name === flag ? flip(name, true) : set(name, literal(1))]))
 
 	// ---- 主張 ----
 	const quiet = chance(0.5)
@@ -199,7 +232,7 @@ export function randomSubjects({ pick, n: roll, chance }: Rng, style?: Rng, coun
 		const term = condition(seen)
 		return { kinds: term.kinds, asks: undefined, json: term.json, holds: (world, who) => term.value({ world, who, q: 0 }) }
 	}
-	const claims = Array.from({ length: count }, (): SubjectClaim => {
+	const claims = Array.from({ length: count }, (_, at): SubjectClaim => {
 		// `for` 沒有列的名字，主張裡讀不到。
 		const seen = every.filter(() => chance(0.45))
 		const plain = (): Condition => {
@@ -208,12 +241,13 @@ export function randomSubjects({ pick, n: roll, chance }: Rng, style?: Rng, coun
 				if (!JSON.stringify(found.json).includes('"who')) return found
 			}
 		}
-		const claimed = pick(['invariant', 'invariant', 'invariant', 'reachability', 'recoverability', 'absence'])
+		const claimed = at < wanted.length ? 'invariant' : pick(['invariant', 'invariant', 'invariant', 'reachability', 'recoverability', 'absence'])
 		/** 一開始就看得出答案的主張沒有意思：換一個。 */
 		const start: World = { sys, ones: kinds.map(({ only }) => (only ?? [MINE]).map(name => ({ name, flag: false, count: 0, on: false, level: false }))) }
 		const obvious = ({ asks, holds }: Condition) => asks === undefined && holds(start, kinds.map(({ only }) => only?.[0] ?? MINE), undefined, []) === (claimed !== 'invariant')
-		let main = plain()
-		for (let tries = 0; tries < 8 && obvious(main); tries++) main = plain()
+		const direct = wanted[at]
+		let main: Condition = direct ? { kinds: direct.kinds, asks: undefined, json: direct.json, holds: (world, who) => direct.value({ world, who, q: 0 }) } : plain()
+		for (let tries = 0; !direct && tries < 8 && obvious(main); tries++) main = plain()
 		const when = claimed === 'absence' || (claimed === 'recoverability' && chance(0.6)) ? plain() : undefined
 		const until = claimed === 'absence' && chance(0.4) ? plain() : undefined
 		const parts = [main, when, until].flatMap(item => item ?? [])
@@ -226,20 +260,34 @@ export function randomSubjects({ pick, n: roll, chance }: Rng, style?: Rng, coun
 	/** 沒有主張問剛做的事時，「甲或乙」的操作也可以拆成兩個。 */
 	const split = (item: Op): readonly Op[] => style && quiet && item.creates === undefined && item.when.length === 2 && style.chance(0.7) ? item.when.map((when, at) => ({ ...item, key: `${item.key}${'xy'[at]}`, when: [when] })) : [item]
 	const setOf = (items: readonly Change[]): Json => Object.fromEntries(items.map(item => [item.name, item.to.json]))
+	/** 沒有人讀的參數，型別和編號不一樣。 */
+	const extra: Json = linked ? pick([{ type: 'enum', values: [{ value: 'P' }, { value: 'Q' }] }, TEXT, { type: 'instant' }, { type: 'decimal', scale: 1 }]) : {}
+	const asking = new Set(linked ? ops.filter(() => chance(0.4)).map(item => item.key) : [])
+	const typeOf = ({ only, integer }: Kind): Json => only ? { type: 'enum', values: only.map(value => ({ value })) } : integer ? { type: 'integer', min: '1' } : TEXT
 	const operations: SemanticOperation[] = [
 		noun('q', { type: 'integer', min: '0', max: '2' }),
-		...kinds.flatMap(({ noun: id, lifecycle, per, only, flag, count, level, outside }) => [
-			...(id === undefined ? [lamp(lifecycle)] : [noun(id, only ? { type: 'enum', values: only.map(value => ({ value })) } : TEXT), lamp(lifecycle, per)]),
+		...(linked ? [noun('extra', extra), lamp('job', SYSTEM), ...guards.flatMap(({ life, holds }, at) => {
+			const [name, lifecycleId] = [`guard${at}`, `tmp:${life === undefined ? 'job' : kinds[life]!.lifecycle}`]
+			return [
+				rule(`tmp:${name}`, { expression: { predicates: { [name]: { predicate: holds.json } } } }),
+				rule(`tmp:${name}t`, { anchors: [{ lifecycleId, kind: 'condition', event: 'turnOn' }], decisionTable: { key: `${name}t`, inputs: [name], outputs: [{ key: 'ok', type: { type: 'boolean' } }], hitPolicy: 'unique', rules: [{ key: 'on', when: { [name]: true }, then: { ok: true } }, { key: 'off', when: { [name]: false }, then: { ok: false } }], guards: [{ event: 'turnOn', output: 'ok', values: [true] }] } }),
+			]
+		})] : []),
+		...kinds.flatMap((kind) => {
+			const { noun: id, lifecycle, per, flag, count, level, outside } = kind
+			return [
+			...(id === undefined ? [lamp(lifecycle)] : [noun(id, typeOf(kind)), lamp(lifecycle, per)]),
 			noun(flag, { type: 'boolean' }, { ...per, initial: false }), noun(count, { type: 'integer', ...(capped ? { min: '0', max: String(COUNT_MAX) } : {}) }, { ...per, initial: '0' }),
 			...(level === undefined ? [] : [noun(level, { type: 'boolean' }, { ...per, outside })]),
-		]),
-		...Object.entries(sys).map(([name, value]) => noun(name, typeof value === 'number' ? { type: 'integer', ...(nonnegative ? { min: '0' } : {}) } : typeof value === 'string' ? TEXT : { type: 'boolean' }, { ...SYSTEM, initial: typeof value === 'number' ? String(value) : value })),
+			]
+		}),
+		...Object.entries(sys).filter(([name]) => name !== 'job').map(([name, value]) => noun(name, typeof value === 'number' ? { type: 'integer', ...(nonnegative ? { min: '0' } : {}) } : typeof value === 'string' ? typeOf(first!) : { type: 'boolean' }, { ...SYSTEM, initial: typeof value === 'number' ? String(value) : typeof value === 'string' && first!.integer ? '7' : value })),
 		...ops.flatMap(split).flatMap(({ key, named, q, when, done, creates, pick: picks }) => {
 			const chosen = named.filter(at => (picks && creates === undefined) || (creates === at && kinds[at]!.fresh))
 			const kind = creates === undefined ? undefined : kinds[creates]!
 			const condition = when.length === 0 ? undefined : when.length === 1 ? when[0]!.json : any(...when.map(item => item.json))
 			return [
-				operation(key, [...(kind?.noun === undefined || kind.fresh ? [] : [failure('taken')]), ...(condition ? [failure('refused')] : []), outcome('done', { changes: done.map(item => item.name), ...(chosen.length > 0 ? { choices: chosen.map(at => creates === undefined ? kinds[at]!.noun! : { noun: kinds[at]!.noun!, fresh: true }) } : {}), ...(kind ? { creates: `tmp:${kind.lifecycle}`, ...(kind.noun === undefined || kind.fresh ? {} : { whenExists: 'taken' }) } : {}) })], [...named.filter(at => !chosen.includes(at)).map(at => kinds[at]!.noun!), ...(q ? ['q'] : [])]),
+				operation(key, [...(kind?.noun === undefined || kind.fresh ? [] : [failure('taken')]), ...(condition ? [failure('refused')] : []), outcome('done', { changes: done.map(item => item.name), ...(chosen.length > 0 ? { choices: chosen.map(at => creates === undefined ? kinds[at]!.noun! : { noun: kinds[at]!.noun!, fresh: true }) } : {}), ...(kind ? { creates: `tmp:${kind.lifecycle}`, ...(kind.noun === undefined || kind.fresh ? {} : { whenExists: 'taken' }) } : {}) })], [...named.filter(at => !chosen.includes(at)).map(at => kinds[at]!.noun!), ...(q ? ['q'] : []), ...(asking.has(key.replace(/[xy]$/u, '')) ? ['extra'] : [])]),
 				...(done.length > 0 ? [effect(`tmp:${key}Done`, key, 'done', setOf(done))] : []),
 				...(condition ? [predicated('condition', `tmp:${key}When`, key, 'refused', condition)] : []),
 			]
@@ -321,7 +369,14 @@ export function randomSubjects({ pick, n: roll, chance }: Rng, style?: Rng, coun
 				else nodes[at]!.next.push(put(next, by))
 			}
 			if (step) nodes[at]!.next.push(put(world, undefined))
-			if (JSON.stringify(operations).includes('"state"') || claims.some(claim => JSON.stringify(claim.json).includes('"state"'))) for (const [kind, all] of world.ones.entries()) for (const one of all) add({ ...world, ones: world.ones.map((own, index) => index === kind ? own.map(item => item === one ? { ...one, on: !one.on } : item) : own) }, undefined)
+			if (JSON.stringify(operations).includes('"state"') || claims.some(claim => JSON.stringify(claim.json).includes('"state"'))) {
+				/** 開得了：條件讀到的那一種，有哪一個符合都可以；讀到的就是自己那一種時，看的是自己。 */
+				const opens = (life: number | undefined, self: string | undefined) => guards.filter(item => item.life === life).every(({ holds }) => holds.kinds.length === 0
+					? holds.value({ world, who: [], q: 0 })
+					: world.ones[0]!.some(one => (life !== 0 || one.name === self) && holds.value({ world, who: [one.name], q: 0 })))
+				for (const [kind, all] of world.ones.entries()) for (const one of all) if (one.on || opens(kind, one.name)) add({ ...world, ones: world.ones.map((own, index) => index === kind ? own.map(item => item === one ? { ...one, on: !one.on } : item) : own) }, undefined)
+				if (linked && (world.sys.job === true || opens(undefined, undefined))) add({ ...world, sys: { ...world.sys, job: world.sys.job !== true } }, undefined)
+			}
 			for (const [kind, all] of world.ones.entries()) if (kinds[kind]!.level !== undefined && kinds[kind]!.outside === 'free') for (const one of all) add({ ...world, ones: world.ones.map((own, index) => index === kind ? own.map(item => item === one ? { ...one, level: !one.level } : item) : own) }, undefined)
 			for (const item of ops) for (const q of item.q ? [0, 1, 2] : [0]) {
 				/** 每一種碰到的主體是哪一個；指得出名字、還沒有的，只有要建立它的操作可以給。 */
@@ -333,7 +388,7 @@ export function randomSubjects({ pick, n: roll, chance }: Rng, style?: Rng, coun
 					const fresh = free.filter(name => last || !OTHERS.includes(name) || name === free.find(other => OTHERS.includes(other)))
 					if (item.creates === kind && free.length === 0 && kinds[kind]!.only === undefined) open = true
 					// 新編號不會是規格裡寫出來的。
-					const options = item.creates === kind ? kinds[kind]!.noun === undefined ? fresh : kinds[kind]!.fresh ? fresh.filter(name => name !== 'A') : [...here, ...fresh] : item.touches.includes(kind) ? here : names[kind]!
+					const options = item.creates === kind ? kinds[kind]!.noun === undefined ? fresh : kinds[kind]!.fresh ? fresh.filter(name => name !== 'A' || kinds[kind]!.integer) : [...here, ...fresh] : item.touches.includes(kind) ? here : names[kind]!
 					calls = calls.flatMap(who => options.map(name => who.map((old, index) => index === kind ? name : old)))
 				}
 				for (const who of calls) {

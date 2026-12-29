@@ -29,9 +29,12 @@ export type NameGroup = Readonly<{
 	/** 編號是整數：不同種類之間當成不會重複（D559）。 */
 	integers: boolean
 	generic: (index: number) => string
-	/** 可以互換的名字是第幾個；不是的是 undefined。 */
+	/** 可以互換的名字是第幾個；不是的是 undefined。整數的編號和一般的數長得一樣，只能拿這一組的地方放的值來問。 */
 	indexOf: (value: unknown) => number | undefined
 }>
+
+/** 一個名詞裡，哪些地方放的是整數的編號（{@link NameGroup}）：這個值本身，或它的欄位（編譯後的名稱）。清單和 `set` 的每一個元素都一樣。 */
+export type NamePlaces = Readonly<{ group?: NameGroup | undefined; fields?: ReadonlyMap<string, NamePlaces> | undefined }>
 
 /** 會自己加減的一個數看到多少為止；`up`、`down` 是一次最多加減多少，看不出來時是 undefined；`type` 是型別自己寫的上下限。 */
 export type Bound = Readonly<{ min: Rational; max: Rational; up: Rational | undefined; down: Rational | undefined; place: Place; type: ReturnType<typeof boundsOf> }>
@@ -42,6 +45,8 @@ export type Values = Readonly<{
 	domain: (noun: string) => Domain
 	group: (place: Place | string) => NameGroup | undefined
 	groups: readonly NameGroup[]
+	/** 這個名詞裡放整數編號的地方；沒有的是 undefined。 */
+	numbered: (noun: string) => NamePlaces | undefined
 	/** 規格裡寫出來、合這個名詞的型別的名字。 */
 	written: (noun: string) => readonly string[]
 	/** 整個執行中不變的名詞的值。 */
@@ -325,6 +330,7 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 
 	const members = new Map<string, string[]>()
 	for (const key of parentOf.keys()) members.set(root(key), [...members.get(root(key)) ?? [], key])
+	const everyText = new Set([...texts.values()].flatMap(own => [...own]))
 	const groups: NameGroup[] = []
 	const groupAt = new Map<string, NameGroup>()
 	const unsupported = new Set(odd)
@@ -346,7 +352,8 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 		const edges = types.flatMap(type => type?.type === 'integer' ? [type.min, type.max] : []).flatMap(item => numberOf(item) ?? [])
 		const far = (downward ? smallest([...numbers, ...edges])! : largest([...numbers, ...edges])!)
 		const base = far.top / far.bottom + (downward ? -1000n : 1000n) * BigInt(index)
-		const prefix = Array.from({ length: taken.size + 1 }, (_, at) => `n${index}${'x'.repeat(at)}_`).find(item => ![...taken].some(text => text.startsWith(item)))!
+		// 不和寫出來的任何一個文字撞到，不管是哪一組的：文字的名字不看放在哪裡就認得。
+		const prefix = Array.from({ length: everyText.size + 1 }, (_, at) => `n${index}${'x'.repeat(at)}_`).find(item => ![...everyText].some(text => text.startsWith(item)))!
 		const generic = (at: number) => integers ? String(downward ? base - BigInt(at) : base + BigInt(at)) : `${prefix}${at}`
 		const group: NameGroup = {
 			index,
@@ -357,6 +364,7 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 			indexOf: (value) => {
 				if (typeof value !== 'string' || taken.has(value)) return undefined
 				if (!integers) return value.startsWith(prefix) ? Number(value.slice(prefix.length)) : undefined
+				if (!/^-?\d+$/.test(value)) return undefined
 				const at = downward ? base - BigInt(value) : BigInt(value) - base
 				return at >= 0n && at < 1000n ? Number(at) : undefined
 			},
@@ -365,6 +373,24 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 		for (const key of keys) groupAt.set(key, group)
 	}
 	const group: Values['group'] = place => groupAt.get(typeof place === 'string' ? place : placeKey(place))
+
+	const placesOf = new Map<string, NamePlaces | undefined>()
+	const numberedAt = (place: Place): NamePlaces | undefined => {
+		const { type } = place
+		if (type?.type === 'list' || type?.type === 'record') {
+			const fields = new Map(type.fields.flatMap((field) => {
+				const own = numberedAt({ noun: place.noun, fields: [...place.fields, field.id], type: field.type })
+				return own ? [[compiledName(field.id), own] as const] : []
+			}))
+			return fields.size > 0 ? { fields } : undefined
+		}
+		const own = group(place)
+		return own?.integers ? { group: own } : undefined
+	}
+	const numbered: Values['numbered'] = (noun) => {
+		if (!placesOf.has(noun)) placesOf.set(noun, groups.some(item => item.integers) ? numberedAt(nounPlace(world, noun)) : undefined)
+		return placesOf.get(noun)
+	}
 
 	const written: Values['written'] = (noun) => {
 		const type = fieldValueType(world.noun(noun)?.type as StoredFieldType | undefined, world.lists)
@@ -488,7 +514,7 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 		const min = smallest([plus(smallest([ZERO, ...against, ...start])!, times(minusBy, whole(-2))), ...direct.map(item => plus(item, minus(minusBy)))])!
 		bounds.set(key, { min, max, up, down, place, type: boundsOf(place.type) })
 	}
-	return { domain, group, groups, written, constant, initial, bounds, linear, settled, unsupported: [...unsupported].sort() }
+	return { domain, group, groups, numbered, written, constant, initial, bounds, linear, settled, unsupported: [...unsupported].sort() }
 }
 
 const isGiven = (source: Source, place: Place): boolean => source.context.given.has(place.noun) && place.fields.length === 0

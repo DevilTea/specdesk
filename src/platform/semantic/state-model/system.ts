@@ -10,7 +10,7 @@ import { fireEvents, firstUnavailable } from '../operation-lifecycle'
 import type { ClaimConditions, Happened } from './conditions'
 import type { Evaluator } from './evaluate'
 import { hasUnknown, reachOf, unknownReads, type Moment } from './moment'
-import { normalise, textOf, type One, type Renaming } from './names'
+import { nameKey, nameOf, normalise, textOf, type One, type Renaming } from './names'
 import { numberOf, order, whole, type Rational } from './numbers'
 import { operationParts, type EnvironmentEvent, type OperationParts } from './parts'
 import { distinctReasons, reasonText, type Reason } from './reasons'
@@ -201,7 +201,8 @@ export function stateSystem({ world, relevant, values, stepper, evaluator, condi
 	const mayPick = (state: State, noun: string, group: NameGroup, taken: readonly unknown[]): (value: string) => boolean => {
 		const present = new Set([...identities.flatMap(place => storedAt(state, place.noun).flatMap(value => valuesAt(value, place.fields))), ...[...state.others].filter(([subject]) => created(subject)).flatMap(([, all]) => all.map(one => one.name)), ...[...state.exists].filter(([subject, value]) => value !== false && created(subject)).map(([subject, value]) => about.has(subject) ? asked.names.get(subject) : value)])
 		const written = new Set(values.written(noun))
-		return value => (!group.reserved.includes(value) || (group.integers && written.has(value))) && !present.has(value) && !dated.has(value) && !state.picked.includes(value) && !taken.includes(value)
+		const gone = new Set(state.picked.map(nameOf))
+		return value => (!group.reserved.includes(value) || (group.integers && written.has(value))) && !present.has(value) && !dated.has(value) && !gone.has(value) && !taken.includes(value)
 	}
 	/** 沒有放進來的主體可能存著的識別值：別的名字挑不挑得到就不一定。 */
 	const hidden = (group: NameGroup): readonly string[] => crowd.placed ? [] : [...new Set(identities.filter(place => group.stored.some(item => item.noun === place.noun && textOf(item.fields) === textOf(place.fields)) && crowded(subjectOf(place.noun) ?? '')).map(place => place.noun))].sort()
@@ -211,9 +212,9 @@ export function stateSystem({ world, relevant, values, stepper, evaluator, condi
 		const sure = hidden(group).length === 0
 		return [...known.filter(mayPick(state, noun, group, taken)).map(value => ({ value, sure })), { value: next, sure: true }]
 	}
-	const pickedBy = (state: State, { outcomes }: OperationParts, outcome: string | undefined, picked: ReadonlyMap<string, unknown>, others: readonly unknown[]): readonly string[] => {
-		const found = (outcomes.find(item => item.outcome.id === outcome)?.outcome.choices ?? []).flatMap(({ noun, fresh }) => fresh && values.group(noun) ? [picked.get(noun)] : [])
-		const names = [...found, ...others].filter(value => typeof value === 'string')
+	const pickedBy = (state: State, { outcomes }: OperationParts, outcome: string | undefined, picked: ReadonlyMap<string, unknown>, others: readonly (readonly [group: NameGroup | undefined, value: unknown])[]): readonly string[] => {
+		const found = (outcomes.find(item => item.outcome.id === outcome)?.outcome.choices ?? []).flatMap(({ noun, fresh }) => fresh && values.group(noun) ? [[values.group(noun), picked.get(noun)] as const] : [])
+		const names = [...found, ...others].flatMap(([group, value]) => typeof value === 'string' ? [nameKey(group, value)] : [])
 		return names.length === 0 ? state.picked : [...new Set([...state.picked, ...names])].sort()
 	}
 	/** 一個值可以給哪些。 */
@@ -274,7 +275,7 @@ export function stateSystem({ world, relevant, values, stepper, evaluator, condi
 
 	const settle = (state: State): Readonly<{ state: State; names: Renaming }> => {
 		if (plain) return { state, names: EMPTY }
-		const { exists, nouns, picked, others, names } = normalise(world, values.groups, state)
+		const { exists, nouns, picked, others, names } = normalise(world, values, state)
 		return { state: { ...state, exists, nouns, picked, others }, names }
 	}
 	const keyOf = ({ exists, nouns, lifecycles: at, picked, others, happened }: State): string => textOf([[...exists.values()], picked, base.nouns.map(noun => nouns.get(noun)), base.lifecycles.map(id => at.get(id)), kinds.map(kind => (others.get(kind) ?? []).map(one => [one.name, nounsOf.get(kind)!.map(noun => one.nouns.get(noun)), [...one.lifecycles.values()]])), happened ? [happened.truths, happened.unclear] : null])
@@ -504,7 +505,7 @@ export function stateSystem({ world, relevant, values, stepper, evaluator, condi
 			const { state: done, written, dropped } = write(state, seats, step, makes, born === undefined ? undefined : { subject: born, name: named(born) ? given.get(born) : undefined })
 			for (const [noun, value] of written) if (hasUnknown(value)) because(noun, step.why.get(noun) ?? [])
 			/** 沒有放進來的那一個主體用掉的名字：它叫什麼，和它的清單的識別值。 */
-			const used = [...born !== undefined && !ours && named(born) && !(crowd.placed && crowded(born)) ? [given.get(born)] : [], ...dropped.flatMap(([noun, value]) => identities.filter(place => place.noun === noun).flatMap(place => valuesAt(value, place.fields)))]
+			const used = [...born !== undefined && !ours && named(born) && !(crowd.placed && crowded(born)) ? [[values.group(born), given.get(born)] as const] : [], ...dropped.flatMap(([noun, value]) => identities.filter(place => place.noun === noun).flatMap(place => valuesAt(value, place.fields).map(item => [values.group(place), item] as const)))]
 			const exists = ours ? new Map([...state.exists, [born, about.has(born) || !named(born) ? true : given.get(born) ?? true]]) : state.exists
 			const after: State = { ...done, exists, picked: pickedBy(state, parts, step.outcome, picked, used) }
 			// 剛做的事是對誰做的（17 §2〔共識：D570 (6)〕）。

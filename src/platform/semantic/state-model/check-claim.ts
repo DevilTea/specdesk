@@ -13,7 +13,7 @@ import { createEvaluator, type Evaluator } from './evaluate'
 import { factsOf, readPlaces, type Facts } from './facts'
 import type { View } from './moment'
 import { largest, minus as negated, order, over, plus, smallest, stepOf, whole, type NumericType } from './numbers'
-import { FIXED_FROM, normalise, rename, textOf } from './names'
+import { FIXED_FROM, mapNames, nameOf, NO_NAMES, normalise, rename, sameGroup, textOf, type Names, type Renaming } from './names'
 import { othersMatter } from './others'
 import { distinctReasons, reasonOf, reasonText, type Reason } from './reasons'
 import { relevantTo, type Relevant } from './relevant'
@@ -161,7 +161,7 @@ class Search {
 		this.maxTime = options.maxTime ?? MAX_TIME
 		this.maxStates = options.maxStates ?? MAX_STATES
 		this.lists = [...relevant.nouns.keys()].filter(noun => world.noun(noun)?.type?.type === 'list' && ownerOf(world, noun).kind !== 'none' && values.constant(noun) === undefined).sort()
-		this.others = othersMatter(world, relevant)
+		this.others = othersMatter(world, relevant, on.claim)
 		this.crowd = { kinds: new Set(this.others), placed: false }
 		this.mostSubjects = Math.max(MOST_SUBJECTS, options.subjects ?? 0)
 		this.until = { time: this.maxTime, states: this.maxStates }
@@ -261,12 +261,12 @@ class Search {
 		return [limits, bounds]
 	}
 
-	/** 用名詞指出來、值不照名字處理的主體，試的是哪幾個。 */
+	/** 用名詞指出來、值不照名字處理的主體，試的是哪幾個；`complete` 是全部都放得進來。種類太多、只當成一個不知道的值的（例如期間）放不完。 */
 	private namesOf(kind: string): Readonly<{ values: readonly unknown[]; complete: boolean }> | undefined {
 		const { world, values } = this.on
 		if (world.noun(kind) === undefined || values.group(kind) !== undefined) return undefined
 		const { values: names, complete } = values.domain(kind)
-		return { values: names.filter(value => value !== null), complete }
+		return { values: names.filter(value => value !== null), complete: complete && !names.includes(UNKNOWN_VALUE) }
 	}
 
 	private readonly stop = (): string | undefined => cpu() - this.started > this.until.time ? 'cpu' : undefined
@@ -342,7 +342,7 @@ class Search {
 		const few = found.answer.status === 'holds' && this.on.kind !== 'reachability' ? found.answer.limits.flatMap(limit => limit.kind === 'subjects' && limit.most < this.mostSubjects ? [limit.subject] : []) : []
 		if (few.length > 0) {
 			const next = this.walk(new Map([...rows].map(([key, most]) => [key, few.includes(key) ? most + 1 : most])), this.numbers, { again: [], larger: new Set() })
-			if (!next.spent && next.answer.status !== 'holds') found = { ...next, blocked: [...new Set([...next.blocked, ...few])] }
+			if (!next.spent) found = next.answer.status === 'holds' ? { ...found, answer: withLimits(found.answer, next.answer.limits) } : { ...next, blocked: [...new Set([...next.blocked, ...few])] }
 		}
 		return { ...found, answer: { ...found.answer, states: this.states } as ClaimAnswer }
 	}
@@ -528,48 +528,44 @@ class Search {
 		const { world, relevant, evaluator, conditions, values, kind } = this.on
 		const plain = stateSystem({ world, relevant, values, evaluator, conditions, crowd: this.crowd, asked, unread: this.unread, rows: new Map(), bounds: new Map(), stepper: createStepper(world, { nouns: new Set(relevant.nouns.keys()) }), plain: true, maxStarts: 0 })
 		const key = (state: State) => {
-			const { exists, nouns, picked, others } = normalise(world, values.groups, state)
+			const { exists, nouns, picked, others } = normalise(world, values, state)
 			return single.system.key({ ...state, exists, nouns, picked, others })
 		}
 		const used = new Map(values.groups.map(group => [group, FIXED_FROM / 2]))
 		/** 走法裡現在的名字 → 重放的名字。 */
-		let names: ReadonlyMap<string, string> = new Map()
-		const real = (value: unknown): unknown => {
-			if (typeof value === 'string' && !names.has(value)) {
-				const group = values.groups.find((item) => {
-					const index = item.indexOf(value)
-					return index !== undefined && index < FIXED_FROM / 2
-				})
-				if (group) {
-					const next = used.get(group)!
-					used.set(group, next + 1)
-					names = new Map([...names, [value, group.generic(next)]])
-				}
-			}
-			return rename(value, names)
+		let names: Renaming = new Map()
+		const real = (noun: string, value: unknown): unknown => {
+			mapNames(values, noun, value, (key, { group, index }) => {
+				if (names.has(key) || index >= FIXED_FROM / 2) return undefined
+				const next = used.get(group)!
+				used.set(group, next + 1)
+				names = new Map([...names, [key, group.generic(next)]])
+				return undefined
+			})
+			return rename(values, noun, value, names)
 		}
 		const start = trace.start.state
 		let state: State = start
 		let from: State = start
 		// 起點的名字照舊；之後新出現的才換。
-		for (const value of namesIn(start)) names = new Map([...names, [value, value]])
+		names = namesIn(values, start)
 		const steps: { label: Label; state: State }[] = []
 		const moments: State[] = [start]
 		for (const step of trace.steps) {
 			if (step.lost || step.doubts) return undefined
 			const { label } = step
 			const who = 'who' in label && label.who ? { who: mapValues(label.who, real) } : {}
-			const own: Label = label.kind === 'call' ? { ...label, ...who, params: mapValues(label.params, real), picked: mapValues(label.picked, real) } : label.kind === 'free' ? { ...label, value: real(label.value) } : { ...label, ...who }
+			const own: Label = label.kind === 'call' ? { ...label, ...who, params: mapValues(label.params, real), picked: mapValues(label.picked, real) } : label.kind === 'free' ? { ...label, value: real(label.noun, label.value) } : { ...label, ...who }
 			const wanted = single.system.key(step.state)
 			const found = plain.apply(state, own).filter(item => (item.step === undefined || item.step.doubts.length === 0) && key(item.to) === wanted)
 			// 這一步的名字怎麼換的，照走的時候再做一次；兩個一樣的主體做同一件事時，要對到同一個。
 			const matched = label.kind === 'idle' ? found.map(item => ({ to: item.to, names })) : single.apply(from, label).filter(item => single.system.key(item.to) === wanted).flatMap((renamed) => {
 				const now = new Map([...names].flatMap(([old, name]) => {
 					const own = renamed.names.get(old)
-					return own === undefined ? [] : [[own, name] as const]
+					return own === undefined ? [] : [[sameGroup(old, own), name] as const]
 				}))
-				const real = contentOf(world, step.state, now)
-				return found.filter(item => contentOf(world, item.to, new Map()) === real).map(item => ({ to: item.to, names: now }))
+				const real = contentOf(world, values, step.state, now)
+				return found.filter(item => contentOf(world, values, item.to, new Map()) === real).map(item => ({ to: item.to, names: now }))
 			})
 			const [next] = matched
 			if (!next) return undefined
@@ -723,23 +719,32 @@ const cpu = (): number => {
 const finite = (value: number | undefined): number => value === undefined || !Number.isFinite(value) ? 1 : value
 const keyOf = (rows: ReadonlyMap<string, number>): string => JSON.stringify([...rows])
 const whatKey = (what: What): string => 'operation' in what ? `${what.operation}/${what.outcome}` : `${what.lifecycle}/${what.event}`
-const mapValues = (map: ReadonlyMap<string, unknown>, change: (value: unknown) => unknown): ReadonlyMap<string, unknown> => new Map([...map].map(([key, value]) => [key, change(value)]))
+const mapValues = (map: ReadonlyMap<string, unknown>, change: (key: string, value: unknown) => unknown): ReadonlyMap<string, unknown> => new Map([...map].map(([key, value]) => [key, change(key, value)]))
 
-function namesIn({ exists, nouns, others }: State): ReadonlySet<string> {
-	const found = new Set<string>()
-	const look = (value: unknown): void => {
-		if (typeof value === 'string') found.add(value)
-		else if (Array.isArray(value)) value.forEach(look)
-		else if (typeof value === 'object' && value !== null) Object.values(value).forEach(look)
-	}
-	for (const value of [...exists.values(), ...nouns.values(), ...[...others.values()].flat().flatMap(one => [one.name, ...one.nouns.values()])]) look(value)
+/** 狀態裡的每一個名字，都照舊。 */
+function namesIn(names: Names, { exists, nouns, others }: State): Renaming {
+	const found = new Map<string, string>()
+	const look = (noun: string, value: unknown): void => void mapNames(names, noun, value, (key) => {
+		found.set(key, nameOf(key))
+		return undefined
+	})
+	for (const [noun, value] of [...exists, ...nouns, ...[...others].flatMap(([kind, all]) => all.flatMap(one => [[kind, one.name] as const, ...one.nouns]))]) look(noun, value)
 	return found
 }
 
 /** 一個狀態換了名字之後的內容；清單和主體不管順序。 */
-function contentOf(world: ExpressionWorld, { exists, nouns, others }: State, names: ReadonlyMap<string, string>): string {
-	const { exists: here, nouns: own, others: all } = normalise(world, [], { exists: mapValues(exists, value => rename(value, names)), nouns: mapValues(nouns, value => rename(value, names)), picked: [], others: new Map([...others].map(([kind, ones]) => [kind, ones.map(one => ({ ...one, name: rename(one.name, names), nouns: mapValues(one.nouns, value => rename(value, names)) }))])) })
+function contentOf(world: ExpressionWorld, values: Names, { exists, nouns, others }: State, names: Renaming): string {
+	const change = (noun: string, value: unknown) => rename(values, noun, value, names)
+	const { exists: here, nouns: own, others: all } = normalise(world, NO_NAMES, { exists: mapValues(exists, change), nouns: mapValues(nouns, change), picked: [], others: new Map([...others].map(([kind, ones]) => [kind, ones.map(one => ({ ...one, name: change(kind, one.name), nouns: mapValues(one.nouns, change) }))])) })
 	return textOf([[...here.values()], [...own.values()], [...all.values()].map(ones => ones.map(one => [one.name, [...one.nouns.values()], [...one.lifecycles.values()]]))])
+}
+
+/** 多放一個的那一次還碰到別的限定時，一起列出來：第三個主體做的事可能是被它擋住的。 */
+function withLimits(answer: ClaimAnswer, more: readonly Limit[]): ClaimAnswer {
+	if (answer.status !== 'holds') return answer
+	const placeOf = (limit: Limit): string => JSON.stringify({ ...limit, most: undefined })
+	const listed = new Set(answer.limits.map(placeOf))
+	return { ...answer, limits: [...answer.limits, ...more.filter(limit => !listed.has(placeOf(limit)))] }
 }
 
 function shown(trace: TransitionTrace<State, Label>, asked: Asked): Trace {
