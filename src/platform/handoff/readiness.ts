@@ -20,6 +20,7 @@ import type { KnownContradiction, WaiverEvaluator } from './waivers'
  * | `validate` 的診斷，`kind` 是已知矛盾 | 在範圍內的 Feature、Rule、Scenario、Lifecycle 上（見下） | `blocking`（`knownContradiction`）；有效的豁免涵蓋時改列 `advisory`，帶 `waiver` |
  * | `validate` 的診斷，`kind` 是已知矛盾 | 在只因依賴展開才帶進來、由範圍外的 Rule 持有的決策表或公式上（見下，D411、D423） | 同上 |
  * | `validate` 的診斷，`kind` 是未完成、檢查沒有完成 | 同上 | `advisory` |
+ * | `validate` 的診斷，`kind` 是檢查沒有完成 | 在依賴展開帶進來的決策表、公式、Predicate 自己的位置上，或展開的操作上（見下，D579 (3)） | `advisory` |
  * | 失效的關聯和其他的 `validate` error（B 級） | 在依賴展開帶進來的名詞上，或範圍外的 Rule 持有的展開的決策表、公式、Predicate 的位置上（見下，D486 (3)） | 同下兩列 |
  * | 探索性 assertion 的 FAIL（{@link EXPLORATORY_ASSERTION_CODE}，`kind` 是資訊） | 範圍內的 Lifecycle | `advisory`（`information`） |
  * | `validate` 的其他診斷，`kind` 是資訊 | 同上 | 不列（D276、D296） |
@@ -39,7 +40,7 @@ import type { KnownContradiction, WaiverEvaluator } from './waivers'
  *   （D362）只帶內容，持有它們的範圍外 Rule 上的診斷不列（不展開那條 Rule 的其他內容），下四點除外。
  * - **依賴鏈上範圍外的決策表**（18 §2.1〔共識：D411〕；{@link expandedDefinitionPositions}）：只因依賴展開才帶進來、由範圍外的 Rule 持有的決策表，
  *   表上的已知矛盾（位置在那條 Rule 的 `decisionTable` 底下）照範圍內的表列進 `blocking`，有效的豁免涵蓋時改列 `advisory`。只算這張表上的
- *   已知矛盾：表的未完成、檢查沒有完成，和那條 Rule 其他內容（公式、性質、錨點）上的診斷照舊不列〔推得：D411〕。豁免記在錨定那條 Rule 的
+ *   已知矛盾和檢查沒有完成的（見下）：表的未完成，和那條 Rule 其他內容（公式、性質、錨點）上的診斷不列〔推得：D411〕。豁免記在錨定那條 Rule 的
  *   留言串上（11 §7.4），所以那條 Rule 上的留言串只算記錄了這張表的豁免的：`waive`，`finding` 在 `decisionTable` 底下；沒有寫
  *   `finding` 的（涵蓋只牽涉那條 Rule 自己的全部已知矛盾，可能和表無關）現在涵蓋表上的已知矛盾才算，
  *   失效之後（綁定的 digest 改了、表改好了）就不再列；寫了 `finding` 的失效之後照列，`inEffect` 是 false。它們也列進 `decisions[]`。那條 Rule 上開著的留言串、其他的 Decision 不算（它的其他內容不在這份交接裡）〔推得：D126、D411〕。
@@ -50,12 +51,14 @@ import type { KnownContradiction, WaiverEvaluator } from './waivers'
  *   的位置（`/expression/predicates/<ID>`，`expression-sampling.ts`），也算，持有那個 Predicate 的 Rule 上的豁免照同樣的規則算；Predicate 位置上的
  *   其他診斷、性質和那條 Rule 沒有展開的公式不列〔推得：D423〕。同一條 Rule 同時持有展開的表和公式時，各個位置都算。
  * - **展開的操作上兩個 `effect` 不一致**（〔推得：D411、D423、D486 (3)、D495〕，建模擴充第 7 步）：依賴展開帶進來的操作（D463）上的 `effect.conflict`（位置在
- *   `/outcomes` 底下）比照上兩點列進 `blocking`，豁免記在那個操作的留言串上，照同樣的規則算。操作的其他診斷照舊不列。
+ *   `/outcomes` 底下）比照上兩點列進 `blocking`，豁免記在那個操作的留言串上，照同樣的規則算。操作的其他診斷不列，檢查沒有完成的除外（下一點）。
+ * - **展開的定義檢查沒有做完**（18 §2.1〔共識：D579 (3)〕；位置同 {@link expandedDefinitionErrorScope}）：決策表、公式、Predicate 自己的位置和展開的操作上，`kind` 是檢查沒有完成的診斷
+ *   列進 `advisory`，包括操作的合成檢查和事件可不可用的檢查；未完成的不列（D411）。交接不等檢查：操作的結果選不選得到（D531）沒有算完時這裡少那一筆，不會少擋的項目（`context.ts` 的 `handoffClaims`）。
  * - **展開的定義上的 B 級 error**（18 §2.1〔共識：D486 (3)〕；{@link expandedDefinitionErrorScope}）：依賴展開帶進來的名詞（說明文字 `definition` 以外的位置，D486 (4)）和範圍外的 Rule 持有的
  *   展開的決策表、公式、Predicate（它們自己的位置）上的 `validate` error，照範圍內的節點列：失效的關聯（例如 `noun.defined_by_deleted`、`noun.set_of_missing`、
  *   `expression.reference_deleted`：指到已軟刪除的定義照 D110 擋）是 `danglingLink`，其他 error（例如 `noun.defined_by_type`、循環）是 `validationError`。
  *   B 級不能豁免（D472），所以這些項目不看留言串。項目屬於持有它的節點（名詞，或持有定義的 Rule），帶 `node`；不屬於節點的診斷（只有 `file`）不會在
- *   這些位置上（D483 (5)）。已知矛盾、未完成和檢查沒有完成照上兩點。名詞的說明文字裡的引用照 18 §2.1 只列參照，指到已軟刪除的資源不擋（merge 時照
+ *   這些位置上（D483 (5)）。已知矛盾、未完成和檢查沒有完成照上面幾點。名詞的說明文字裡的引用照 18 §2.1 只列參照，指到已軟刪除的資源不擋（merge 時照
  *   D110 警告），所以名詞看型別、`definedBy`、集合的 `of`、名稱這些影響值算不算得出來的位置，不看 `/definition`〔共識：D486 (4)〕。
  * - **留言串**（27 §3，D126；D387、D391、D394）：錨定在 `pinned.resources` 的資源上（例子列的錨點算它的 Scenario）。算進來的有三種
  *   （{@link countsInHandoff}）：在長期分支的內容上開的（`changeSetId` 是 null）、屬於已經 merge、來源的 commit 包含那次 merge 的變更集的（內容在來源上，
@@ -91,7 +94,7 @@ export const EXPLORATORY_ASSERTION_CODE = 'lifecycle.assertion_failed'
 export type ReadinessFinding = Readonly<{ code: string; path: string; node?: string; file?: string }>
 
 /**
- * 交接來源上的 Workspace 設定讀不到或不合法，覆蓋缺口照預設處理的提醒（D483 (4)）。項目的 `kind` 是檢查沒有完成（照設定擋 G2 的檢查沒有做），列
+ * 交接來源上的 Workspace 設定讀不到或不合法，覆蓋缺口照預設處理的提醒（D483 (4)）。只有取用材料照這樣：正式交付（第 6 階段）遇到這一項要拒絕，不能因為 `blocking` 是空的就放行（D578 (1)）。項目的 `kind` 是檢查沒有完成（照設定擋 G2 的檢查沒有做），列
  * `advisory`；不屬於節點，`finding` 帶 `file: 'workspace.json'`、不帶 `node`（D483 (5)），`path` 是那個設定。
  */
 export const SETTINGS_UNREADABLE_CODE = 'handoff.settings_unreadable'
@@ -328,7 +331,7 @@ export type ReadinessInput = Readonly<{
 	/** `validateDerivedIndex` 的結果。 */
 	diagnostics: readonly ValidationDiagnostic[]
 	/**
-	 * 來源上的 Workspace 設定讀不到或不合法（D483 (4)）：覆蓋缺口照預設不擋 G2，`advisory` 多一項 {@link SETTINGS_UNREADABLE_CODE} 提醒；值是讀到的
+	 * 來源上的 Workspace 設定讀不到或不合法（D483 (4)）：覆蓋缺口照預設列 `advisory`，另外多一項 {@link SETTINGS_UNREADABLE_CODE} 提醒；值是讀到的
 	 * 狀態（`readAt` 的 `state`，例如 `invalid`）。設定不合法本身由 validate 在 merge 擋。
 	 */
 	settingsUnreadable?: string
@@ -359,7 +362,7 @@ export function computeHandoffReadiness(input: ReadinessInput): HandoffReadiness
 	const coverageBefore = base ? markPreExisting(coverageMatches(input.coverage), coverageMatches(base.coverage), coverageMatchKey) : []
 	const marked = (before: boolean | undefined) => before === true ? { preExisting: true as const } : {}
 	const danglingLinks: HandoffDanglingLink[] = []
-	if (input.settingsUnreadable !== undefined) advisory.push({ kind: 'checkIncomplete', finding: { code: SETTINGS_UNREADABLE_CODE, file: 'workspace.json', path: '/handoff/blockingCoverageGaps' }, message: `The Workspace settings of this source cannot be read (${input.settingsUnreadable}), so handoff.blockingCoverageGaps falls back to the default: no coverage gap blocks the handoff (20 §2, D483 (4)). Fix the settings through a change set; invalid settings also block the merge.` })
+	if (input.settingsUnreadable !== undefined) advisory.push({ kind: 'checkIncomplete', finding: { code: SETTINGS_UNREADABLE_CODE, file: 'workspace.json', path: '/handoff/blockingCoverageGaps' }, message: `The Workspace settings of this source cannot be read (${input.settingsUnreadable}), so which coverage gaps the team wants to block the handoff (handoff.blockingCoverageGaps) is not known: they are listed as advisory here, and a formal handoff from this source is refused until the settings are fixed (20 §2, D483 (4), D578). Fix them through a change set; invalid settings also block the merge.` })
 	const validation: HandoffValidationFinding[] = []
 	const seen = new Set<string>()
 	// 只合併完全一樣的（同一筆診斷從兩條路進來）：同一個位置上的兩筆不同發現（一張表的兩個缺口）訊息不同，各算一筆。
@@ -373,7 +376,7 @@ export function computeHandoffReadiness(input: ReadinessInput): HandoffReadiness
 	// 依賴鏈上範圍外的決策表（D411）和公式（D423）：持有它的 Rule 上只算記錄了這些位置上的豁免的留言串（見檔頭）。
 	const positions = expandedDefinitionPositions(input.expansion)
 	const onExpanded = (node: string, path: string, code: string): boolean => positions.get(node)?.some(at => (path === at.path || path.startsWith(`${at.path}/`)) && (at.codes === undefined || at.codes.includes(code))) === true
-	// 展開的定義上的 B 級 error（D486 (3)、(4)）：名詞算說明文字以外的位置，範圍外的 Rule 只算展開的定義自己的位置。
+	// 展開的定義上的 B 級 error（D486 (3)、(4)）和檢查沒有完成的（D579 (3)）：名詞算說明文字以外的位置，範圍外的 Rule 只算展開的定義自己的位置。
 	const errorScope = expandedDefinitionErrorScope(input.expansion)
 	const under = (path: string, at: string) => path === at || path.startsWith(`${at}/`)
 	const onExpandedDefinition = (node: string, path: string): boolean => {
@@ -415,6 +418,8 @@ export function computeHandoffReadiness(input: ReadinessInput): HandoffReadiness
 		if (!inScope.has(diagnostic.node)) {
 			// 依賴鏈上範圍外的決策表和公式：只算它們自己位置上的已知矛盾（D411、D423）。
 			if (diagnostic.kind === 'knownContradiction' && onExpanded(diagnostic.node, diagnostic.path, diagnostic.code)) classify(diagnostic.kind, { finding, message: diagnostic.message, ...extra })
+			// 依賴帶進來的定義自己位置上檢查沒有做完的列成建議（D579 (3)）；未完成的不列（D411）。
+			if (diagnostic.kind === 'checkIncomplete' && onExpandedDefinition(diagnostic.node, diagnostic.path)) classify(diagnostic.kind, { finding, message: diagnostic.message, ...extra })
 			// 展開的名詞和定義上的失效關聯、B 級 error（D486 (3)）：照下面範圍內的規則。
 			if (diagnostic.kind !== undefined || !onExpandedDefinition(diagnostic.node, diagnostic.path)) continue
 		}

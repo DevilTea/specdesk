@@ -1,7 +1,8 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 
 import type { ChangeSetStore } from '../src/platform/change-sets/store'
-import { clearDerivedIndexCache } from '../src/platform/derived-index/index'
+import { clearDerivedIndexCache, type DerivedIndex } from '../src/platform/derived-index/index'
+import { validateDerivedIndex } from '../src/platform/derived-index/validate'
 import { HandoffRequestError } from '../src/platform/handoff/context'
 import type { ProjectService } from '../src/platform/projects/service'
 import type { ProjectRepositoryStore } from '../src/platform/repositories/store'
@@ -12,7 +13,7 @@ import { projectErrorReply } from '../src/server/project-error-body'
 import { createHandoffService, type HandoffService } from '../src/server/projects/handoff'
 import { holdClaims, reads, type HeldClaims } from './support/claims'
 import { TEST_DATABASE_KINDS } from './support/database'
-import { useSlicedClaims } from './support/expressions'
+import { indexOf, useSlicedClaims } from './support/expressions'
 import { git } from './support/git'
 import { CLI, GIT_HEAVY_MS, pushToRemote, useMergeSuite, type Harness } from './support/merge-suite'
 
@@ -162,6 +163,39 @@ describe.each(TEST_DATABASE_KINDS)('handoffs while claims have no result on %s',
 			clearDerivedIndexCache()
 			holdClaims({ open: true })
 			expect(await marks()).toEqual([['formula.result_out_of_range', true]])
+		})
+	}, GIT_HEAVY_MS)
+
+	it('does not wait for whether an outcome of an operation it only depends on can be selected, and lists that check once its result is known; blocking is the same (18 §2.1, D579 (3))', async () => {
+		const { h, id, ids, handoff } = await setup(20_000)
+		const int = (value: string) => ({ literal: { type: 'integer', value } })
+		const share = { op: 'div', args: [int('7'), { noun: 'count' }], scale: 0, rounding: 'down' }
+		const odd = { op: 'all', args: [{ op: 'gte', args: [{ noun: 'count' }, int('1')] }, { op: 'eq', args: [{ op: 'mul', args: [share, share] }, int('5')] }] }
+		let index: DerivedIndex | undefined
+		await h.service.write(h.projectId, id, h.admin, { categories: ['config'], run: async (engine) => {
+			await applySemanticBatch(engine, { operations: [
+				{ op: 'create', kind: 'operation', alias: 'tmp:order', data: { key: 'placeOrder', title: '下單', outcomes: [{ key: 'placed', code: 'PLACED', title: '成立', kind: 'success' }, { key: 'refused', code: 'REFUSED', title: '拒絕', kind: 'failure' }] } },
+				{ op: 'create', kind: 'rule', data: { parent: ids['tmp:f']!, statement: '條件。', anchors: [{ operationId: 'placeOrder', kind: 'condition', outcome: 'refused', predicate: 'odd' }], expression: { predicates: { odd: { predicate: odd } } } } },
+			] })
+			index = await indexOf(engine)
+		} })
+		const query = { at: { changeSetId: id }, scope: ids['tmp:f']! }
+		const selections = (jobs: readonly { subject: { kind: string } }[]) => jobs.filter(job => job.subject.kind === 'outcomeSelection')
+		const claims = holdClaims({ open: true })
+		await withClaims(claims, async () => {
+			// 沒有等它，也沒有開始算它。
+			const before = await handoff.context(h.projectId, h.admin, query)
+			expect(selections(claims.started)).toEqual([])
+			expect(before.readiness!.advisory.filter(entry => entry.finding.code.startsWith('operation.'))).toEqual([])
+			expect(before.readiness!.blocking.map(entry => entry.finding.code)).toEqual(['formula.result_out_of_range'])
+			// 別的讀取（驗證）算完之後，同一份內容的交接列得出來；擋的項目相同。
+			await validateDerivedIndex(index!)
+			expect(selections(claims.started)).toHaveLength(1)
+			const after = await handoff.context(h.projectId, h.admin, query)
+			expect(after.readiness!.advisory.filter(entry => entry.finding.code.startsWith('operation.')).map(entry => [entry.kind, entry.finding.code, entry.finding.path])).toEqual([['checkIncomplete', 'operation.selection_check_incomplete', '/outcomes/0']])
+			expect(after.readiness!.blocking).toEqual(before.readiness!.blocking)
+			expect(after.contextId).toBe(before.contextId)
+			expect(selections(claims.started)).toHaveLength(1)
 		})
 	}, GIT_HEAVY_MS)
 

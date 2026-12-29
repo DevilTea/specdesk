@@ -412,6 +412,10 @@ describe('composing the outcomes of an operation (acceptance 4, 5, 6)', () => {
 		await write(engine, failures.map((failure, index) => ({ op: 'create' as const, kind: 'rule' as const, data: { parent: ids['tmp:f']!, statement: `文字的條件 ${index}。`, anchors: [{ operationId: 'createToken', kind: 'condition', outcome: failure.key }] } })))
 		const found = pick(await validate(engine), ['operation.'])
 		expect(found).toContainEqual(['advisory', 'operation.composition_check_incomplete', `semantic/operations/${ids['tmp:create']}.json`, '/outcomes'])
+		// 交接只因依賴帶進這個操作：沒查完的列成建議，不擋（D579 (3)）。
+		const { readiness } = await buildHandoffContext({ index: await indexOf(engine), policy: PRODUCT_IMPACT_POLICY, source: { branch: 'main' }, scope: ids['tmp:f']!, gitCommit: '0'.repeat(40), threads: async () => [] })
+		expect(readiness.advisory).toContainEqual(expect.objectContaining({ kind: 'checkIncomplete', finding: { code: 'operation.composition_check_incomplete', node: ids['tmp:create'], path: '/outcomes' } }))
+		expect(readiness.blocking.filter(entry => entry.finding.node === ids['tmp:create'])).toEqual([])
 	}, 120_000)
 })
 

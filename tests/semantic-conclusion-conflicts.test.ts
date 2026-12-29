@@ -525,6 +525,16 @@ describe('coverage of an invariant anchored on an operation (D464 (2), D491 (1),
 		expect(await evidence(engine, ids['tmp:inv']!)).toEqual([])
 	})
 
+	it('does not count an invariant whose premise is proved never to hold, even when the rows agree (D579 (4))', async () => {
+		// 只有不到 5 個時選得到 created，所以操作前「至少 5 個」永遠不成立；從 4 個建立的那一列，之後是 5，列上成立。
+		const atLeastFive = { op: 'gte', args: [{ noun: 'tokenCount' }, int('5')] }
+		const increment = effectRule('tmp:a', { tokenCount: add({ noun: 'tokenCount' }, int('1')) })
+		const { engine, ids } = await workspace([increment, invariantRule('tmp:inv', atLeastFive), scenario([{ values: { callerIsToken: false, tokenCount: '4' }, outcome: 'created' }])])
+		expect(conclusions(await validate(engine)).map(item => [item.kind, item.code])).toEqual([['unfinished', 'anchor.invariant_vacuous']])
+		expect(await evidence(engine, ids['tmp:inv']!)).toEqual([])
+		expect((await computeCoverage(await indexOf(engine))).gaps.map(gap => gap.nodeId)).toContain(ids['tmp:inv'])
+	})
+
 	it('does not count an invariant reading a noun two effects disagree on, even when the rows agree (D355 (3))', async () => {
 		// 從 0 個建立時兩個 effect 都是 1；從 3 個以上建立時不同。
 		const second = { op: 'if', condition: { op: 'gte', args: [{ noun: 'tokenCount' }, int('3')] }, then: add({ noun: 'tokenCount' }, int('2')), else: add({ noun: 'tokenCount' }, int('1')) }

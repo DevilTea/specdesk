@@ -178,6 +178,7 @@ export type CoverageScenarioCell = Readonly<{ scenarioId: string; mark?: Coverag
  *   - `examples_consistent`：三個條件都成立（算依據，層級是例子一致）；
  *   - `sampled_under_assume`：三個條件都成立，錨點寫了 `assume`，滿足 `assume` 的樣本上 Predicate 也都成立（算依據，層級是抽樣通過，D368）；
  *     `assume_counterexample`：有樣本滿足 `assume` 而 Predicate 不成立（已知矛盾，D368）；
+ *     `assume_vacuous`：證明了 `assume` 永遠不成立（未完成，不算依據，列都成立也一樣，D579 (4)）；
  *   - `predicate_violated`：範圍裡有列 Predicate 不成立（已知矛盾，D327）；`predicate_contradiction`：Predicate 或它依賴的公式上有其他已知矛盾（D355 第 3 點）；
  *   - `examples_unfinished`：依 `demonstrates` 進來的列求不出 Predicate（未完成，D355 第 2 點）；`examples_empty`：範圍是空的（未完成）；
  *   - `checks_pending`、`checks_unavailable`：Predicate 或它依賴的公式的主張還沒算完、算過沒有結果（D499），還不知道有沒有已知矛盾，所以不算依據；
@@ -189,6 +190,7 @@ export type CoverageAnchorStatus =
 	| 'examples_consistent'
 	| 'sampled_under_assume'
 	| 'assume_counterexample'
+	| 'assume_vacuous'
 	| 'predicate_violated'
 	| 'predicate_contradiction'
 	| 'examples_unfinished'
@@ -746,7 +748,7 @@ function anchoredTarget(anchor: LifecycleAnchor, view: LifecycleView): string {
 /**
  * invariant 錨點連到 Predicate 時的格子（W-03g1；11 §6「invariant 錨點連到 Predicate 時」〔共識：D312、D327、D355〕）：D279 的第一個條件（錨定處在衍生路徑上）和
  * 第三個條件（沒有未豁免的必要 assertion FAIL）照舊，第二個條件換成「Predicate 在例子表上都成立，而且沒有已知矛盾」。依序看：範圍裡有列不成立、Predicate 或它的依賴
- * 上有其他已知矛盾、範圍是空的（列都檢查過）、有主張還沒有結果（D499）、有列沒有檢查完、依 `demonstrates` 進來的列求不出；都沒有才是依據，層級是例子一致，主張寫列數（D312、D355）。
+ * 上有其他已知矛盾、範圍是空的（列都檢查過）、證明了 `assume` 永遠不成立（D579 (4)）、有主張還沒有結果（D499）、有列沒有檢查完、依 `demonstrates` 進來的列求不出；都沒有才是依據，層級是例子一致，主張寫列數（D312、D355）。
  */
 function linkedAnchorCell(anchor: LifecycleAnchor, view: LifecycleView, visited: boolean, missed: CoverageAnchorStatus, cell: (status: CoverageAnchorStatus) => CoverageLifecycleCell, examples: InvariantExamples | undefined): Readonly<{ cell: CoverageLifecycleCell; evidence?: CoverageEvidence }> {
 	if (!visited) return { cell: cell(missed) }
@@ -760,6 +762,8 @@ function linkedAnchorCell(anchor: LifecycleAnchor, view: LifecycleView, visited:
 	if (examples.contradictions.length > 0) return { cell: cell('predicate_contradiction') }
 	// 沒有列時，主張算完也不會是依據（只會另外找到矛盾）：直接說沒有列，不說還在檢查。預算用完時不知道有沒有列（沒檢查的列可能在操作之後才走到錨定處），照檢查沒有完成算。
 	if (invariantScopeSize(examples) === 0 && examples.unchecked !== true) return { cell: cell('examples_empty') }
+	// 前提永遠不成立：別的主張算完也不會是依據，列都成立也一樣（D579 (4)）。
+	if (examples.sampling?.status === 'vacuous') return { cell: cell('assume_vacuous') }
 	// 還不知道有沒有矛盾：不算依據，也不算沒有依據（列標 `undecided`）。
 	if (examples.undecided !== undefined) return { cell: cell(examples.undecided === 'pending' ? 'checks_pending' : 'checks_unavailable') }
 	// 範圍裡有列沒檢查完，或預算用完、別的 Scenario 的列沒檢查（可能有 Predicate 依賴上的矛盾沒發現）：檢查沒有完成（D276）。
@@ -969,8 +973,8 @@ async function workspaceExamples(index: DerivedIndex, { scenarios, all: analyses
 	}
 	for (const [key, counts] of tally) invariants.set(key, { ...invariants.get(key)!, ...counts })
 	// 錨在操作上的 invariant 照 `effect` 的證明（D464 (2)、D495，`operation-conclusions.ts`，和 validate 同一份結果）：依據來自範圍裡的例子列，證明是補上去的
-	// （D491 (1)），所以範圍裡沒有列的不證；證明或抽樣通過時層級升上去，有反例、或讀到兩個 `effect` 不一致的名詞
-	// （D355 (3)）時不算依據；超過主張數量的上限、沒有證明時層級照例子一致。
+	// （D491 (1)），所以範圍裡沒有列的不證；證明或抽樣通過時層級升上去，有反例、讀到兩個 `effect` 不一致的名詞
+	// （D355 (3)），或證明了前提永遠不成立（D579 (4)）時不算依據；超過主張數量的上限、沒有證明時層級照例子一致。
 	const lifecycles = indexLifecycleResolver(index)
 	for (const anchor of indexInvariantAnchors(index).operations().filter(counted)) {
 		await breathe()
@@ -985,8 +989,8 @@ async function workspaceExamples(index: DerivedIndex, { scenarios, all: analyses
 		}
 		const proof: ConclusionVerdict = checked.verdict
 		const contradiction = proof.status === 'counterexample' || (proof.status === 'skipped' && proof.reason === 'conflict')
-		// 靠到有 `definedBy` 又被挑的名詞（D523 (2)、D577，validate 報 B 級）：證明不升層級；反例照樣算，有已知矛盾就不是依據（D355 (3)）。
-		if (!contradiction && restsOnComputedPicks(world, subject)) continue
+		// 靠到有 `definedBy` 又被挑的名詞（D523 (2)、D577，validate 報 B 級）：證明不升層級；反例照樣算，有已知矛盾就不是依據（D355 (3)），前提永遠不成立也照樣算，和 validate 報的相同（D579 (4)）。
+		if (!contradiction && proof.status !== 'vacuous' && restsOnComputedPicks(world, subject)) continue
 		invariants.set(anchor.key, { ...scope, ...(contradiction ? { contradictions: [...new Set([...scope.contradictions, anchor.predicate])].sort() } : {}), proof })
 	}
 	return { scenarios, invariants, facts: [...scenarios.values()].flatMap(analysis => analysis.facts), targets: indexExampleTargets(scenarios) }
@@ -1158,6 +1162,8 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 					findings.push({ kind: 'unfinished', code: 'anchor.invariant_examples_empty', nodeId, nodeKind: 'rule', file: resource.file, path: `/anchors/${position}`, target: scope.predicate, message: `No example row counts for the invariant anchor's Predicate ${scope.predicateKey ?? scope.predicate}: no row tests the operation with the model giving ${place}${scope.excluded > 0 ? ` (${scope.excluded} row(s) test the operation but cannot compute the outcome or the Predicate and are left out)` : ''}. Add an example row whose when names the operation; until then the anchor is not verification evidence (11 §6, D327, D355, D464).` })
 					continue
 				}
+				// 證明了前提永遠不成立：列都成立也不算依據（D579 (4)；validate 報 `anchor.invariant_vacuous`），別的主張算完也一樣。
+				if (scope.proof?.status === 'vacuous') continue
 				// 依據：範圍裡沒有列不成立、Predicate 和它依賴的定義沒有其他已知矛盾、都檢查完（D327、D355）。
 				if (scope.undecided !== undefined && scope.violated.length === 0 && scope.contradictions.length === 0) {
 					undecided.push(scope.undecided)

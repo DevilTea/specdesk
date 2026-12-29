@@ -108,6 +108,27 @@ describe('coverage while claims have no result (D499)', () => {
 		expect(report.rows.find(row => row.nodeId === aliases['tmp:lit'])).toMatchObject({ status: 'undecided' })
 	})
 
+	it('says an anchor whose assume never holds is no evidence at once: the claims still being checked cannot change it (D579 (4))', async () => {
+		const { engine } = await expressionWorkspace(cleanup)
+		const { aliases } = await write(engine, OPERATIONS.map(item => (item as { alias?: string }).alias === 'tmp:lit'
+			? { ...item, data: { ...(item as { data: object }).data, anchors: [{ lifecycleId: 'tmp:lamp', state: 'on', kind: 'invariant', predicate: 'within', assume: { op: 'lt', args: [{ noun: 'count' }, int('0')] } }] } } as SemanticOperation
+			: item))
+		const index = await indexOf(engine)
+		const lit = (report: Awaited<ReturnType<typeof computeCoverage>>) => report.rows.find(row => row.nodeId === aliases['tmp:lit'])!
+		holdClaims({ open: true })
+		const gate = claimGate('now')
+		expect(lit(await coverageWithoutDecisions(index, gate))).toMatchObject({ status: 'undecided', lifecycle: [{ status: 'checks_pending' }] })
+		// 只算錨點自己的主張，Predicate 讀的公式還沒有結果。
+		const anchor = gate.open.filter(claim => claim.subject.kind === 'anchor')
+		expect(anchor).toHaveLength(1)
+		await settle(anchor)
+		const after = claimGate('now')
+		const row = lit(await coverageWithoutDecisions(index, after))
+		expect(after.open.some(claim => claim.subject.kind === 'definition')).toBe(true)
+		expect(row).toMatchObject({ status: 'gap', evidence: [], lifecycle: [{ status: 'assume_vacuous' }] })
+		expect(row).not.toHaveProperty('checksPending')
+	})
+
 	it('tells a claim without a result from one that is still being checked', async () => {
 		const { index, ids } = await workspace()
 		holdClaims({ open: true, dies: () => true })

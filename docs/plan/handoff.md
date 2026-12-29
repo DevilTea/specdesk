@@ -134,7 +134,7 @@ W-03g2（2026-12-14 merge）做了：
 
 - **撰寫的性質**（D361）：存在 Rule 的 `expression.properties`，以元素 ID 為 key；MCP 和 HTTP 用名稱寫、讀回名稱。寫入檢查、引用、編譯都接上（`expression-format.ts`、`expression-key-view.ts`、`expression-compile.ts`）。
 - **validate 裡的證明和抽樣**（`expression-sampling.ts`、`index-contributors.ts` 的 `checkRule`）：每條 Rule 的公式查範圍和求值、Predicate 查求值、`if` 的分支、性質；先證明，證不出再抽樣。seed 是編譯後定義的內容，改 `key` 不改變結果。歸類照 11 §6、§7.4：超出範圍和性質的反例是已知矛盾；除以 0、證明走不到的分支、證得出永遠不成立的 `assume` 是未完成；抽樣沒走到的分支是資訊；預算用完、或證得出沒有合法輸入檢查得到 `holds` 是檢查沒有完成。
-- **invariant 錨點的 `assume`**（D368）：格式、寫入拒絕、引用（`anchors.ts`、`compileAnchorAssume`）；只在滿足 `assume` 的樣本上抽樣，覆蓋的格子多了 `sampled_under_assume`、`assume_counterexample`（`coverage.ts`）。
+- **invariant 錨點的 `assume`**（D368）：格式、寫入拒絕、引用（`anchors.ts`、`compileAnchorAssume`）；只在滿足 `assume` 的樣本上抽樣，覆蓋的格子多了 `sampled_under_assume`、`assume_counterexample`（`coverage.ts`），證明了 `assume` 永遠不成立時是 `assume_vacuous`、不算依據（D579）。
 - **讀取時的證據層級**（`expression-reads.ts`、`reads.ts` 的 `checks`）：每個公式、Predicate、性質的每個主張標證明或抽樣通過，證不出時附原因，證明不涵蓋位數上限時寫明（D395）。
 - **建議的例子列**：反例附在診斷的 `sampling`；沒涵蓋的邊界附在 `example.boundary_uncovered` 的 `suggestions`（`boundary-suggestions.ts`）；存活的 mutant 附在規格 mutation 的結果。輸入填好、預期留空、不儲存。
 - **規格 mutation**（`spec-mutation.ts` 的 `ruleSpecMutation`）：按需計算、不放 validate；運算式和決策表共用每條 Rule 200 個 mutant 的上限；存活的是資訊 `example.weak`。

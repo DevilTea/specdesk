@@ -649,6 +649,7 @@
       "source_not_found": "The source of the handoff does not exist. Name a long-lived branch or an open change set.",
       "source_unavailable": "The source of the handoff cannot be read right now. Try again.",
       "checks_pending": "Some claims in the scope of this handoff are still being checked, so whether they bring a contradiction is not known yet and nothing can be handed over. Try again in a moment; the check goes on in the background.",
+      "settings_unreadable": "The Workspace settings of this source cannot be read or are not valid, so which coverage gaps should block is not known. You can still read the materials, but a formal handoff is refused until the settings are fixed.",
       "checks_unavailable": "Some claims in the scope of this handoff have no result because their check stopped midway, so nothing can be handed over. Trying again starts them once more. If they still have no result, open a change set that simplifies or removes the ones listed in the details.",
       "scope_not_found": "The scope of the handoff does not exist in this source.",
       "scope_deleted": "The scope of the handoff is deleted; a deleted node cannot be a scope.",
@@ -765,6 +766,7 @@
       "invariant_proof_incomplete": "Checking the invariant after the outcome's effects did not finish, for example because it has no value there for some inputs.",
       "invariant_vacuous": "No valid input selects the outcome (and, when the invariant reads stored data, satisfies it before the operation), so checking it after the effects checks nothing.",
       "invariant_not_checked": "Whether the invariant holds after the operation was not checked, because the model cannot compute a value it reads, such as a noun the outcome changes without saying to what, or a decision table output decided by the values before the operation.",
+      "assume_vacuous": "The anchor's assume never holds, so its Predicate is checked for nothing and the anchor is not verification evidence, even when every example row agrees.",
       "assume_unmet": "No sampled input satisfies the anchor's assume, so its Predicate was not sampled.",
       "sampling_incomplete": "Sampling the anchor's Predicate under its assume did not finish.",
       "operation_missing": "The anchor points to an operation that does not exist.",
@@ -2179,7 +2181,7 @@
       "title": "What is missing for handoff?",
       "description": "What a handoff of each scope this change set touches would report under readiness: the Features and Lifecycles it changes, with changed Rules and Scenarios (including their example rows) counted under their Feature. Rules and Scenarios this change set deletes are counted under the Feature they belonged to or demonstrated, if that Feature still exists. A Rule or Scenario that cannot be placed under a Feature is listed on its own. The handoff of each scope is read only when you press Check.",
       "indirect": "A Feature is not listed just because its Rules use a changed noun, decision table or other definition, or anchor a changed Lifecycle, even though its handoff may change. A changed Lifecycle is listed as a scope of its own. The handoff of a Lifecycle scope expands the whole Feature of each Rule anchored on it, so the Rules of those Features that are not anchored on the Lifecycle are checked too, for example for coverage gaps.",
-      "preview": "This is a preview read from this open change set. It is marked unapproved because its content is not on a long-lived branch yet. Readiness itself does not block the merge: it is the check before a formal handoff (G2). Blocking items would stop a formal handoff; advisory items would not. Some items, such as this change set's open blocking review threads, also block the merge on their own; see \"What is left before merging?\".",
+      "preview": "This is a preview read from this open change set. It is marked unapproved because its content is not on a long-lived branch yet. Readiness itself does not block the merge: it is the check before a formal handoff (G2). Blocking items would stop a formal handoff; advisory items would not, except the one for Workspace settings that cannot be read. Some items, such as this change set's open blocking review threads, also block the merge on their own; see \"What is left before merging?\".",
       "loadError": "Could not list the scopes this change set touches.",
       "scopeError": "Could not read the handoff of this scope.",
       "empty": "No scope to check: none of this change set's changes to Features, Rules, Scenarios or Lifecycles can alter the readiness of a handoff scope that still exists.",
@@ -2211,7 +2213,7 @@
       },
       "groupHint": {
         "blocking": "These would stop a formal handoff (G2).",
-        "advisory": "Listed for information; these would not stop a formal handoff."
+        "advisory": "Listed for information; these would not stop a formal handoff, unless one of them says that the Workspace settings cannot be read."
       },
       "kind": {
         "knownContradiction": "Known contradiction",
@@ -2983,6 +2985,7 @@
       "examples_consistent": "The Predicate holds on every example row",
       "sampled_under_assume": "Sampling under the assumption passed",
       "assume_counterexample": "A counterexample was found under the assumption",
+      "assume_vacuous": "The assumption never holds (not a basis)",
       "predicate_violated": "The Predicate fails on the examples table",
       "predicate_contradiction": "The Predicate has a known contradiction",
       "examples_unfinished": "The examples table is not fully evaluated",

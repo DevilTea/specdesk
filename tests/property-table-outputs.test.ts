@@ -242,6 +242,12 @@ describe('an anchor with an assume', () => {
 		expect(await anchored(op('gte', THING, int(5)), by('name'))).toMatchObject([{ code: 'anchor.assume_counterexample', inputs: ['5'] }])
 	})
 
+	it('never holds when the table gives its outputs only apart, though each may come out by itself (D579 (4))', async () => {
+		expect((await anchored(op('all', by('name'), how('edit')), op('gte', THING, int(9)))).map(item => item.code)).toEqual(['anchor.assume_vacuous'])
+		// 表有輸入沒有單一答案時不能說永遠不成立，照舊是沒有檢查完。
+		expect((await anchored(op('all', by('name'), how('edit')), op('gte', THING, int(9)), [pick(GAP)])).map(item => item.code)).toEqual(['anchor.sampling_incomplete'])
+	})
+
 	it('did not finish when an input has no single answer', async () => {
 		const [finding, ...rest] = await anchored(op('gte', THING, int(0)), NEVER_BOTH, [pick(GAP)])
 		expect(rest).toEqual([])
