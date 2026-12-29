@@ -280,11 +280,15 @@ class Search {
 		if (alone.status !== 'undecided' && !unsure) return alone
 		this.until = { time: this.maxTime, states: this.maxStates }
 		this.crowd = { ...this.crowd, placed: true }
+		this.proven = unsure
 		const placed = this.placed()
 		if (!unsure) return placed
 		// 成立已經查出來了，不確定的只有前提：真的放好幾個，看碰不碰得到。
 		return placed.status === 'holds' && placed.vacuous === undefined ? { ...alone, vacuous: undefined } : alone
 	}
+
+	/** 只放一個時已經查出成立，沒有主體個數的限定；真的放好幾個只是要看前提，不用再找反例。 */
+	private proven = false
 
 	/** 先放 N 筆；差幾筆就有答案的，一次把一份清單加一筆再試（17 §5.1「筆數怎麼選」〔共識：D555、D571 (4)、D576〕）。 */
 	private placed(): ClaimAnswer {
@@ -339,7 +343,7 @@ class Search {
 	 */
 	private attempt(rows: ReadonlyMap<string, number>): Attempt {
 		let found = this.widened(rows)
-		const few = found.answer.status === 'holds' && this.on.kind !== 'reachability' ? found.answer.limits.flatMap(limit => limit.kind === 'subjects' && limit.most < this.mostSubjects ? [limit.subject] : []) : []
+		const few = !this.proven && found.answer.status === 'holds' && this.on.kind !== 'reachability' ? found.answer.limits.flatMap(limit => limit.kind === 'subjects' && limit.most < this.mostSubjects ? [limit.subject] : []) : []
 		if (few.length > 0) {
 			const next = this.walk(new Map([...rows].map(([key, most]) => [key, few.includes(key) ? most + 1 : most])), this.numbers, { again: [], larger: new Set() })
 			if (!next.spent) found = next.answer.status === 'holds' ? { ...found, answer: withLimits(found.answer, next.answer.limits) } : { ...next, blocked: [...new Set([...next.blocked, ...few])] }

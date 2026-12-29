@@ -1,0 +1,171 @@
+import type { SemanticOperation } from '../../src/platform/semantic/batch'
+import type { Verdict } from './random-claims'
+import type { Rng } from './random-spec'
+import { all, any, does, FALSE, flag, n, not, SYSTEM, TRUE } from './state-claim'
+import { cmp, int, type Json, lit, noun, TEXT, yes } from './state-model'
+
+/**
+ * 用 `fresh` 挑的編號存下來、主張問得到是哪一個的隨機小規格（17 §1.1、D585 (4)(5)），另外附一支直接照 17 章寫的窮舉，和引擎的程式沒有共用。
+ *
+ * 形狀：每個帳號各有一個編號 `name`，整個系統有 `last`、`other`；有的操作用 `fresh` 挑一個值存進其中幾個，有的把傳進來的值存進去。主張多半是 `recoverability`，問的是 `for` 列的 `q`、寫死的值，或一直不變的 `fixed`。
+ * 別的操作、別的帳號先挑走那一個值，就再也挑不到。
+ */
+type State = Readonly<{ names: Readonly<Record<string, string>>; used: Readonly<Record<string, boolean>>; last: string; other: string; open: boolean; gone: readonly string[] }>
+type Asked = Readonly<{ q: string; fixed: string; me: string }>
+/** 一個條件：寫法，和在某個狀態、對某個帳號成不成立。 */
+type Test = Readonly<{ json: Json; own: boolean; holds: (state: State, who: string, asked: Asked) => boolean }>
+type Op = Readonly<{ key: string; own: boolean; takes: 'fresh' | 'given' | undefined; into: readonly ('name' | 'last' | 'other')[]; from: string | undefined; used: boolean; open: boolean | undefined; when: Test | undefined }>
+export type PickClaim = Readonly<{ kind: 'recoverability' | 'reachability' | 'invariant'; json: Json; main: Test; when: Test | undefined; own: boolean }>
+export type PickSpec = Readonly<{ operations: readonly SemanticOperation[]; claims: readonly PickClaim[]; verdicts: () => readonly Verdict[] }>
+
+/** 規格裡寫出來的：起始值，和主張問的那一個。`Q`、`F` 是 `q`、`fixed` 的別的值。 */
+const START = 'start'
+const WRITTEN = 'written'
+const MOST_STATES = 20_000
+
+export function randomPicks({ pick, chance, n: roll }: Rng, count = 5): PickSpec {
+	const text = chance(0.5)
+	const only = chance(0.6) ? ['A', 'B'] : undefined
+	const type: Json = text ? TEXT : { type: 'integer', min: '1' }
+	const literal: Readonly<Record<string, Json>> = text ? { [START]: lit('text', 'zz'), [WRITTEN]: lit('text', 'yy') } : { [START]: int(77), [WRITTEN]: int(5) }
+	const valueAt = (state: State, who: string, name: 'name' | 'last' | 'other'): string => name === 'name' ? state.names[who] ?? START : state[name]
+	const is = (name: 'name' | 'last', to: string): Test => ({
+		json: cmp('eq', n(name), literal[to] ?? n(to)), own: name === 'name' || to === 'name',
+		holds: (state, who, asked) => valueAt(state, who, name) === (to === 'q' ? asked.q : to === 'fixed' ? asked.fixed : to === 'last' ? state.last : to),
+	})
+	const used: Test = { json: yes(n('used')), own: true, holds: (state, who) => state.used[who] === true }
+	const open: Test = { json: yes(n('open')), own: false, holds: state => state.open }
+	const no = (inner: Test): Test => ({ ...inner, json: not(inner.json), holds: (...at) => !inner.holds(...at) })
+	const both = (left: Test, right: Test): Test => ({ json: all(left.json, right.json), own: left.own || right.own, holds: (...at) => left.holds(...at) && right.holds(...at) })
+	const either = (left: Test, right: Test): Test => ({ json: any(left.json, right.json), own: left.own || right.own, holds: (...at) => left.holds(...at) || right.holds(...at) })
+
+	// ---- 操作 ----
+	/** 帳號只改自己的：別的帳號只有挑走的值看得到。 */
+	const alone = chance(0.4)
+	const waiting = (): Test => alone ? pick([is('name', START), is('name', START), no(used), both(is('name', START), no(used))]) : pick([is('name', START), is('last', START), no(used), open, no(open), both(is('name', START), no(used))])
+	const makeOp = (at: number): Op => {
+		const takes = at === 0 || chance(0.55) ? 'fresh' as const : chance(0.5) ? 'given' as const : undefined
+		const when = chance(at === 0 ? 0.85 : 0.5) ? waiting() : undefined
+		const places = (['name', 'last', 'other'] as const).filter(() => !alone && chance(0.4))
+		const into: Op['into'] = alone ? takes !== undefined || chance(0.3) ? ['name'] : [] : takes === undefined ? chance(0.4) ? [pick(['name', 'last'] as const)] : [] : places.length > 0 ? places : [pick(['name', 'last', 'other'] as const)]
+		const mark = chance(0.35) || (alone && into.length === 0)
+		return { key: `op${at}`, own: into.includes('name') || mark || when?.own === true, takes, into, from: takes === undefined ? START : undefined, used: mark, open: alone ? undefined : takes === undefined && into.length === 0 ? chance(0.7) : chance(0.2) ? chance(0.6) : undefined, when }
+	}
+	const ops: Op[] = Array.from({ length: 2 + roll(2) }, (_, at) => makeOp(at))
+	// 寫了 `per` 的名詞都要有操作改到（17 §1.1）。
+	const extra = (key: string, change: Partial<Op>): Op => ({ key, own: false, takes: undefined, into: [], from: undefined, used: false, open: undefined, when: undefined, ...change })
+	if (!ops.some(op => op.into.includes('name'))) ops.push(extra('naming', { own: true, takes: 'fresh', into: ['name'], when: is('name', START) }))
+	if (!ops.some(op => op.used)) ops.push(extra('using', { own: true, used: true }))
+	if (!ops.some(op => op.open !== undefined)) ops.push(extra('opening', { open: true }))
+	for (const name of ['last', 'other'] as const) if (!ops.some(op => op.into.includes(name))) ops.push(extra(`to${name}`, { takes: alone || name === 'last' ? 'given' : 'fresh', into: [name] }))
+
+	// ---- 主張 ----
+	const goal = (): Test => is(alone ? 'name' : pick(['name', 'last'] as const), pick(['q', 'q', 'q', 'fixed', WRITTEN]))
+	const claims = Array.from({ length: count }, (): PickClaim => {
+		const kind = chance(0.8) ? 'recoverability' : pick(['reachability', 'invariant'] as const)
+		const main = chance(0.75) ? goal() : either(goal(), pick([used, open, no(open)]))
+		const asserted = kind === 'invariant' ? no(main) : main
+		const when = kind === 'recoverability' && chance(0.8) ? chance(0.7) ? alone ? is('name', START) : pick([is('name', START), is('last', START), no(used)]) : waiting() : undefined
+		const json = { kind, assert: asserted.json, ...(when ? { when: when.json } : {}) }
+		return { kind, main: asserted, when, own: asserted.own || when?.own === true, json: { ...json, ...(JSON.stringify(json).includes('"noun":"q"') ? { for: ['q'] } : {}) } }
+	})
+
+	// ---- 寫成規格 ----
+	const account = { per: { nounId: 'tmp:acc' } }
+	const initial = text ? 'zz' : '77'
+	const operations: readonly SemanticOperation[] = [
+		noun('acc', only ? { type: 'enum', values: only.map(value => ({ value })) } : TEXT), ...['q', 'p', 'z'].map(key => noun(key, type)), noun('fixed', type, { ...SYSTEM, outside: 'fixed' }),
+		noun('name', type, { ...account, initial }), flag('used', false, account), noun('last', type, { ...SYSTEM, initial }), noun('other', type, { ...SYSTEM, initial }), flag('open'),
+		...ops.flatMap(({ key, own, takes, into, from, used: mark, open: opens, when }) => does(key, {
+			...Object.fromEntries(into.map(name => [name, takes === 'fresh' ? n('z') : takes === 'given' ? n('p') : literal[from!]!])), ...(mark ? { used: TRUE } : {}), ...(opens === undefined ? {} : { open: opens ? TRUE : FALSE }),
+		}, { params: [...(own ? ['acc'] : []), ...(takes === 'given' ? ['p'] : [])], ...(when ? { when: when.json } : {}), extra: takes === 'fresh' ? { choices: [{ noun: 'z', fresh: true }] } : {} })),
+	]
+
+	// ---- 窮舉 ----
+	const SPECIAL = [START, WRITTEN, 'Q', 'F']
+	/** 走一次：帳號不是只有兩個時，除了主張說的 `M`，最多動到兩個別的；還要再動一個的那一步沒有看，記在 `edge`。 */
+	const explore = (asked: Asked): Readonly<{ states: readonly State[]; next: readonly (readonly number[])[]; edge: ReadonlySet<number>; whole: boolean }> => {
+		const accounts = only ?? ['M', 'x', 'y']
+		/** 沒有人看得出是哪一個的值，照出現的先後編號；沒有存著的不用記。 */
+		const written = (state: State, order: readonly string[]): State => {
+			const names = new Map<string, string>()
+			const change = (value: string): string => {
+				if (SPECIAL.includes(value)) return value
+				if (!names.has(value)) names.set(value, `v${names.size}`)
+				return names.get(value)!
+			}
+			const own = Object.fromEntries(order.map((who, at) => [accounts[at]!, change(state.names[who]!)]))
+			const [last, other] = [change(state.last), change(state.other)]
+			return { names: own, used: Object.fromEntries(order.map((who, at) => [accounts[at]!, state.used[who]!])), last, other, open: state.open, gone: state.gone.flatMap(value => SPECIAL.includes(value) ? [value] : names.get(value) ?? []).sort() }
+		}
+		const normal = (state: State): readonly [string, State] => {
+			const ways = only ? [written(state, accounts)] : [written(state, ['M', 'x', 'y']), written(state, ['M', 'y', 'x'])]
+			return ways.map(way => [JSON.stringify(way), way] as const).sort(([left], [right]) => left < right ? -1 : 1)[0]!
+		}
+		const states: State[] = []
+		const next: number[][] = []
+		const edge = new Set<number>()
+		const known = new Map<string, number>()
+		const put = (raw: State): number => {
+			const [key, state] = normal(raw)
+			let at = known.get(key)
+			if (at === undefined) {
+				known.set(key, at = states.length)
+				states.push(state)
+				next.push([])
+			}
+			return at
+		}
+		put({ names: Object.fromEntries(accounts.map(who => [who, START])), used: Object.fromEntries(accounts.map(who => [who, false])), last: START, other: START, open: false, gone: [] })
+		for (let at = 0; at < states.length; at++) {
+			if (states.length > MOST_STATES) return { states, next, edge, whole: false }
+			const state = states[at]!
+			if (!only && ['x', 'y'].every(who => state.names[who] !== START || state.used[who])) edge.add(at)
+			const stored = [...new Set([...Object.values(state.names), state.last, state.other])]
+			for (const op of ops) for (const who of op.own ? accounts : [accounts[0]!]) {
+				if (op.when && !op.when.holds(state, who, asked)) continue
+				const values = [...new Set([...SPECIAL, ...stored, 'new'])]
+				// 文字要避開規格裡寫出來、跟它有關的，整數不用。
+				const taken = op.takes === undefined ? [op.from ?? START] : op.takes === 'given' ? values : values.filter(value => !state.gone.includes(value) && !(text && (value === START || value === WRITTEN)))
+				for (const value of taken) {
+					const into = (name: 'last' | 'other') => op.into.includes(name) ? value : state[name]
+					next[at]!.push(put({
+						names: op.into.includes('name') ? { ...state.names, [who]: value } : state.names, used: op.used ? { ...state.used, [who]: true } : state.used, last: into('last'), other: into('other'),
+						open: op.open ?? state.open, gone: op.takes === 'fresh' ? [...state.gone, value] : state.gone,
+					}))
+				}
+			}
+		}
+		return { states, next, edge, whole: true }
+	}
+	const verdicts = (): readonly Verdict[] => {
+		const fixes = ['F', 'Q', START, WRITTEN]
+		// 走法只有條件讀到 `q`、`fixed` 時才不同，這裡的條件都沒有讀。
+		const { states, next, edge, whole } = explore({ q: 'Q', fixed: 'F', me: '' })
+		return claims.map(({ kind, main, when, own, json }) => {
+			let counter = false
+			// 這條主張沒有寫到的值，和別的值沒有不同。
+			const seen = (value: string) => value !== WRITTEN || JSON.stringify(json).includes(JSON.stringify(literal[WRITTEN]))
+			for (const q of ['Q', START, WRITTEN].filter(seen)) for (const fixed of fixes.filter(seen)) for (const me of own ? only ?? ['M'] : ['M']) {
+				const asked = { q, fixed, me }
+				const holds = (test: Test | undefined, state: State) => test === undefined || test.holds(state, me, asked)
+				if (kind === 'invariant') counter ||= states.some(state => !holds(main, state))
+				else if (kind === 'reachability') counter ||= whole && edge.size === 0 && !states.some(state => holds(main, state))
+				else if (whole) {
+					const back: number[][] = states.map(() => [])
+					for (const [at, to] of next.entries()) for (const item of to) back[item]!.push(at)
+					// 還有沒看的步驟時，當成也許回得去。
+					const good = new Set(states.flatMap((state, at) => holds(main, state) || edge.has(at) ? [at] : []))
+					const queue = [...good]
+					for (let at = queue.pop(); at !== undefined; at = queue.pop()) for (const before of back[at]!) if (!good.has(before)) {
+						good.add(before)
+						queue.push(before)
+					}
+					counter ||= states.some((state, at) => holds(when, state) && !good.has(at))
+				}
+			}
+			return { counter, open: !whole || edge.size > 0, lost: new Set() }
+		})
+	}
+	return { operations, claims, verdicts }
+}

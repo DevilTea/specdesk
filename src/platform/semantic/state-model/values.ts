@@ -10,7 +10,7 @@ import { valueSupply } from '../operation-choices'
 import { ARITHMETIC_OPS, isSetting, readPlaces, referenceOf, visitThrough, type Comparison, type Facts, type Source } from './facts'
 import { boundsOf, difference, isNumeric, largest, linearOf, minus, numberOf, order, over, plus, smallest, spanOf, stepOf, times, whole, writeNumber, ZERO, type Linear, type NumericType, type Rational } from './numbers'
 import type { Relevant } from './relevant'
-import { identifies, ownerOf } from './subjects'
+import { creatorsOf, identifies, ownerOf } from './subjects'
 import { nounPlace, placeKey, visit, type Item, type Place } from './terms'
 
 /**
@@ -327,6 +327,8 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 	const given = new Set(facts.parts.flatMap(({ params, outcomes }) => [...params, ...outcomes.flatMap(({ outcome }) => (outcome.choices ?? []).map(choice => choice.noun))]))
 	for (const noun of [...given, ...relevant.nouns.keys(), ...relevant.claim.named, ...relevant.subjects.keys()]) for (const place of placesIn(nounPlace(world, noun))) touch(place)
 	const fresh = new Set(facts.parts.flatMap(({ outcomes }) => outcomes.flatMap(({ outcome }) => (outcome.choices ?? []).filter(choice => choice.fresh).map(choice => choice.noun))))
+	// 用不完的 `fresh` 不分哪一組，要避開的都一樣（17 §1.1）：看得出來有沒有被用掉時，會用掉文字的地方連在一起，才挑得到同一個。整數的編號不同種類之間當成不會重複，另外列成限定（D559）。
+	if (relevant.spent.has('text')) join([...known].filter(([, place]) => nameKind(place.type) === 'text' && (fresh.has(place.noun) || isIdentity(world, place) || creatorsOf(world, place.noun).length > 0)).map(([key]) => key))
 
 	const members = new Map<string, string[]>()
 	for (const key of parentOf.keys()) members.set(root(key), [...members.get(root(key)) ?? [], key])

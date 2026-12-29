@@ -104,6 +104,11 @@ describe('其他看得到別的主體的地方', () => {
 		expect((await at(spec, { c: back({ op: 'exists', list: 'rows', holds: cmp('eq', { field: 'id' }, int(5)) }) })).ask()).toMatch(/^undecided/u)
 	})
 
+	it('觸發的事件屬於整個系統：別的帳號也開得了', async () => {
+		const start = [operation('start', [failure('no'), failure('busy'), outcome('done', { events: [{ lifecycleId: 'tmp:job', event: 'turnOn', whenUnavailable: 'busy' }] })], ['acc']), predicated('condition', 'tmp:may', 'start', 'no', ok)]
+		expect((await at([...accounts, lamp('job', SYSTEM), ...start], { c: always(any(not(during('job', 'on')), ok)) })).ask()).toMatch(/^fails allow\(acc=\S+\):done start\(acc=\S+\):done$/u)
+	})
+
 	it('主張沒有說的那一種，名字有地方讀：是哪一個有差別', async () => {
 		const spec = [
 			noun('van', TEXT), lamp('truck', VAN), flag('seen', false, VAN), noun('last', TEXT, { ...SYSTEM, initial: 'none' }), noun('before', TEXT, { ...SYSTEM, initial: 'none' }),
@@ -119,6 +124,64 @@ describe('其他看得到別的主體的地方', () => {
 			expect(space.ask(key)).toBe('holds')
 			expect(space.limits(key)).toEqual([])
 		}
+	})
+})
+
+describe('別人用 `fresh` 挑走的值，這一個就挑不到（D585 (4)(5)）', () => {
+	const NEW = { extra: { choices: [{ noun: 'z', fresh: true }] } }
+	const types = [[TEXT, 'zz', lit('text', 'zz')], [NUMBER, '77', int(77)]] as const
+	const same = (left: string, right: string) => cmp('eq', n(left), n(right))
+
+	it('`recoverability` 要的是某一個值：`for` 列的，或沒有寫起始值、不會變的那一個', async () => {
+		for (const [type, initial, start] of types) {
+			const waiting = cmp('eq', n('name'), start)
+			const spec = [noun('acc', TEXT), noun('q', type), noun('z', type), noun('fixed', type, { ...SYSTEM, outside: 'fixed' }), noun('name', type, { ...ACCOUNT, initial }), ...does('pick', { name: n('z') }, { params: ['acc'], when: waiting, ...NEW })]
+			const space = await at(spec, { asked: { ...back(same('name', 'q'), waiting), for: ['q'] }, kept: back(same('name', 'fixed'), waiting) })
+			for (const key of ['asked', 'kept']) expect(space.ask(key)).toMatch(/^undecided .*not_found_in_range\(acc subjects\)/u)
+		}
+	})
+
+	it('別的操作挑走同一組的，和主張讀到的資料沒有關係也算', async () => {
+		for (const [type, initial, start] of types) {
+			const waiting = cmp('eq', n('last'), start)
+			const spec = [noun('q', type), noun('z', type), noun('last', type, { ...SYSTEM, initial }), noun('other', type, { ...SYSTEM, initial }), ...does('pick', { last: n('z') }, { when: waiting, ...NEW })]
+			const burn = does('burn', { other: n('z') }, NEW)
+			const claims = { c: { ...back(same('last', 'q'), waiting), for: ['q'] } }
+			expect((await at(spec, claims)).ask()).toBe('holds')
+			expect((await at([...spec, ...burn], claims)).ask()).toMatch(type === TEXT ? /^fails burn\(z=\S+\):done$/u : /^undecided not_found_in_range\(names_apart\)$/u)
+		}
+	})
+
+	it('不是用 `fresh` 的也會用掉：放進自己清單的識別欄位、當成建立的帳號的名字', async () => {
+		const waiting = cmp('eq', n('last'), lit('text', 'zz'))
+		const claims = { c: { ...back(same('last', 'q'), all(waiting, not(used))), for: ['q'] } }
+		const last = [noun('q', TEXT), noun('last', TEXT, { ...SYSTEM, initial: 'zz' }), flag('used', false, ACCOUNT), ...does('use', { used: TRUE }, { params: ['acc'] })]
+		// 自己要先 `used` 才記得了，那時已經不問；別的帳號記了 `q`，就再也挑不到。
+		const noted = [
+			noun('acc', TEXT), noun('z', TEXT), ...last, noun('notes', { type: 'list', fields: [field('id', TEXT)], identity: 'id' }, { ...ACCOUNT, initial: [] }),
+			...does('pick', { last: n('z') }, { when: waiting, ...NEW }), ...does('note', { notes: { edit: { add: [{ record: { id: n('z') } }] } } }, { params: ['acc', 'z'], when: all(used, cmp('eq', { op: 'count', list: 'notes' }, int(0))) }),
+		]
+		expect((await at(noted, claims)).ask()).toMatch(/^undecided (?!budget)/u)
+		const named = [
+			noun('acc', TEXT), lamp('login', ACCOUNT), ...last, operation('register', [failure('taken'), outcome('done', { creates: 'tmp:login', whenExists: 'taken' })], ['acc']),
+			...does('pick', { last: n('acc') }, { when: waiting, extra: { choices: [{ noun: 'acc', fresh: true }] } }),
+		]
+		// 自己的名字不問：是別的帳號註冊時用掉了 `q`。
+		expect((await at(named, { c: { ...claims.c, assert: any(same('last', 'q'), same('q', 'acc')) } })).ask()).toMatch(/^(?:fails|undecided) /u)
+	})
+
+	it('用不完的不分哪一組：別的名詞挑走一樣的文字也算', async () => {
+		const waiting = cmp('eq', n('last'), lit('text', 'zz'))
+		const spec = [
+			noun('q', TEXT), noun('z', TEXT), noun('w', TEXT), noun('last', TEXT, { ...SYSTEM, initial: 'zz' }), noun('other', TEXT, { ...SYSTEM, initial: 'zz' }), flag('open'),
+			...does('pick', { last: n('z') }, { when: all(waiting, yes(n('open'))), ...NEW }), ...does('burn', { other: n('w'), open: TRUE }, { extra: { choices: [{ noun: 'w', fresh: true }] } }),
+		]
+		expect((await at(spec, { c: { ...back(same('last', 'q'), waiting), for: ['q'] } })).ask()).toMatch(/^fails burn\(w=\S+\):done$/u)
+	})
+
+	it('`choices` 只剩一個值時，不是 `recoverability` 也一樣：挑不到就不知道會變成什麼', async () => {
+		const spec = [noun('acc', TEXT), noun('z', NUMBER), noun('name', NUMBER, { ...ACCOUNT, initial: '77' }), flag('used', false, ACCOUNT), ...does('pick', { name: n('z'), used: TRUE }, { params: ['acc'], when: not(used), ...NEW }), predicated('choice', 'tmp:only', 'pick', 'done', cmp('eq', n('z'), int(5)))]
+		expect((await at(spec, { c: always(any(not(used), cmp('eq', n('name'), int(5)))) })).ask()).toMatch(/^undecided .*choice_impossible\(pick done z\)/u)
 	})
 })
 
@@ -178,6 +241,18 @@ describe('整數的編號和一般的數', () => {
 		const space = await at(spec, { own: always(not(used)), shared: always(any(both, all(used, not(used)))) })
 		expect(space.ask('own')).toMatch(/^fails (?=.*set\(q=600\):done).*use\(van=\d+\):done$/u)
 		expect(space.ask('shared')).toMatch(/^fails (?:make\(van=\d+\):done )*set\(q=600\):done/u)
+	})
+
+	it('可以換的編號和文字一樣互換：狀態不會變多', async () => {
+		const states = async (type: Json) => {
+			const own = { ...type, optional: true }
+			const has = (name: string) => ({ op: 'isPresent', args: [n(name)] })
+			const spec = [noun('id', type), noun('last', own, { ...SYSTEM, initial: null }), noun('seen', own, { ...SYSTEM, initial: null }), ...does('issue', { seen: n('last'), last: n('id') }, { extra: { choices: [{ noun: 'id', fresh: true }] } }), ...does('back', { last: n('seen') })]
+			const space = await at(spec, { c: always(any(not(has('seen')), has('last'))) })
+			expect(space.ask()).toBe('holds')
+			return space.answer().states
+		}
+		expect(await states(NUMBER)).toBe(await states(TEXT))
 	})
 
 	it('同一份規格有別種型別的參數和資料：照樣重放得出來', async () => {
