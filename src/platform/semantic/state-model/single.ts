@@ -46,9 +46,12 @@ export type Label =
 /** 因為範圍被擋下來的一步：哪個操作的哪個結果，超出的是哪幾份清單、哪幾個數（`placeKey`），和做完會變成怎樣。 */
 export type Blocked = Readonly<{ operation: string; outcome: string; by: readonly string[]; after: State }>
 
+/** 做得成的一步：哪個操作的哪個結果，走到哪一個狀態。 */
+export type Taken = Readonly<{ operation: string; outcome: string; key: string }>
+
 /** 走的時候順便看的東西；每個狀態只叫一次。 */
 export type Observer = Readonly<{
-	expanded?: (state: State, key: string, moves: Readonly<{ to: readonly string[]; blocked: readonly Blocked[] }>) => void
+	expanded?: (state: State, key: string, moves: Readonly<{ to: readonly string[]; made: readonly Taken[]; blocked: readonly Blocked[] }>) => void
 	/** 有一步因為這個數（`placeKey`）太大或太小被擋下來。 */
 	capped?: (key: string, side: 'min' | 'max') => void
 	happened?: (what: Readonly<{ operation: string; outcome: string }> | Readonly<{ lifecycle: string; event: string }>) => void
@@ -390,6 +393,7 @@ export function singleSystem({ world, relevant, values, stepper, evaluator, cond
 		const steps: TransitionStep<State, Label>[] = []
 		const omitted = new Set<string>()
 		const blocked: Blocked[] = []
+		const done: Taken[] = []
 		for (const parts of operations) for (const { step, to, label } of call(state, parts)) {
 			if (step.kind === 'lost') {
 				if (first && step.outcome !== undefined) observer?.happened?.({ operation: parts.operation.id, outcome: step.outcome })
@@ -403,6 +407,7 @@ export function singleSystem({ world, relevant, values, stepper, evaluator, cond
 				blocked.push({ operation: parts.operation.id, outcome: step.outcome, by, after: to })
 				continue
 			}
+			if (first) done.push({ operation: parts.operation.id, outcome: step.outcome, key: keyOf(to) })
 			steps.push(step.doubts.length > 0 ? { label, to, doubts: reasonsOf(step.doubts) } : { label, to })
 		}
 		for (const item of relevant.environment) {
@@ -420,7 +425,7 @@ export function singleSystem({ world, relevant, values, stepper, evaluator, cond
 			}
 		}
 		if (state.happened) steps.push({ label: { kind: 'idle' }, to: { ...state, happened: undefined } })
-		if (first) observer?.expanded?.(state, key, { to: steps.flatMap(step => step.lost ? [] : [keyOf(step.to)]), blocked })
+		if (first) observer?.expanded?.(state, key, { to: steps.flatMap(step => step.lost ? [] : [keyOf(step.to)]), made: done, blocked })
 		const [head, ...rest] = [...omitted].sort()
 		return head === undefined ? { steps } : { steps, omitted: [head, ...rest] }
 	}

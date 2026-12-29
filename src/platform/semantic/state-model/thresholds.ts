@@ -7,12 +7,12 @@ import type { Evaluator } from './evaluate'
 import { readPlaces, visitThrough, type Comparison, type Depth, type Facts } from './facts'
 import type { View } from './moment'
 import { textOf } from './names'
-import { numberOf, order, plus } from './numbers'
+import { numberOf, order, plus, whole, type Rational } from './numbers'
 import { compilePatched, truthOf, type Patched } from './patched'
 import { mergeReads, type Reads } from './reads'
 import type { Reason } from './reasons'
 import type { Relevant } from './relevant'
-import type { Blocked, State } from './single'
+import type { Blocked, State, Taken } from './single'
 import { creatorsOf, lifecycleSubject, operationTouches, ownerOf } from './subjects'
 import { placeKey } from './terms'
 import { valuesAt, type Bounds, type Values } from './values'
@@ -24,18 +24,24 @@ import { valuesAt, type Bounds, type Values } from './values'
  * 逐筆的比較拿存下來的欄位分組時，分不出是哪一筆碰到的，當成沒有碰到。
  */
 export type Thresholds = Readonly<{
-	watch: (state: State, key: string, moves: Readonly<{ to: readonly string[]; blocked: readonly Blocked[] }>, view: (state: State) => View) => void
+	watch: (state: State, key: string, moves: Readonly<{ to: readonly string[]; made: readonly Taken[]; blocked: readonly Blocked[] }>, view: (state: State) => View) => void
 	/** 從每一組起點各自看：沒有碰到門檻的比較。 */
-	missed: (starts: readonly Readonly<{ key: string; group: string }>[]) => readonly Missed[]
+	missed: (starts: Starts) => readonly Missed[]
+	/** 放大重走之後（D584 (1)）：這幾個比較，有哪個操作的結果會讓它翻面，卻只在被放大過的限定擋住的一步看得到。 */
+	stuck: (starts: Starts, again: readonly Missed[], larger: ReadonlySet<string>) => readonly Missed[]
 	/** 起點是哪一組：`fixed` 和沒寫的起始值。 */
 	groupOf: (state: State) => string
 }>
 
+type Starts = readonly Readonly<{ key: string; group: string }>[]
+/** 被擋的一步：擋住它的限定，和做完之後各會是多少（清單是筆數，數字是那幾個數）。 */
+export type Stopped = ReadonlyMap<string, readonly Rational[]>
+
 /**
  * `by` 是擋下來的限定。`again` 是同一個方向的翻面在沒被擋的一步看過：放大一次重走，沒有反例就算數（D584 (1)）。
- * `steps` 是每一步各被哪幾個限定擋住：同一步的要一起放大，只放大其中一個還是走不過去。
+ * `steps` 是每一步各被哪幾個限定擋住：同一步的要一起放大，而且要放得下做完的樣子，不然還是走不過去。
  */
-export type Missed = Readonly<{ reason: Reason; by: readonly string[]; again: boolean; steps: readonly (readonly string[])[] }>
+export type Missed = Readonly<{ reason: Reason; by: readonly string[]; again: boolean; steps: readonly Stopped[]; index?: number }>
 
 type Probe = Readonly<{
 	comparison: Comparison
@@ -52,11 +58,12 @@ type Probe = Readonly<{
 }>
 /**
  * 一個狀態裡一個比較的樣子：`hit` 是剛好相等又放得下，`yes`、`no` 是看到成立、不成立，`sure` 是兩個都知道。
- * `flips` 是被擋的一步做完會怎麼翻面（{@link turn}，看不出來的是 undefined），和擋住它的限定。
+ * `flips` 是被擋的一步做完會怎麼翻面（{@link turn}，看不出來的是 undefined），和擋住它的限定。`what` 是哪個操作的哪個結果。
  */
-type Mark = Readonly<{ group: string; hit: boolean; yes: boolean; no: boolean; sure: boolean; blocked: readonly string[]; flips: readonly Readonly<{ turn: string | undefined; by: readonly string[] }>[]; set: boolean }>
+type Mark = Readonly<{ group: string; hit: boolean; yes: boolean; no: boolean; sure: boolean; blocked: readonly string[]; flips: readonly Readonly<{ turn: string | undefined; what: string; step: Stopped }>[]; set: boolean }>
 
 type Side = Readonly<{ yes: unknown; no: unknown }>
+const whatOf = ({ operation, outcome }: Readonly<{ operation: string; outcome: string }>): string => `${operation}/${outcome}`
 /** 翻面的方向：做之前和做之後各是成立還是不成立。沒有翻面時是空的。 */
 const turn = (from: Side, to: Side): string => from.yes === to.yes && from.no === to.no ? '' : `${String(from.yes)}/${String(from.no)} ${String(to.yes)}/${String(to.no)}`
 
@@ -87,7 +94,7 @@ export function thresholdsOf(world: ExpressionWorld, facts: Facts, relevant: Rel
 		if (kind === 'none' || values.constant(noun) !== undefined || values.group(noun)) return false
 		return world.noun(noun)?.data[OUTSIDE_FIELD] === 'fixed' || values.initial(noun) === undefined
 	}).sort()
-	const marks = new Map<string, Readonly<{ to: readonly string[]; marks: readonly Mark[] }>>()
+	const marks = new Map<string, Readonly<{ to: readonly string[]; made: readonly Taken[]; marks: readonly Mark[] }>>()
 
 	const look = (probe: Probe, view: View) => {
 		const found = probe.compiled?.run(evaluator.inputs(probe.compiled.closure, view))
@@ -105,19 +112,38 @@ export function thresholdsOf(world: ExpressionWorld, facts: Facts, relevant: Rel
 			return number !== undefined && up !== undefined && down !== undefined && order(plus(number, up), max) <= 0 && order(number, plus(min, down)) >= 0
 		})
 	})
+	const stopped = ({ by, after }: Blocked): Stopped => new Map(by.map((key) => {
+		const value = after.nouns.get(bounds.get(key)?.place.noun ?? key)
+		return [key, rows.has(key) && Array.isArray(value) ? [whole(value.length)] : valuesAt(value, bounds.get(key)?.place.fields ?? []).flatMap(item => numberOf(item) ?? [])]
+	}))
+	/** 每一組起點走得到的狀態。 */
+	const reachable = (starts: Starts): readonly ReadonlySet<string>[] => {
+		const groups = new Map<string, string[]>()
+		for (const { key, group } of starts) groups.set(group, [...groups.get(group) ?? [], key])
+		return [...groups.values()].map((keys) => {
+			const reached = new Set(keys)
+			const queue = [...keys]
+			for (let key = queue.pop(); key !== undefined; key = queue.pop()) for (const next of marks.get(key)?.to ?? []) if (!reached.has(next)) {
+				reached.add(next)
+				queue.push(next)
+			}
+			return reached
+		})
+	}
+	const reasonAt = (index: number, by: Iterable<string>): Reason => ({ code: 'threshold_not_reached', comparison: placeOf(facts, index), nouns: [...by].sort() })
 	return {
 		groupOf: state => textOf(rigid.map(noun => state.nouns.get(noun))),
-		watch: (state, key, { to, blocked }, view) => {
+		watch: (state, key, { to, made, blocked }, view) => {
 			if (probes.length === 0) return
 			const now = view(state)
-			marks.set(key, { to, marks: probes.map((probe): Mark => {
+			marks.set(key, { to, made, marks: probes.map((probe): Mark => {
 				const own = blocked.filter(item => probe.operations.has(item.operation))
 				const seen = look(probe, now)
 				const sure = (side: typeof seen): side is NonNullable<typeof seen> => side !== undefined && side.yes !== 'unknown' && side.no !== 'unknown'
 				const flips = own.flatMap((item) => {
 					const after = look(probe, view(item.after))
 					const found = sure(seen) && sure(after) ? turn(seen, after) : undefined
-					return found === '' ? [] : [{ turn: found, by: item.by }]
+					return found === '' ? [] : [{ turn: found, what: whatOf(item), step: stopped(item) }]
 				})
 				// 直接設成的數超出上限被擋掉：當成放不下。
 				const set = own.some(item => item.by.some(by => probe.numbers.includes(by) && facts.sources.get(by)!.some(source => source.context.operation === item.operation && source.context.outcome === item.outcome && source.by === 'value' && !facts.parents(source.value, source.items, source.context).some(from => placeKey(from.place) === by && !source.context.given.has(from.place.noun)))))
@@ -134,16 +160,8 @@ export function thresholdsOf(world: ExpressionWorld, facts: Facts, relevant: Rel
 			}) })
 		},
 		missed: (starts) => {
-			const found = new Map<number, Readonly<{ by: Set<string>; again: boolean; steps: readonly (readonly string[])[] }>>()
-			const groups = new Map<string, string[]>()
-			for (const { key, group } of starts) groups.set(group, [...groups.get(group) ?? [], key])
-			for (const keys of groups.values()) {
-				const reached = new Set(keys)
-				const queue = [...keys]
-				for (let key = queue.pop(); key !== undefined; key = queue.pop()) for (const next of marks.get(key)?.to ?? []) if (!reached.has(next)) {
-					reached.add(next)
-					queue.push(next)
-				}
+			const found = new Map<number, Readonly<{ by: Set<string>; again: boolean; steps: readonly Stopped[] }>>()
+			for (const reached of reachable(starts)) {
 				for (const [at, probe] of probes.entries()) {
 					const seen = new Map<string, { hit: boolean; yes: boolean; no: boolean }>()
 					const blocked = new Set<string>()
@@ -169,10 +187,35 @@ export function thresholdsOf(world: ExpressionWorld, facts: Facts, relevant: Rel
 					const known = found.get(probe.index)
 					const again = !probe.perRow && probe.compiled !== undefined && met && flips.every(item => item.turn !== undefined && turned.has(item.turn))
 					if (again && flips.length === 0) continue
-					found.set(probe.index, { by: new Set([...known?.by ?? [], ...again ? flips.flatMap(item => item.by) : blocked]), again: again && known?.again !== false, steps: [...known?.steps ?? [], ...flips.map(item => item.by)] })
+					found.set(probe.index, { by: new Set([...known?.by ?? [], ...again ? flips.flatMap(item => [...item.step.keys()]) : blocked]), again: again && known?.again !== false, steps: [...known?.steps ?? [], ...flips.map(item => item.step)] })
 				}
 			}
-			return [...found].map(([index, { by, again, steps }]): Missed => ({ reason: { code: 'threshold_not_reached', comparison: placeOf(facts, index), nouns: [...by].sort() }, by: [...by].sort(), again, steps }))
+			return [...found].map(([index, { by, again, steps }]): Missed => ({ reason: reasonAt(index, by), by: [...by].sort(), again, steps, index }))
+		},
+		stuck: (starts, again, larger) => {
+			const found = new Map<number, Set<string>>()
+			for (const reached of reachable(starts)) for (const [at, { index }] of probes.entries()) {
+				if (!again.some(item => item.index === index)) continue
+				/** 做得成的翻面，和被擋下來的翻面各被哪幾個限定擋住。 */
+				const turned = new Set<string>()
+				const blocked = new Map<string, Set<string>>()
+				for (const key of reached) {
+					const state = marks.get(key)
+					const mark = state?.marks[at]
+					if (!mark) continue
+					for (const step of state.made) {
+						const after = marks.get(step.key)?.marks[at]
+						if (mark.sure && after?.sure) turned.add(textOf([whatOf(step), turn(mark, after)]))
+					}
+					for (const flip of mark.flips) {
+						const by = [...flip.step.keys()].filter(item => larger.has(item))
+						const own = textOf([flip.what, flip.turn ?? null])
+						if (by.length > 0) blocked.set(own, new Set([...blocked.get(own) ?? [], ...by]))
+					}
+				}
+				for (const [own, by] of blocked) if (!turned.has(own)) found.set(index, new Set([...found.get(index) ?? [], ...by]))
+			}
+			return [...found].map(([index, by]): Missed => ({ reason: reasonAt(index, by), by: [...by].sort(), again: false, steps: [], index }))
 		},
 	}
 }

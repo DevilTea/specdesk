@@ -26,6 +26,14 @@ describe('型別有上下限的整數，走到型別的上下限（D584 (2)）',
 		expect(await ask([typed(type), flag('g'), ...does('inc', { n: plus('n', by), g: FALSE })], off, 'recoverability')).toBe('undecided value_out_of_type(inc done n)')
 	})
 
+	it('record 的欄位也一樣：小的走得到，太大的一開始就知道走不完', async () => {
+		const record = (max: number) => [noun('r', { type: 'record', fields: [field('c', between(0, max)), field('d', NUMBER)] }, { initial: { c: '0', d: '0' }, ...SYSTEM }), flag('g'), ...does('inc', { r: { record: { c: plus({ noun: 'r', follow: ['c'] }, 1), d: int(0) } }, g: FALSE })]
+		expect(await ask(record(9), off)).toBe('undecided value_out_of_type(inc done r)')
+		const space = await at(record(1_000_000_000), off)
+		expect(space.ask('c')).toMatch(/^undecided threshold_not_reached\(r\S*\)$/u)
+		expect(space.answer('c').states).toBeLessThan(100)
+	})
+
 	it('有條件擋住的，走完就是證明；走不到的也確定', async () => {
 		const spec = [typed(between(0, 40)), ...does('inc', { n: plus('n', 1) }, { when: cmp('lt', n('n'), int(40)) }), ...does('dec', { n: plus('n', -1) }, { when: cmp('gt', n('n'), int(0)) })]
 		const space = await at(spec, cmp('lte', n('n'), int(40)))
@@ -138,6 +146,35 @@ describe('被擋的一步會翻面，但是同一個方向看過了（D584 (1)�
 		...does('zed', { z: plus('z', 1) }, { when: cmp('lt', n('z'), int(1)) }), ...does('down', { m: plus('m', -1) }),
 		...does('inc', { a: plus('a', 1), m: plus('m', -1) }, { when: all(cmp('eq', n('z'), int(1)), cmp('eq', cmp('add', n('m'), cmp('add', n('z'), n('z'))), int(0)), when) }),
 	]
+
+	it('被擋的一步直接設成別的值：放大到放得下做完的樣子', async () => {
+		const [zero, unsafe] = [cmp('lte', n('a'), int(0)), not(yes(n('safe')))]
+		const low = any(yes(n('safe')), zero)
+		const three = (value: Json): Json => plus(plus(value, value), value)
+		const flipping = [number('a', 0), number('m', 0), flag('safe'), ...enter, ...does('incSafe', { a: plus('a', 1) }, { when: all(yes(n('safe')), zero) }), ...does('minc', { m: plus('m', 1) })]
+		// `k` 一次加五，`m` 一次只加一；`inc` 把 `m` 直接設成 `k` 的三倍。
+		const direct = [...flipping, number('k', 0), number('w', 0), ...does('kinc', { k: plus('k', 5) }), ...does('winc', { w: plus('w', 5) }), ...does('inc', { a: plus('a', 1), m: three(n('k')) }, { when: all(cmp('gt', n('w'), int(0)), cmp('gte', n('m'), int(0)), cmp('eq', n('k'), plus('w', n('w'))), unsafe) })]
+		expect((await ask(direct, low)).split(' ').sort()).toEqual(['fails', 'inc:done', 'kinc:done', 'kinc:done', 'winc:done'])
+		// 設成的值存在另一個名詞裡，由參數乘三存進去。
+		const stored = [...flipping, noun('q', NUMBER), number('s', 0), ...does('put', { s: three(n('q')) }, { params: ['q'] }), ...does('inc', { a: plus('a', 1), m: three(n('s')) }, { when: all(cmp('gt', n('s'), int(3)), cmp('gte', n('m'), int(0)), unsafe) })]
+		expect(await ask(stored, low)).toMatch(/^fails put\(q=\d+\):done inc:done$/u)
+		// 設成清單的加總。
+		const sum: Json = { op: 'sum', list: 'rows', as: 'r', of: { field: 'v', of: 'r' } }
+		const summed = [...flipping, noun('q', between(0, 3)), noun('rid', TEXT), noun('rows', { type: 'list', fields: [field('id', TEXT), field('v', NUMBER)], identity: 'id' }, { initial: [], ...SYSTEM }), ...does('add', { rows: { edit: { add: [{ record: { id: n('rid'), v: n('q') } }] } } }, { params: ['q'], extra: { choices: [{ noun: 'rid', fresh: true }] } }), ...does('inc', { a: plus('a', 1), m: three(sum) }, { when: all(cmp('gte', n('m'), int(0)), cmp('gte', sum, int(3)), unsafe) })]
+		expect(await ask(summed, low)).toMatch(/^fails add\(q=3 rid=\S+\):done inc:done$/u)
+	})
+
+	it('放大之後才做得到的操作，翻面還是被同一個限定擋住：不說成立', async () => {
+		// `m` 先看到 2，放大看到 3。`bad` 要 `m` 是 `w` 的三倍（1 和 3）才做得到，做完 `m` 是 4，又放不下。真的會錯。
+		const zero = cmp('lte', n('a'), int(0))
+		const moving = [number('a', 0), number('m', 0), number('w', 0), flag('safe'), ...enter, ...does('minc', { m: plus('m', 1) }), ...does('winc', { w: plus('w', 1) }, { when: cmp('lt', n('w'), int(1)) }),
+			...does('incSafe', { a: plus('a', 1), m: plus('m', 1) }, { when: all(yes(n('safe')), zero) }),
+			...does('bad', { a: plus('a', 1), m: plus('m', 1) }, { when: all(cmp('eq', n('w'), int(1)), cmp('eq', n('m'), plus('w', plus('w', n('w')))), not(yes(n('safe')))) })]
+		expect(await ask(moving, any(yes(n('safe')), zero))).toBe('undecided threshold_not_reached(m assert#1)')
+		// 清單：加到放得下第四筆就看得到。
+		const listed = [...base(), ...one('3'), ...enter, ...does('incSafe', { a: plus('a', 1), rows: adding(own('9')) }, { when: all(yes(n('safe')), cmp('lte', n('a'), int(5)), not(has('9'))) }), ...does('bad', { a: plus('a', 1), rows: adding(own('4')) }, { when: all(has('1'), has('2'), has('3'), not(has('4')), not(yes(n('safe')))) })]
+		expect(await ask(listed, steady)).toMatch(/^fails (add[123]:done ){3}bad:done$/u)
+	})
 
 	it('數字的上下限：一樣放大一次', async () => {
 		expect((await ask(counted(not(yes(n('safe')))), steady)).split(' ').sort()).toEqual(['fails', 'down:done', 'down:done', 'inc:done', 'zed:done'].sort())

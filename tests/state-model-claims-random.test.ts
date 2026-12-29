@@ -2,7 +2,6 @@ import { rm } from 'node:fs/promises'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { rng } from './support/random-spec'
 import { randomClaims, type RandomClaim, type Verdict } from './support/random-claims'
 import { claimSpace } from './support/state-claim'
@@ -26,15 +25,6 @@ function wrong({ kind }: RandomClaim, answer: string, { counter, open, lost }: V
 const FIRST = Number(process.env.SPECDESK_TEST_SEED ?? 1)
 const COUNT = Number(process.env.SPECDESK_TEST_COUNT ?? 15)
 
-/** 限定裡被封頂的數，型別自己都少寫一邊：封頂是照規則來的，不是該走到型別的上下限卻沒有走（D584 (2)）。 */
-const openEnded = (limits: readonly string[], operations: readonly SemanticOperation[]): boolean => {
-	const capped = limits.flatMap(limit => /^(\S+) capped$/u.exec(limit)?.[1] ?? [])
-	return capped.length > 0 && capped.every(key => operations.some((item) => {
-		const { key: own, type } = (item as unknown as { data?: { key?: string; type?: { min?: string; max?: string } } }).data ?? {}
-		return own === key && (type?.min === undefined || type.max === undefined)
-	}))
-}
-
 describe('隨機的規格不說錯', () => {
 	it(`種子 ${FIRST} 開始的 ${COUNT} 份`, async () => {
 		const found: string[] = []
@@ -48,10 +38,9 @@ describe('隨機的規格不說錯', () => {
 				const [status] = answer.split(' ')
 				counts[`${claim.kind} ${status}`] = (counts[`${claim.kind} ${status}`] ?? 0) + 1
 				const error = wrong(claim, answer, verdicts[index]!, space.names(space.relevant(`c${index}`).operations.keys()))
-				// 清單放多一點就看得到反例的，是已知的限定大小（strictness 第 55 列：被擋的那一步不會馬上讓比較翻面）；另外數，不能多。
-				// 沒有上限的數先封頂，擋住了會讓別的數超出型別的那一步，也是同一列。
-				const later = (key: string) => space.answer(key, { rows: 4, maxTime: 20_000 }).status !== 'holds' || (verdicts[index]!.lost.size > 0 && !verdicts[index]!.counter && openEnded(space.limits(key), spec.operations))
-				if (error === 'holds' && later(`c${index}`)) counts.short = (counts.short ?? 0) + 1
+				// 清單或數字放多一點就看得到的，是已知的限定大小（strictness 第 55 列：被擋的那一步不會馬上讓比較翻面）；另外數，不能多。被擋的那一步自己就會翻面的（`direct`）不算。
+				const later = (key: string) => [{ rows: 4 }, { margin: 12 }].some(more => space.answer(key, { ...more, maxTime: 20_000 }).status !== 'holds')
+				if (error === 'holds' && !claim.direct && later(`c${index}`)) counts.short = (counts.short ?? 0) + 1
 				else if (error || answer.includes('replay_mismatch')) found.push(`${seed}/c${index} ${claim.kind}: ${answer}`)
 			}
 		}

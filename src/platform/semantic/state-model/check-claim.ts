@@ -11,7 +11,7 @@ import { coverageOf, type Coverage } from './coverage'
 import { createEvaluator, type Evaluator } from './evaluate'
 import { factsOf, readPlaces, type Facts } from './facts'
 import type { View } from './moment'
-import { minus as negated, order, over, plus, stepOf, whole, type NumericType } from './numbers'
+import { largest, minus as negated, order, over, plus, smallest, stepOf, whole, type NumericType } from './numbers'
 import { FIXED_FROM, normalise, rename } from './names'
 import { othersMatter } from './others'
 import { distinctReasons, reasonOf, reasonText, type Reason } from './reasons'
@@ -20,7 +20,7 @@ import { datedNames, singleSystem, type Asked, type Label, type Single, type Sta
 import { createStepper } from './step'
 import { identifies, lifecycleSubject, mayRunOut, operationTouches, ownerOf } from './subjects'
 import { partialValues, type PartialValues } from './taint'
-import { thresholdsOf, unsolved, type Missed } from './thresholds'
+import { thresholdsOf, unsolved, type Missed, type Stopped } from './thresholds'
 import { valuesOf, type Bounds, type Values } from './values'
 
 /**
@@ -72,6 +72,8 @@ export type ClaimCheckOptions = Readonly<{
 	maxTime?: number
 	/** 每份清單先放幾筆。 */
 	rows?: number
+	/** 每一個會自己加減的數，上下限各多放多少；測試用來分辨是不是限定大小造成的。 */
+	margin?: number
 }>
 
 /** 計畫 §3.3 的上限：一條主張 10 秒 CPU、300,000 個狀態。 */
@@ -111,6 +113,8 @@ type Subject = Readonly<{ world: ExpressionWorld; claim: RuleClaim; kind: Kind; 
 type Larger = Readonly<{ rows: ReadonlyMap<string, number>; bounds: Bounds }>
 /** 一種筆數走完的結果。`blocked` 是擋下過操作、或碰不到門檻的清單：加一筆再試可能有用。 */
 type Attempt = Readonly<{ answer: ClaimAnswer; blocked: readonly string[]; spent: boolean }>
+/** 放大重走時要再看的：哪幾個比較、哪幾個限定放大了。 */
+type Counter = Readonly<{ again: readonly Missed[]; larger: ReadonlySet<string> }>
 /** 走一次的結果。`short` 是擋下過操作、又還沒到型別上下限的數；`again` 是要放大一次重走的比較，和擋住它的限定。 */
 type Walk = Attempt & Readonly<{ short: readonly string[]; again: readonly Missed[] }>
 
@@ -143,7 +147,8 @@ class Search {
 		this.others = othersMatter(world, relevant)
 		this.fresh = facts.parts.flatMap(({ operation, outcomes }) => outcomes.flatMap(({ outcome }) => (outcome.choices ?? []).filter(choice => choice.fresh && (mayRunOut(world, choice.noun) || !values.group(choice.noun))).map(({ noun }): Reason => ({ code: 'fresh_not_exhausted', operation: operation.id, outcome: outcome.id, noun }))))
 		;[this.limits, this.bounds] = this.limitsOf()
-		this.numbers = values.bounds
+		const margin = whole(this.options.margin ?? 0)
+		this.numbers = new Map([...values.bounds].map(([key, bound]) => [key, { ...bound, min: plus(bound.min, negated(margin)), max: plus(bound.max, margin) }]))
 	}
 
 	/** 沒有地方讀的參數（17 §5.1）：試一個就夠。 */
@@ -296,15 +301,17 @@ class Search {
 			return found.answer.status === 'holds' ? { answer: { rows, states: 0, status: 'undecided', reasons: [{ code: 'threshold_not_reached', nouns: found.short }] }, blocked: [], spent: next !== undefined } : { ...found, spent: next !== undefined }
 		}
 		if (done(found) || found.answer.status !== 'holds') return found
-		// 擋住翻面的限定放大一次，仍然沒有反例才算數（D584 (1)）。擋住同一步的一起放大，不同步的分開。
+		// 擋住翻面的限定放大一次，仍然沒有反例才算數（D584 (1)）。擋住同一步的一起放大，不同步的分開；要放得下那一步做完的樣子。
 		const reasons = distinctReasons(found.again.map(item => item.reason))
 		const open = (spent: boolean): Attempt => ({ answer: { rows, states: 0, status: 'undecided', reasons }, blocked: [...new Set(found.again.flatMap(item => item.by))].filter(key => rows.has(key)), spent })
-		const steps = [...new Map(found.again.flatMap(item => item.steps).map(by => [JSON.stringify([...by].sort()), by])).values()]
-		for (const by of steps.filter(by => !steps.some(other => other.length > by.length && by.every(key => other.includes(key))))) {
+		const steps = found.again.flatMap(item => item.steps)
+		const together = [...new Map(steps.map(step => [JSON.stringify([...step.keys()].sort()), [...step.keys()]])).values()]
+		for (const by of together.filter(by => !together.some(other => other.length > by.length && by.every(key => other.includes(key))))) {
+			const within = steps.filter(step => [...step.keys()].every(key => by.includes(key)))
 			let more: Larger | undefined = { rows, bounds: this.numbers }
-			for (const key of by) more = more && this.larger(more, key)
+			for (const key of by) more = more && this.larger(more, key, within)
 			if (!more) return open(false)
-			const next = this.walk(more.rows, more.bounds, true)
+			const next = this.walk(more.rows, more.bounds, { again: found.again, larger: new Set(by) })
 			if (next.spent) return open(true)
 			if (next.answer.status !== 'holds') return next
 		}
@@ -324,19 +331,20 @@ class Search {
 		return wide
 	}
 
-	/** 一個限定放大一次操作最多會加減的量；看不出會加多少時是 undefined。 */
-	private larger({ rows, bounds }: Larger, key: string): Larger | undefined {
+	/** 一個限定放大一次操作最多會加減的量，而且放得下 `steps` 做完的樣子（直接設成別的值的可能差更多）；看不出會加多少時是 undefined。 */
+	private larger({ rows, bounds }: Larger, key: string, steps: readonly Stopped[]): Larger | undefined {
+		const reached = steps.flatMap(step => step.get(key) ?? [])
 		const most = rows.get(key)
 		if (most !== undefined) {
 			const by = this.additions.get(key) ?? Number.POSITIVE_INFINITY
-			return Number.isFinite(by) ? { rows: new Map([...rows, [key, most + Math.max(1, by)]]), bounds } : undefined
+			return Number.isFinite(by) ? { rows: new Map([...rows, [key, Math.max(most + Math.max(1, by), ...new Set(reached.map(length => Number(length.top))))]]), bounds } : undefined
 		}
 		const own = bounds.get(key)
-		return own?.up && own.down ? { rows, bounds: new Map([...bounds, [key, { ...own, min: plus(own.min, negated(own.down)), max: plus(own.max, own.up) }]]) } : undefined
+		return own?.up && own.down ? { rows, bounds: new Map([...bounds, [key, { ...own, min: smallest([...reached, plus(own.min, negated(own.down))])!, max: largest([...reached, plus(own.max, own.up)])! }]]) } : undefined
 	}
 
-	/** 走一次。`counter` 是只找反例：碰不碰得到門檻、值試得夠不夠，前一次已經看過。 */
-	private walk(rows: ReadonlyMap<string, number>, bounds: Bounds, counter = false): Walk {
+	/** 走一次。`counter` 是放大之後只找反例：碰不碰得到門檻、值試得夠不夠，前一次已經看過；只再看那幾個比較會不會還是翻不過去。 */
+	private walk(rows: ReadonlyMap<string, number>, bounds: Bounds, counter?: Counter): Walk {
 		const { world, relevant, facts, evaluator, conditions, values, kind } = this.on
 		const stepper = createStepper(world, { nouns: new Set(relevant.nouns.keys()), evaluator })
 		const coverage = coverageOf(world, facts, values, this.partial, evaluator)
@@ -355,7 +363,7 @@ class Search {
 		const asks = claimConditions(this.on.claim.claim)
 		let assumed = false
 		for (const asked of this.asked) {
-			const thresholds = kind === 'reachability' || counter ? undefined : thresholdsOf(world, facts, relevant, values, evaluator, rows, bounds, this.additions)
+			const thresholds = kind === 'reachability' ? undefined : thresholdsOf(world, facts, relevant, values, evaluator, rows, bounds, this.additions)
 			const view = (state: State): View => ({ moment: single.momentOf(state), given: asked.given })
 			const single = singleSystem({
 				world, relevant, values, stepper, evaluator, conditions, rows, bounds, asked, unread: this.unread, maxStarts: MAX_STARTS,
@@ -388,7 +396,10 @@ class Search {
 			}
 			if (result.status === 'undecided' && result.exhausted !== undefined) return spent(result.exhausted)
 			if (single.overflow && !(kind === 'reachability' && result.status === 'holds')) return spent('starts')
-			if (thresholds && result.status === 'holds') missed.push(...thresholds.missed([...single.system.starts].map(({ state }) => ({ key: single.system.key(state), group: thresholds.groupOf(state) }))))
+			if (thresholds && result.status === 'holds') {
+				const starts = [...single.system.starts].map(({ state }) => ({ key: single.system.key(state), group: thresholds.groupOf(state) }))
+				missed.push(...counter ? thresholds.stuck(starts, counter.again, counter.larger) : thresholds.missed(starts))
+			}
 		}
 		if (!assumed) return ended({ answer: wrap({ rows, states: 0, status: 'undecided', reasons: [{ code: 'assume_never_holds' }] }), blocked: [], spent: false })
 
@@ -403,6 +414,7 @@ class Search {
 			const ranged = reasons.some(reason => reason.code === 'not_found_in_range' || reason.code === 'threshold_not_reached')
 			return ended({ answer: wrap({ rows, states: 0, status: 'undecided', reasons, possible }), blocked: ranged ? lists(omitted) : [], spent: false })
 		}
+		if (counter && missed.length > 0) return ended({ answer: wrap({ rows, states: 0, status: 'undecided', reasons: distinctReasons(missed.map(item => item.reason)) }), blocked: lists(missed.map(item => item.reason)), spent: false })
 		if (kind !== 'reachability' && !counter) {
 			// `when`、`after` 一次都沒有成立，而範圍擋下過操作：成立的時刻可能就在範圍外面（strictness 第 57 列，規則還沒定），不說成立。
 			const premise = kind === 'recoverability' ? 'when' : 'after'

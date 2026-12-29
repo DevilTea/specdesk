@@ -22,7 +22,7 @@ type Change = Readonly<{ name: string; to: Amount | Holds | Name }> | Readonly<{
 type Op = Readonly<{ key: string; params: readonly string[]; when: Holds | undefined; done: readonly Change[]; refused: readonly Change[]; creates: boolean; touches: boolean; fresh: boolean }>
 type Step = Readonly<{ op: string; outcome: string; given: Given; mine: string | undefined }>
 type Condition = Readonly<{ mine: boolean; json: Json; holds: (world: World, mine: string | undefined, step: Step | undefined, asked: string | undefined) => boolean }>
-export type RandomClaim = Readonly<{ kind: string; json: Json; when: Condition | undefined; until: Condition | undefined; main: Condition; asks: boolean }>
+export type RandomClaim = Readonly<{ direct?: true; kind: string; json: Json; when: Condition | undefined; until: Condition | undefined; main: Condition; asks: boolean }>
 export type RandomSpec = Readonly<{ operations: readonly SemanticOperation[]; claims: readonly RandomClaim[]; verdicts: () => readonly Verdict[] }>
 /** `counter` 是有反例；`open` 是有放不下、沒有看完的走法；`lost` 是哪些操作走得到不合型別的一步。 */
 export type Verdict = Readonly<{ counter: boolean; open: boolean; lost: ReadonlySet<string> }>
@@ -53,6 +53,13 @@ export function randomClaims({ pick, n: roll, chance }: Rng, count = 6): RandomS
 	if (chance(0.5)) sys.b = roll(2)
 	const outside = chance(0.25) ? pick(['fixed', 'free'] as const) : undefined
 	if (outside) sys.k = 0
+	/** 「`g`，或 `a` 不超過起始值」：`calm` 在 `g` 那一支翻面，`jump` 在另一支翻面，而且把 `b` 直接設成別的數的倍數，常常超出檢查的範圍（D584 (1)）。 */
+	const jumps = kind === 'none' && chance(0.3)
+	if (jumps) {
+		Object.assign(sys, { g: false, b: 0, c: 0 })
+		Object.assign(ranges, { a: {}, b: pick([{}, { min: 0 }]), c: pick([{}, { min: 0 }]) })
+	}
+	const far = jumps ? 30 : FAR
 	const own: Record<string, number | boolean> = kind === 'none' ? {} : { m: chance(0.3), t: roll(2) }
 	const system = Object.keys(sys)
 	const job = chance(0.3)
@@ -62,6 +69,8 @@ export function randomClaims({ pick, n: roll, chance }: Rng, count = 6): RandomS
 	const read = (name: string): Amount => ({ json: n(name), value: ({ world, mine }) => (Object.hasOwn(own, name) ? world.subjects[mine!]![name] : world.sys[name]) as number, mine: Object.hasOwn(own, name) })
 	const truth = (name: string): Holds => ({ json: yes(n(name)), value: read(name).value as unknown as (scope: Scope) => boolean, mine: Object.hasOwn(own, name) })
 	const numbers = (mine: boolean) => [...system.filter(name => typeof sys[name] === 'number'), ...(mine ? ['t'] : [])]
+	/** 別的數的三倍：直接存進去時，離檢查的上限比加減一次遠（D584 (1)）。 */
+	const tripled = (from: Amount): Amount => ({ json: cmp('add', cmp('add', from.json, from.json), from.json), value: scope => 3 * from.value(scope), mine: from.mine })
 	const flags = (mine: boolean) => ['g', ...(mine ? ['m'] : [])]
 	const amount = (mine: boolean, params: readonly string[]): Amount => {
 		const choice = roll(params.includes('q') ? 4 : 3)
@@ -159,7 +168,7 @@ export function randomClaims({ pick, n: roll, chance }: Rng, count = 6): RandomS
 			}
 			const by = pick([1, 1, 1, -1, 2])
 			const from = read(name)
-			found.push({ name, to: chance(0.65) ? { json: cmp('add', from.json, int(by)), value: scope => from.value(scope) + by, mine: from.mine } : amount(mine, params) })
+			found.push({ name, to: chance(0.65) ? { json: cmp('add', from.json, int(by)), value: scope => from.value(scope) + by, mine: from.mine } : chance(0.4) ? tripled(read(pick(numbers(mine)))) : amount(mine, params) })
 		}
 		for (const name of texts) if (chance(0.4)) found.push({ name, to: named(params) })
 		if (listed && chance(0.5)) {
@@ -187,6 +196,20 @@ export function randomClaims({ pick, n: roll, chance }: Rng, count = 6): RandomS
 		const refused = when && chance(0.2) ? changes(mine, passed) : []
 		const touches = [...(when ? [when] : [])].some(item => item.mine) || [...done, ...refused].some(item => 'rows' in item ? item.mine : Object.hasOwn(own, item.name) || item.to.mine)
 		ops.push({ key: `op${index}`, params: touches && kind === 'named' ? [...passed, 'acc'] : passed, when, done, refused, creates: false, touches, fresh })
+	}
+	const calm: Holds = { json: cmp('lte', n('a'), int(sys.a as number)), value: ({ world }) => (world.sys.a as number) <= (sys.a as number), mine: false }
+	if (jumps) {
+		const [flagged, free] = [truth('g'), { mine: false }]
+		const inc = (name: string, by: number): Change => ({ name, to: { json: cmp('add', n(name), int(by)), value: ({ world }) => (world.sys[name] as number) + by, ...free } })
+		const op = (key: string, done: readonly Change[], when?: Holds, params: readonly string[] = []): Op => ({ key, params, when, done, refused: [], creates: false, touches: false, fresh: false })
+		const [compare, least] = [pick(['gt', 'gte']), 3 + roll(2)]
+		const q: Amount = { json: n('q'), value: ({ given }) => given.q as number, mine: false }
+		ops.splice(roll(2), ops.length,
+			op('enter', [{ name: 'g', to: { json: lit('boolean', true), value: () => true, ...free } }]),
+			op('calm', [inc('a', 1)], { json: all(flagged.json, calm.json), value: scope => flagged.value(scope) && calm.value(scope), ...free }),
+			op('up', [inc('b', 1 + roll(2))]),
+			chance(0.6) ? op('put', [{ name: 'c', to: tripled(q) }], undefined, ['q']) : op('put', [inc('c', 2 + roll(3))]),
+			op('jump', [inc('a', 1), { name: 'b', to: tripled(read('c')) }], { json: all(not(flagged.json), cmp(compare, n('c'), int(least)), cmp('gte', n('b'), int(0))), value: scope => !flagged.value(scope) && COMPARE[compare]!(scope.world.sys.c as number, least) && (scope.world.sys.b as number) >= 0, ...free }))
 	}
 	if (kind !== 'none') {
 		const when = chance(0.5) ? condition(false) : undefined
@@ -235,7 +258,8 @@ export function randomClaims({ pick, n: roll, chance }: Rng, count = 6): RandomS
 		const term = condition(mine, asks ? ['p'] : [])
 		return { mine: term.mine, json: term.json, holds: (world, who, _, p) => term.value({ world, mine: who, given: p === undefined ? {} : { p } }) }
 	}
-	const claims = Array.from({ length: count }, (): RandomClaim => {
+	const claims = Array.from({ length: count }, (_, index): RandomClaim => {
+		if (jumps && index === 0) return { kind: 'invariant', direct: true, asks: false, when: undefined, until: undefined, json: { kind: 'invariant', assert: any(yes(n('g')), calm.json) }, main: { mine: false, json: any(yes(n('g')), calm.json), holds: world => world.sys.g === true || calm.value({ world, mine: undefined, given: {} }) } }
 		const mine = kind !== 'none' && chance(0.7)
 		const claimed = pick(['invariant', 'invariant', 'reachability', 'recoverability', 'absence'])
 		const asks = (listed || texts.length > 0) && chance(0.5)
@@ -278,7 +302,7 @@ export function randomClaims({ pick, n: roll, chance }: Rng, count = 6): RandomS
 			}
 			return next
 		}
-		const beyond = ({ sys: values, rows, subjects }: World) => rows.length > MOST_ROWS || [values, ...Object.values(subjects)].some(item => Object.values(item).some(number => typeof number === 'number' && Math.abs(number) > FAR))
+		const beyond = ({ sys: values, rows, subjects }: World) => rows.length > MOST_ROWS || [values, ...Object.values(subjects)].some(item => Object.values(item).some(number => typeof number === 'number' && Math.abs(number) > far))
 		for (let at = 0; at < nodes.length; at++) {
 			if (nodes.length > 6_000) {
 				open = true

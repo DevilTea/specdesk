@@ -132,6 +132,11 @@ export function factsOf(world: ExpressionWorld, relevant: Relevant, claim: RuleC
 					const put = (place: Place | undefined, value: unknown, items: Item | undefined) => {
 						if (!place) return
 						if (place.type?.type !== 'list' && place.type?.type !== 'record') return void store(place, { by: 'value', context, items, value })
+						// 整筆寫出來的 record，每個欄位各看各的，才看得出是自己加減。
+						if (place.type.type === 'record' && isRecord(value) && isRecord(value.record)) {
+							for (const [field, item] of Object.entries(value.record)) put(placeField(world, place, { id: field, key: undefined }), item, items)
+							return
+						}
 						for (const steps of leaves(place.type)) {
 							const inner = steps.reduce<Place | undefined>((at, step: Step) => at && placeField(world, at, step), place)
 							let computed = false
