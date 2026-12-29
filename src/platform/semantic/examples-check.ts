@@ -1123,12 +1123,21 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		 */
 		let targetsOnly = false
 		/**
-		 * 列填了由環境決定的結果時，合成只用來看模型算出的是不是它（D578 (3)）：不是時合成的結果沒有拿來比對，讀到的定義和表同樣不算求值到（證據層級）、不記比較，只記命中的目標。
-		 * 合成時先不記，留下忘掉每一次求值的方法；合成完就忘掉，之後預期欄、`effect` 或 invariant 讀到同一個定義時重新求一次、照舊記，和先後順序無關（{@link composeForGiven}）。
+		 * 列填了由環境決定的結果時（D578 (3)），沒有拿來和填的值比對的求值也不算求值到（證據層級）、不記比較，只記命中的目標：結果的合成（{@link composeForGiven}）、只看有沒有落在不可能的
+		 * 組合的決策表（D380），和求不出而被排除的 invariant。這時先不記，留下忘掉每一次求值的方法；做完就忘掉，預期欄、`effect` 或 invariant 讀到同一個定義時重新求一次、照舊記，和先後順序無關。
 		 */
 		let provisional: (() => void)[] | undefined
-		/** 不算數的合成讀到的定義（含依賴的）：`effect` 也讀到、操作後的值又有人讀時，要補算求值到（{@link countAfterComparisons}）。 */
-		const onlyComposed = new Set<string>()
+		/** 開始不算數的求值；回傳的函式結束它。 */
+		const pauseCounting = (): (() => void) => {
+			const forget: (() => void)[] = provisional = []
+			return () => {
+				provisional = undefined
+				for (const drop of forget) drop()
+			}
+		}
+		/** 不算數的求值讀到的定義（含依賴的），和有人讀的操作後的值經過的 `effect` 讀到的定義：兩邊都有的在列的最後補算求值到。 */
+		const uncountedDefinitions = new Set<string>()
+		const effectDefinitions = new Set<string>()
 		/** 這一次求值算不算數。 */
 		const counted = () => !targetsOnly && provisional === undefined
 		/** 不算數的時候求完值的定義（公式的值不進邊界覆蓋）。 */
@@ -1311,7 +1320,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				else {
 					// 真正求值時才算「列求值到這個定義」（證據層級，D265）：缺輸入、編譯不過時不算。
 					if (counted()) reach(id)
-					else if (provisional) for (const definition of closureOf(world, [id]).definitions) onlyComposed.add(definition)
+					else if (provisional) for (const definition of closureOf(world, [id]).definitions) uncountedDefinitions.add(definition)
 					;(targetsOnly ? outcomeTargetBudget : budget).remaining -= EVALUATION_COST
 					// 這個結果有筆數會變的改法時，只屬於這一次呼叫的參數的 ref 可能指到已經移除的筆，不檢查（{@link callOnly}）。
 					const changedBy = moment === AFTER && resizing.size > 0 ? (await actualOutcome()).id : undefined
@@ -1502,10 +1511,9 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		const composedOutcome = (): Promise<OutcomeResult> => composedMemo ??= typeof expectedOutcome === 'string' && givenElsewhere.has(expectedOutcome) ? composeForGiven(expectedOutcome) : composeOutcome().then(resolveEvents)
 		/** 列填了由環境決定的結果時的合成：模型算出的就是它時照一般的比對，再合成一次、照舊記；不是時合成的求值不算數（`provisional`）。 */
 		const composeForGiven = async (given: string): Promise<OutcomeResult> => {
-			const forget: (() => void)[] = provisional = []
+			const resume = pauseCounting()
 			const composed = resolveEvents(await composeOutcome())
-			provisional = undefined
-			for (const drop of forget) drop()
+			resume()
 			return composed.id === given ? resolveEvents(await composeOutcome()) : composed
 		}
 		let outcomeMemo: Promise<OutcomeResult> | undefined
@@ -1632,7 +1640,10 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		const effectResults = new Map<RuleEffect, Promise<EffectApplication>>()
 		const applyEffect = (rule: string, effect: RuleEffect): Promise<EffectApplication> => {
 			let found = effectResults.get(effect)
-			if (!found) effectResults.set(effect, found = applyPrepared(effectOf(effect), [rule]))
+			if (!found) {
+				effectResults.set(effect, found = applyPrepared(effectOf(effect), [rule]))
+				provisional?.push(() => effectResults.delete(effect))
+			}
 			return found
 		}
 		/** 編譯好的 `effect` 套在這一列上。`others` 是另外給了值就要一起看的名詞（{@link prepareEffect} 的 `given`）。 */
@@ -1660,7 +1671,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				const value = await nounInput(noun, finalCount)
 				if ('value' in value) given[noun] = value.value
 			}
-			for (const rule of rules) reachedRules.add(rule)
+			if (counted()) for (const rule of rules) reachedRules.add(rule)
 			budget.remaining -= EVALUATION_COST
 			const applied = ready.apply(given)
 			// 每個名詞的值都算了，它們讀到的定義和門檻都命中；算不算斷言看有沒有預期值經過那個名詞（`afterReads`）。
@@ -1693,13 +1704,14 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		const noteAfterComparisons = (nounId: string, applied: EffectApplication, read: string | typeof HOLDS = nounId) => {
 			if (collect) afterComparisons.set(nounId, [...afterComparisons.get(nounId) ?? [], effectReads(applied, read)])
 		}
-		/** 讀到了一個名詞操作後的值：它的比較算進這一列，一列算一次。只為結果目標合成（`targetsOnly`）時不會讀操作後的值。 */
+		/** 讀到了一個名詞操作後的值：它的比較算進這一列，一列算一次。不算數的求值讀到時不算（只為結果目標合成時不會讀操作後的值）。 */
 		const countAfterComparisons = (nounId: string) => {
+			if (!counted()) return
 			for (const read of afterComparisons.get(nounId) ?? []) {
 				// `effect` 的紀錄分不出是哪個定義讀的：讀到的名詞算給它讀到的每個定義；讀的是操作前的值。
 				for (const definition of read.definitions) {
 					noteRead(definition, read.nouns, noun => inputs.get(noun))
-					if (onlyComposed.has(definition)) reach(definition)
+					effectDefinitions.add(definition)
 				}
 				comparisons.push(...read.comparisons)
 			}
@@ -1713,6 +1725,10 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				if (!('value' in value)) afterUnfinished.add(nounId)
 				return value
 			}))
+			provisional?.push(() => {
+				afterValues.delete(nounId)
+				afterComparisons.delete(nounId)
+			})
 			return found
 		}
 		/** 操作前的值（例子列的輸入欄）。 */
@@ -2457,6 +2473,10 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		}
 		// 6. 給齊了輸入的其他決策表（D380）：這一列寫出這個組合就是主張它會發生，落在宣告的不可能的組合裡是已知矛盾（D379）。表有 `eventPath` 那份
 		// Lifecycle 的欄時，路徑經過的每個快照都算（列的值在整條事件序列上視為不變，比照 D355）；沒給齊輸入的表不報。
+		/** 這一列的結果是填的、由環境決定的那一個（D578 (3)）。 */
+		const outside = typeof expectedOutcome === 'string' && givenElsewhere.has(expectedOutcome) && (await actualOutcome()).given === true
+		// 只看組合可不可能，表的答案沒有比對任何填的值。
+		const resumeAfterTables = outside ? pauseCounting() : undefined
 		for (const table of candidates) {
 			if (infeasibleTables.has(table.id)) {
 				tableResults.push({ table: table.key, status: 'infeasible', code: 'example.infeasible' })
@@ -2477,6 +2497,17 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				}
 			}
 			tableResults.push(shown)
+		}
+		resumeAfterTables?.()
+		/** invariant 的 Predicate：填了由環境決定的結果的列，求得出值才算數；求不出而被排除的列沒有比對它。 */
+		const evaluateInvariant = async (predicate: string, step: number): Promise<DefinitionResult> => {
+			if (outside) {
+				const resume = pauseCounting()
+				const result = await evaluate(predicate, step)
+				resume()
+				if (invariantStatus(result) === 'notEvaluable') return result
+			}
+			return evaluate(predicate, step)
 		}
 		// 7. invariant 錨點的 Predicate（W-03g1，見檔頭）：同一列同一個 Predicate 只求一次。依賴的公式超出範圍（D314）記在超出範圍的那個公式上，和預期欄、決策表的欄
 		// 發現時相同（D355 第 3 點：矛盾在哪個定義上，不看從哪裡發現）；同一列同一個公式只報一次。
@@ -2499,7 +2530,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		}
 		const beforeKeys = new Set(beforeScope.map(entry => entry.anchor.key))
 		for (const { anchor, via, after } of [...beforeScope.map(entry => ({ ...entry, after: false })), ...afterScope.map(entry => ({ ...entry, after: true }))]) {
-			const result = await evaluate(anchor.predicate, after ? AFTER : finalCount)
+			const result = await evaluateInvariant(anchor.predicate, after ? AFTER : finalCount)
 			// 操作後的值超出範圍、兩筆 `effect` 算得不同：已知矛盾在 `effect` 上（和錨在操作上的 invariant 相同，D314、D464 (2)）。
 			if (after && (result.outOfRange || result.conflict)) {
 				if (!beforeKeys.has(anchor.key)) invariantOutcomes.push({ anchor: anchor.key, predicate: anchor.predicate, row: row.id, via, status: 'outOfRange' })
@@ -2552,7 +2583,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				continue
 			}
 			if (outcome.id !== anchor.outcome) continue
-			const result = await evaluate(anchor.predicate, AFTER)
+			const result = await evaluateInvariant(anchor.predicate, AFTER)
 			// 操作後的值超出範圍（`effect` 給的值超出名詞的範圍）：已知矛盾在 `effect` 上，不是這一列求不出 Predicate（D314、D464）。
 			if (result.outOfRange) {
 				invariantOutcomes.push({ anchor: anchor.key, predicate: anchor.predicate, row: row.id, via: 'position', status: 'outOfRange' })
@@ -2630,6 +2661,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			else if (expected !== undefined) checks.push({ result: 'not_evaluable', direct: [target(expected)], upstream: [], attempted: [] })
 		}
 		if (collect) {
+			for (const definition of effectDefinitions) if (uncountedDefinitions.has(definition)) reach(definition)
 			const formulas = new Map<string, ExampleValue>()
 			for (const [id, result] of settled) if (!uncountedSettled.has(id) && result.value?.status === 'value' && world.definition(id)?.kind === 'formula') formulas.set(id, result.value.value)
 			rowFacts.push({ row: row.id, definitions: readDefinitions, comparisons, tables: tableValues, nouns: inputs, formulas, expected: expectedDefinitions, decided: decidedOutputs })
