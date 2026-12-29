@@ -69,7 +69,7 @@ Each table is checked on its own, for every value its input columns can have, no
 
 | Finding | What to do |
 | --- | --- |
-| `decision_table.gap` | Ask what the answer is, or declare it `infeasible` with the real reason |
+| `decision_table.gap` | Ask what the answer is, or declare it `infeasible` with the real reason. States that a Lifecycle never reaches do not count, unless the Lifecycle is deleted: then read another one instead |
 | `decision_table.contradiction` | Two rules give different answers. Decide which is right; do not switch to `first` just to pick one |
 | `decision_table.overlap` | Two rules give the same answer. Merge them if that reads better |
 | `decision_table.unreachable_rule` | The rule matches no possible input. Its condition is wrong, or it is not needed |

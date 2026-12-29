@@ -15,6 +15,7 @@ import type { LifecycleModel } from './lifecycle-model'
  *
  * - **缺口**只回報可達的組合：排除的區域是每一份 Lifecycle「宣告的狀態組合扣掉可達快照的投影」。同一份 Lifecycle 的幾個 member 一起投影
  *   （它們的關聯算進去）；兩份不同的 Lifecycle 各自排除，等於各自可達狀態的直積，不推論兩者的關聯（D282：可能多報，不會漏報）。
+ *   已軟刪除的 Lifecycle 不排除，表上宣告的狀態全部算〔共識：D579 (2)〕；只有缺口這樣，下面的 guard 照舊看可達的快照。
  * - **guard**：每個 guard 在「可達、而且它的條件事件可以發生」的快照上再評估一次。guard 是哪一份 Lifecycle 的條件事件，看持有這張表的 Rule 的
  *   condition 錨點（和 guard 抽象同一個來源，`examples-check.ts` 的 `tableIndex`）；那一份 Lifecycle 的投影只取事件可以發生的快照，表讀的
  *   其他 Lifecycle 取全部可達的快照。條件事件的 Lifecycle 不在表的欄裡時，只限定表讀的 Lifecycle 的可達組合。事件在任何可達快照上都不能
@@ -42,7 +43,7 @@ export type CrossModelView = Readonly<{
 	lifecycles: readonly string[]
 	/** `incomplete` 時的原因（訊息用）。 */
 	reason?: string
-	/** 可達快照到不了的狀態組合（欄 ID 的寫法）。 */
+	/** 可達快照到不了、所以不算缺口的狀態組合（欄 ID 的寫法）；已軟刪除的 Lifecycle 的不在裡面（D579 (2)）。 */
 	unreachable?: StoredRegion
 	/** 宣告的狀態全部算進去時的缺口；`complete` 時分析結果的 `gap`、`gaps` 已經換成只算可達組合的。 */
 	declared?: Readonly<{ gap: Existence; gaps?: StoredRegion }>
@@ -50,7 +51,7 @@ export type CrossModelView = Readonly<{
 }>
 
 /** 一份 Lifecycle 在表裡的欄。 */
-type LifecycleColumns = Readonly<{ lifecycleId: string; model: LifecycleModel; columns: readonly Readonly<{ id: string; member: readonly string[]; states: readonly string[] }>[] }>
+type LifecycleColumns = Readonly<{ lifecycleId: string; model: LifecycleModel; deleted: boolean; columns: readonly Readonly<{ id: string; member: readonly string[]; states: readonly string[] }>[] }>
 
 export type CrossModelInput = Readonly<{
 	table: StoredDecisionTable
@@ -105,13 +106,13 @@ export type CrossModelResult = Readonly<{ view: CrossModelView; restricted?: Rea
 /** 表有 Lifecycle 欄、而且解析器有給模型時才有結果。 */
 export function crossModelCheck(input: CrossModelInput): CrossModelResult | undefined {
 	const sources = new Map(input.table.inputs.map(column => [column.id, column.source as Readonly<{ member?: readonly string[] }>]))
-	const byLifecycle = new Map<string, { lifecycleId: string; model: LifecycleModel; columns: { id: string; member: readonly string[]; states: readonly string[] }[] }>()
+	const byLifecycle = new Map<string, { lifecycleId: string; model: LifecycleModel; deleted: boolean; columns: { id: string; member: readonly string[]; states: readonly string[] }[] }>()
 	for (const column of input.columns) {
 		if (column.kind !== 'lifecycle' || column.type.type !== 'states') continue
 		const model = input.models.get(column.target)
 		if (!model) continue
 		let found = byLifecycle.get(column.target)
-		if (!found) byLifecycle.set(column.target, found = { lifecycleId: column.target, model, columns: [] })
+		if (!found) byLifecycle.set(column.target, found = { lifecycleId: column.target, model, deleted: column.deleted, columns: [] })
 		found.columns.push({ id: column.id, member: sources.get(column.id)?.member ?? [], states: column.type.states })
 	}
 	if (byLifecycle.size === 0) return undefined
@@ -134,11 +135,13 @@ export function crossModelCheck(input: CrossModelInput): CrossModelResult | unde
 	}
 	const plain = new Map<string, StoredRegion>()
 	for (const lifecycle of byLifecycle.values()) {
+		// 已軟刪除的 Lifecycle 不限制缺口（D579 (2)）：只有 guard 要看它的可達快照。
+		if (lifecycle.deleted && guardCount === 0) continue
 		const found = unreachableOf(lifecycle)
 		if (found.status !== 'complete') return incomplete(found.reason)
 		plain.set(lifecycle.lifecycleId, found.region)
 	}
-	const unreachable = lifecycles.flatMap(id => plain.get(id)!)
+	const unreachable = lifecycles.flatMap(id => byLifecycle.get(id)!.deleted ? [] : plain.get(id)!)
 	const restricted = unreachable.length === 0 ? input.analysis : input.analyze(unreachable)
 	if (!restricted) return incomplete('the decision table analysis refused the unreachable combinations as excluded regions')
 	if (restricted.gap.exists === 'unknown') return incomplete('the decision table analysis with the unreachable combinations excluded went over its budget')
@@ -147,15 +150,18 @@ export function crossModelCheck(input: CrossModelInput): CrossModelResult | unde
 
 	const guards: CrossModelGuardResult[] = []
 	if (guardCount > 0) {
-		if (restricted.status !== 'complete' || !restricted.guards) return incomplete('the decision table analysis with the unreachable combinations excluded went over the box budget')
+		// guard 看的是全部 Lifecycle 的可達組合，包括已軟刪除的。
+		const everywhere = lifecycles.flatMap(id => plain.get(id)!)
+		const reached = everywhere.length === unreachable.length ? restricted : input.analyze(everywhere)
+		if (!reached || reached.status !== 'complete' || !reached.guards) return incomplete('the decision table analysis with the unreachable combinations excluded went over the box budget')
 		const settledIn = (view: DecisionTableAnalysisView) => view.gaps!.length === 0 && view.contradictions!.length === 0
 		for (const guard of input.analysis.guards!) {
 			const stored = input.table.guards?.[guard.index]
 			const own = input.guardLifecycles(guard.index).filter(id => byLifecycle.has(id) && byLifecycle.get(id)!.model.publicEvents.has(guard.event))
 			if (!stored) continue
 			if (own.length === 0) {
-				const result = restricted.guards[guard.index]!
-				guards.push({ index: guard.index, settled: settledIn(restricted), occurs: result.occurs, absent: result.absent })
+				const result = reached.guards[guard.index]!
+				guards.push({ index: guard.index, settled: settledIn(reached), occurs: result.occurs, absent: result.absent })
 				continue
 			}
 			for (const lifecycleId of own) {

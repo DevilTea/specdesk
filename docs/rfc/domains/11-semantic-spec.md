@@ -1303,7 +1303,7 @@
       - 可達組合由 `bedrock/lifecycle` 的可達快照投影取得，走不到的狀態組合當成排除區域交給決策表的分析（D325 的兩半，組合在 specdesk，D307）。只有缺口改成只看可達組合；矛盾、重疊、到不了和不會生效的規則、輸出值的區域照舊看表上宣告的狀態。
       - 分析結果的 `gap`、`gaps` 換成可達組合上的結果，覆蓋的「通過檢查器」、Workbench 和交接都用它；表上宣告狀態的結果留在 `reachable.declared`。D388 判斷種類時看的缺口也是可達組合上的。
       - guard 的條件事件所屬的 Lifecycle 由持有決策表的 Rule 的 condition 錨點決定。表有讀那份 Lifecycle 時，只看條件事件可以發生的可達快照；沒有讀時，改看表讀到的 Lifecycle 的可達組合。條件事件在任何可達快照上都不能發生時不評估。
-      - ~~已軟刪除的 Lifecycle 照樣限制可達組合。~~ Lifecycle 已軟刪除時，缺口看表上宣告的全部狀態〔共識：D579〕；程式還照舊（[strictness](../../plan/strictness.md) 第 60 項）。
+      - ~~已軟刪除的 Lifecycle 照樣限制可達組合。~~ Lifecycle 已軟刪除時，缺口看表上宣告的全部狀態〔共識：D579〕：表同時讀好幾份時，只有已刪除的那份不限制；缺口的訊息寫明那份 Lifecycle 已刪除。guard 照舊看可達的快照。
       - 診斷代碼：`decision_table.guard_never_occurs_reachable`、`decision_table.guard_always_occurs_reachable`（種類見 §7.4）；算不出可達組合時是 `decision_table.reachable_check_incomplete`（檢查沒有完成）。表上宣告的狀態本來就沒有缺口、也沒有 guard 時不列可達快照，Lifecycle 超過預算也不產生診斷。
   - 表格本身不一致時拒絕寫入〔共識：D250〕，見 §2 的寫入錯誤。
   - ~~條件 domain 的笛卡兒積超過上限時拒絕寫入，上限在實作時決定〔共識：D250〕。寫入時只算表格自己寫的 domain；引用 Lifecycle 的條件的 domain 屬於另一個資源，讀取時加上它超過上限，就回報「檢查沒有完成」的建議性診斷，不做分析〔推得：D250、§7.2〕。~~

@@ -832,8 +832,8 @@ export const DECISION_TABLE_ASSUMPTIONS: readonly string[] = Object.freeze([
 	'Each column takes its values independently: no relation between formulas, or between a Lifecycle and the other columns, is inferred, so gaps may be over-reported but none is missed.',
 ])
 
-/** 表有 Lifecycle 欄時（P1-33，11 §7.4〔共識：D263〕）：缺口和 guard 只看可達的組合。 */
-export const REACHABLE_LIFECYCLE_ASSUMPTION = 'Columns that read a Lifecycle take only the state combinations that Lifecycle reaches (the members of one Lifecycle are related through its reachable snapshots); when that check did not finish, every declared state counts.'
+/** 表有 Lifecycle 欄時（P1-33，11 §7.4〔共識：D263〕）：缺口和 guard 只看可達的組合；Lifecycle 已軟刪除時缺口看全部的狀態（D579 (2)）。 */
+export const REACHABLE_LIFECYCLE_ASSUMPTION = 'Columns that read a Lifecycle take only the state combinations that Lifecycle reaches (the members of one Lifecycle are related through its reachable snapshots); when that check did not finish, or the Lifecycle is deleted (for gaps), every declared state counts.'
 /** 表讀兩份不同的 Lifecycle 時（18 §2.1〔共識：D282〕）。 */
 export const CROSS_LIFECYCLE_ASSUMPTION = 'The reachable states of two different Lifecycles are multiplied directly: no relation between the two is inferred, so findings may be over-reported but none is missed.'
 
