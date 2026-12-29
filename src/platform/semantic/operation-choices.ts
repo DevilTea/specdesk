@@ -275,7 +275,12 @@ export function unsourcedNouns(world: ExpressionWorld, operationId: string): Rea
  * （挑它的操作上報 `operation.choice_computed`），哪一個操作的 invariant 讀到都一樣。
  */
 export function unprovableNouns(world: ExpressionWorld, operationId: string): ReadonlySet<string> {
-	return new Set([...unsourcedNouns(world, operationId), ...[...nounUses(world).choices.keys()].filter(noun => definedByOf(world.noun(noun)?.data) !== undefined)])
+	return new Set([...unsourcedNouns(world, operationId), ...computedPicks(world)])
+}
+
+/** 有 `definedBy` 又被某個操作挑的名詞（`operation.choice_computed`）。 */
+export function computedPicks(world: ExpressionWorld): ReadonlySet<string> {
+	return new Set([...nounUses(world).choices.keys()].filter(noun => definedByOf(world.noun(noun)?.data) !== undefined))
 }
 
 /** 錨在操作上的一筆錨點（`effect` 以外）讀到 `nouns` 裡的哪些，和經過哪些名詞讀到的：連到的 Predicate，或決定結果的決策表。 */

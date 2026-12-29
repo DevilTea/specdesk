@@ -1138,7 +1138,7 @@ export class ProjectService {
 	async #requirePlatformAdminOn(executor: Executor, idOrSlug: string, actor: ProjectActor, message: string): Promise<void> {
 		if (await this.#actorIsPlatformAdmin(executor, actor)) return
 		const row = await this.#findRow(executor, idOrSlug)
-		if (!row || !await this.#actorMembership(executor, row.id, actor)) throw notFound()
+		if (!row || row.deleting_at !== null || !await this.#actorMembership(executor, row.id, actor)) throw notFound()
 		throw new ProjectError('platform.admin_required', message)
 	}
 
@@ -1197,8 +1197,12 @@ export class ProjectService {
 	 */
 	async projectOperationLog(idOrSlug: string, actor: ProjectActor, query: Omit<AuditQuery, 'scope' | 'projectId' | 'includeTokenNames'> = {}): Promise<AuditPage> {
 		const row = await this.#row(this.#db, idOrSlug)
-		if (actorAccountId(actor) !== undefined && !await this.#actorMembership(this.#db, row.id, actor)) throw notFound()
-		return queryAudit(this.#db, { ...query, scope: 'project', projectId: row.id, includeTokenNames: true })
+		const membership = actorAccountId(actor) === undefined ? undefined : await this.#actorMembership(this.#db, row.id, actor)
+		if (actorAccountId(actor) !== undefined && !membership) throw notFound()
+		const page = await queryAudit(this.#db, { ...query, scope: 'project', projectId: row.id, includeTokenNames: true })
+		if (!membership || membership.permissions.includes(PROJECT_ADMIN_KEY)) return page
+		// 認證的種類和指紋只給專案管理（D577 (2)）；讀的時候拿掉，以前的紀錄也一樣。
+		return { ...page, events: page.events.map(event => event.action === 'project.credential_set' ? { ...event, details: {} } : event) }
 	}
 
 	/** {@link projectOperationLog} 的第一頁。 */

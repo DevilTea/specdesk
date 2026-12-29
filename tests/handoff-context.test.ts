@@ -854,6 +854,35 @@ describe('waivers and accepted evidence (W-03h2; 11 §6, §7.4, 18 §2; D265, D2
 		expect(await cell(waive())).toEqual([['derived_path_evidence'], ['t1']])
 	})
 
+	it('waives in the coverage exactly what it waives in the readiness, with a guard table on the Lifecycle or one added later (11 §6, §7.4; D329, D577)', async () => {
+		const guard = rule('tmp:gate', 'tmp:f', '管理員進得去。', { anchors: [{ lifecycleId: 'tmp:door', event: 'denied', kind: 'condition' }], decisionTable: roleTable('gate', [ADMIN, GUEST], { guards: [{ event: 'denied', output: 'allowed', values: ['no'] }] }) })
+		const cell = async (workspace: Workspace, binding: DecisionBinding) => {
+			const { ids } = workspace
+			const threads = [thread('t1', { node: ids.door! }, decided(binding))]
+			const { index } = await at(workspace)
+			const report = await coverageWithDecisions({ index, policy: PRODUCT_IMPACT_POLICY, source: MAIN, threads, lifecycles: new Set([ids.door!]) })
+			const built = await context(workspace, ids.f!, { threads })
+			return [report.rows.find(item => item.nodeId === ids.r1)!.lifecycle.map(item => item.status), built.readiness.blocking.filter(item => item.finding.code === 'lifecycle.assertion_failed').length]
+		}
+		const FAILED = ['necessary_assertion_failed'], PASSED = ['derived_path_evidence']
+		// 記錄時就有 guard：矛盾牽涉那條 Rule 和它讀的名詞，豁免綁定三個節點，照樣算。
+		const guarded = await doorWorkspace([guard])
+		await requireNeverLocked(guarded)
+		const before = await at(guarded)
+		const named = bound(bindDecision(before.evaluator, before.found, { node: guarded.ids.door!, kind: 'lifecycle' }, { kind: 'waive', finding: before.one(guarded.ids.door!, 'lifecycle.assertion_failed') }))
+		expect(named.binds.length).toBeGreaterThan(1)
+		expect(await cell(guarded, named)).toEqual([PASSED, 0])
+		// 記錄之後才加 guard：Lifecycle 自己沒有變，但是多牽涉了沒有看過的節點，寫不寫 `finding` 都不算。
+		const later = await doorWorkspace()
+		await requireNeverLocked(later)
+		const plain = await at(later)
+		const finding = plain.one(later.ids.door!, 'lifecycle.assertion_failed')
+		const waivers = [undefined, finding].map(item => bound(bindDecision(plain.evaluator, plain.found, { node: later.ids.door!, kind: 'lifecycle' }, { kind: 'waive', ...(item ? { finding: item } : {}) })))
+		for (const binding of waivers) expect(await cell(later, binding)).toEqual([PASSED, 0])
+		await write(later.engine, [{ ...guard, data: { ...(guard as { data: JsonObject }).data, parent: later.ids.f!, anchors: [{ lifecycleId: later.ids.door!, event: 'denied', kind: 'condition' }] } } as SemanticOperation])
+		for (const binding of waivers) expect(await cell(later, binding)).toEqual([FAILED, 1])
+	})
+
 	it('records a waiver on the node that reports the contradiction, and accepted evidence on a Rule; refuses what would bind nothing', async () => {
 		const workspace = await contradictory()
 		const { engine, ids } = workspace

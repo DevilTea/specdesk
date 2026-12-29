@@ -166,6 +166,10 @@ describe('the G0 routes (P0-09)', () => {
 		expect(seen).toMatchObject({ remoteUrl: 'git@git.example.invalid:group/guarded.git' })
 		expect(seen).not.toHaveProperty('credential')
 		expect(JSON.stringify(seen)).not.toContain('ssh-ed25519')
+		// 操作紀錄成員都讀得到，認證的種類和指紋照樣只給專案管理。
+		const logged = async (accountId: string) => (await (await getProjectService()).projectAudit('guarded', { kind: 'account', accountId })).filter(item => item.action === 'project.credential_set').map(item => item.details)
+		expect(await logged(admin.id)).toEqual([{ kind: 'ssh_generated', fingerprint: expect.stringContaining('SHA256:') }])
+		expect(await logged(outsider.id)).toEqual([{}])
 		// 不是成員的平台管理員也看不到。
 		const rescuer = await createPasswordAccount({ accounts: await getAccountService(), admin: true })
 		const rescuerCookie = await signIn(origin, rescuer)

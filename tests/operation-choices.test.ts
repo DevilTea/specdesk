@@ -402,6 +402,31 @@ describe('what blocks the merge (5), (6)', () => {
 		expect(await levels(computed, true, 'label')).toEqual(['examples'])
 	})
 
+	it.each(['go', 'use'])('nor a proof of the operation %s that reads such a noun through an effect or a condition of that outcome (D577)', async (reads) => {
+		const A = { literal: { type: 'text', value: 'a' } }
+		const levels = async (picks: boolean, by: 'effect' | 'condition' | 'otherOutcome') => {
+			const row = scenario(['assigned'], [{ outcome: true }], [{ values: { assigned: 'a' }, expect: { outcome: 'ok' } }]) as unknown as { data: Json }
+			const at = by === 'otherOutcome' ? 'no' : 'ok'
+			const sets = (outcome: string, value: Json) => rule(`tmp:sets-${outcome}`, { anchors: [{ operationId: reads, kind: 'effect', outcome }], expression: { effects: [{ outcome, set: { assigned: value } }] } })
+			const outcomes = (extra: Json = {}) => [outcome('ok', { changes: ['assigned'], ...extra }), outcome('no', { kind: 'failure', changes: ['assigned'] })]
+			const space = await workspace([
+				noun('chosen', TEXT, { definedBy: { formula: 'fixed' } }), noun('own', TEXT), rule('tmp:fixed', { expression: { formulas: { fixed: { type: TEXT, expression: A } } } }), ASSIGNED, FEATURE,
+				operation('go', outcomes(picks ? { choices: ['chosen'] } : {})), operation('use', outcomes()),
+				...(by === 'condition' ? [sets('ok', A), rule('tmp:when', { anchors: [{ operationId: reads, kind: 'condition', outcome: 'no', predicate: 'when' }], expression: { predicates: { when: { predicate: eq({ noun: 'chosen' }, A) } } } })] : [sets(at, { noun: 'chosen' }), ...(at === 'no' ? [sets('ok', A)] : [])]),
+				rule('tmp:reader', { anchors: [{ operationId: reads, kind: 'invariant', outcome: 'ok', predicate: 'reader' }], expression: { predicates: { reader: { predicate: eq({ noun: 'assigned' }, A) } } } }),
+				{ ...row, data: { ...row.data, when: [`做 {{ref:${reads}}}`], demonstrates: ['tmp:reader'] } } as never,
+			])
+			const coverage = await computeCoverage(await indexOf(space.engine))
+			return coverage.rows.find(item => item.nodeId === space.ids['tmp:reader'])!.evidence.filter(item => item.kind === 'invariant_anchor').map(item => item.level)
+		}
+		expect(await levels(false, 'effect')).toEqual(['proved'])
+		expect(await levels(true, 'effect')).toEqual(['examples'])
+		expect(await levels(false, 'condition')).toEqual(['proved'])
+		expect(await levels(true, 'condition')).toEqual(['examples'])
+		// 只有別的結果的 `effect` 讀到：和這個結果的結論無關。
+		expect(await levels(true, 'otherOutcome')).toEqual(['proved'])
+	})
+
 	it('does not let another operation change it, or a definition compute it', async () => {
 		const other = await workspace([...go([limit]), operation('store', [outcome('ok', { changes: ['chosen'] })])])
 		expect((await found(other)).sort()).toEqual(['error operation.changes_chosen_noun /outcomes/0/changes/0', 'error operation.changes_chosen_noun /outcomes/1/choices/0/noun'])
