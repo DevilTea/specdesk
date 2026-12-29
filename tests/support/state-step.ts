@@ -7,7 +7,7 @@ import { indexWorld } from '../../src/platform/semantic/index-contributors'
 import type { StoredFieldType, StoredNounType } from '../../src/platform/semantic/noun-type'
 import type { Truth } from '../../src/platform/semantic/state-model/evaluate'
 import type { Reason } from '../../src/platform/semantic/state-model/reasons'
-import { createStepper, type Step } from '../../src/platform/semantic/state-model/step'
+import { createStepper, IN_MOMENT, type Step } from '../../src/platform/semantic/state-model/step'
 import type { Rng } from './random-spec'
 import { FEATURE, type Json, stateIndex, stateWorkspace } from './state-model'
 
@@ -53,6 +53,8 @@ export type Asked = Readonly<{
 	exists?: (value: unknown) => Truth
 	/** 每一個主體存的這個名詞，包括這次碰到的：名詞 → 主體的編號 → 值。沒有列的名詞是沒有全部放進來。 */
 	all?: Readonly<Record<string, Readonly<Record<string, unknown>>>>
+	/** `now` 裡的是 `all` 的哪一個；引擎說不出名字時（`IN_MOMENT`）要扣掉它。 */
+	mine?: string
 	nouns?: readonly string[]
 }>
 
@@ -70,14 +72,15 @@ export async function stepSpace(cleanup: string[], operations: readonly Semantic
 	const names = new Map(Object.entries(space.ids).map(([alias, id]) => [id, alias.slice(4)]))
 	const id = (name: string) => space.ids[`tmp:${name}`]!
 	const values = (written: Json = {}) => new Map(Object.entries(written).map(([key, value]) => [id(key), given(world.noun(id(key))!.type!, value)]))
-	const raw = (operation: string, { now, at = {}, params, picks, some, exists, all, nouns }: Asked = {}) => createStepper(world, nouns ? { nouns: new Set(nouns.map(id)) } : {})({
+	const raw = (operation: string, { now, at = {}, params, picks, some, exists, all, mine, nouns }: Asked = {}) => createStepper(world, nouns ? { nouns: new Set(nouns.map(id)) } : {})({
 		operation: id(operation),
 		moment: { nouns: values(now), lifecycles: new Map(Object.entries(at).map(([key, row]) => [id(key), row === U ? UNKNOWN_VALUE : row as number])) },
 		params: values(params),
 		...(picks ? { picks: outcome => ({ options: (picks[outcome.key] ?? []).map(item => ({ values: values(item) })), complete: !some }) } : {}),
 		...(all ? { others: (noun, subject) => {
 			const values = all[names.get(noun)!]
-			return values && Object.entries(values).filter(([own]) => own !== subject).map(([, value]) => given(world.noun(noun)!.type!, value))
+			if (subject === IN_MOMENT && mine === undefined) throw new Error('Say which subject is in the moment')
+			return values && Object.entries(values).filter(([own]) => own !== (subject === IN_MOMENT ? mine : subject)).map(([, value]) => given(world.noun(noun)!.type!, value))
 		} } : {}),
 		...(exists ? { exists: (_, value) => exists(value) } : {}),
 	})

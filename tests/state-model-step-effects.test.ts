@@ -228,6 +228,13 @@ describe('清單和 ref', () => {
 					expect(first(optional.step('go', { now, params, all }))).toEqual([DONE, 'lost done subject_not_given(plate)', GONE])
 				}
 			})
+			it('Lifecycle 的 `per` 沒有寫名詞時，扣掉 `moment` 裡的那一輛', async () => {
+				const first = { people: { edit: { remove: { where: cmp('eq', f('id'), { literal: { type: 'text', value: 'a' } }) } } } }
+				const { step } = await space(lamp('car'), people, crew, ...useCrew, ...go([{ ...first, crew: EMPTY }], []))
+				const ask = (others: Json) => step('go', { now: { people: two, crew: of('a') }, mine: 'P', all: { crew: others } })
+				expect(ask({ P: of('a'), Q: of('b') })).toEqual([`done crew=[] ${LEFT}`])
+				expect(ask({ P: of('a'), Q: of('a') })).toEqual(['lost done value_out_of_type(crew)'])
+			})
 			it('用挑的指出是哪一輛', async () => {
 				const { step } = await swap({}, { choices: ['plate'] }, ['who', 'sel'])
 				const ask = (others: Json) => step('go', { now: { people: two }, params: { who: 'a', sel: [] }, picks: { done: [{ plate: 'P' }, { plate: 'Q' }] }, all: { lead: others } })

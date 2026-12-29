@@ -34,8 +34,8 @@ export type Evaluator = Readonly<{
 	table: (table: WorldDecisionTable, view: View, operation?: string) => TableAnswer
 }>
 
-/** 對很多個時刻重複求值；編譯的結果（和讀過的值）跟著它留著，走完就丟。 */
-export function createEvaluator(world: ExpressionWorld): Evaluator {
+/** 對很多個時刻重複求值；編譯的結果（和讀過的值）跟著它留著，走完就丟。`tableView` 是決策表的欄看到的時刻：看值試得夠不夠時，把只試了幾個的換成不知道。 */
+export function createEvaluator(world: ExpressionWorld, tableView: (view: View) => View = view => view): Evaluator {
 	const compiled = new Map<string, ((view: View) => ExpressionUncertainEvaluation) | undefined>()
 	/** 算到一半的決策表的輸出：繞圈的是 B 級的錯，不往下算。 */
 	const open = new Set<string>()
@@ -66,8 +66,13 @@ export function createEvaluator(world: ExpressionWorld): Evaluator {
 		const value = answer.status === 'decided' ? answer.then[id] : undefined
 		return value === undefined ? UNKNOWN_VALUE : inputOf(value)
 	}
+	/** 公式和 Predicate 算出的，編譯時已經換成定義；指到決策表輸出的（D468）在這裡算。 */
+	const nounValue = (noun: string, view: View): unknown => {
+		const computed = view.given.has(noun) ? undefined : definitionGraph(world).computed(noun)
+		return computed?.kind === 'output' ? output(computed.target, view) : readNoun(world, view, noun)
+	}
 	const inputs = (closure: Closure, view: View): ExpressionUncertainInputs => Object.fromEntries([
-		...[...closure.nouns].filter(noun => !closure.typeOnly.has(noun)).map(noun => [compiledName(noun), readNoun(world, view, noun)]),
+		...[...closure.nouns].filter(noun => !closure.typeOnly.has(noun)).map(noun => [compiledName(noun), nounValue(noun, view)]),
 		...[...closure.outputs].map(id => [compiledName(id), output(id, view)]),
 		...[...closure.states.values()].map(state => [state.name, readState(world, view, state)]),
 	]) as ExpressionUncertainInputs
@@ -82,7 +87,8 @@ export function createEvaluator(world: ExpressionWorld): Evaluator {
 		const target = source.formula ?? source.predicate
 		return typeof target === 'string' ? definition(target, view) : UNKNOWN_VALUE
 	}
-	const tableAnswer = (holder: WorldDecisionTable, view: View, operation?: string): TableAnswer => {
+	const tableAnswer = (holder: WorldDecisionTable, seen: View, operation?: string): TableAnswer => {
+		const view = tableView(seen)
 		const table = holder.table as unknown as StoredDecisionTable
 		const operations = operationColumnOf(table)
 		const deciding = decidingOperations(world.rule(holder.rule)?.data.anchors)
@@ -143,7 +149,7 @@ export function createEvaluator(world: ExpressionWorld): Evaluator {
 }
 
 /** 存放的值換成輸入的寫法：enum 的值和狀態用 ID 衍生的名稱。 */
-const inputOf = (value: StoredValue): unknown => typeof value === 'string' && isUuidV7(value) ? compiledName(value) : value
+export const inputOf = (value: StoredValue): unknown => typeof value === 'string' && isUuidV7(value) ? compiledName(value) : value
 
 const sameStored = (left: StoredValue, right: StoredValue | undefined): boolean => left === right || (isDecimalString(left) && isDecimalString(right) && compareDecimals(left, right) === 0)
 

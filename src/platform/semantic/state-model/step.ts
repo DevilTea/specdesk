@@ -5,8 +5,8 @@ import { mayLack, refReferences } from '../noun-type'
 import type { StoredOutcome } from '../operation'
 import { firstUnavailable, fireEvents } from '../operation-lifecycle'
 import { chooseOutcomes } from './choose'
-import { canonical, compileEffects, identities, refsTo, type CompiledEffects } from './effects'
-import { createEvaluator, type Truth } from './evaluate'
+import { canonical, compileEffects, identities, IN_MOMENT, refsTo, type CompiledEffects } from './effects'
+import { createEvaluator, type Evaluator, type Truth } from './evaluate'
 import { mayNotBeGiven, notGiven, reachOf, readNoun, readSnapshot, unknownReads, type Moment, type View } from './moment'
 import { operationParts, type OperationParts, type OutcomePart } from './parts'
 import { distinctReasons, type Reason } from './reasons'
@@ -32,7 +32,7 @@ export type Call = Readonly<{
 	 * 操作讓清單少一筆時，要看它們存的 `ref` 還指不指得到（D573 (2)）。
 	 *
 	 * **給不齊就要回 undefined，只給一部分會說錯**：漏掉的那一個可能指到不見的那一筆，這一步卻會說成確定做得到。那種主體沒有全部放進來、或有一個的值沒有列時都是給不齊；
-	 * 值不知道的列成 `UNKNOWN_VALUE`。回 undefined 和沒有給這個函式一樣，一律多算一步「不知道會變成什麼」。
+	 * 值不知道的列成 `UNKNOWN_VALUE`。**不包括這次要建立的那一個**：它的值要列在 `moment`。`subject` 是 {@link IN_MOMENT} 時，要扣的是 `moment` 裡的那一個（沒有名詞或這次沒有指出是哪一個）。回 undefined 和沒有給這個函式一樣，一律多算一步「不知道會變成什麼」。
 	 */
 	others?: (noun: string, subject: unknown) => readonly unknown[] | undefined
 }>
@@ -62,19 +62,19 @@ export type Step =
 		/** 建立了哪一份 Lifecycle 的主體。 */
 		created?: string
 	}>
-	/** 不知道會變成什麼（17 §1.5）：做完之後什麼都不知道。`reasons` 只有 `value_out_of_type`、`doubts` 又是空的時，是確定走到不合型別（C 級）。 */
+	/** 不知道會變成什麼（17 §1.5）：做完之後什麼都不知道。`reasons` 只有 `value_out_of_type`、`doubts` 又是空的時，這一步確定不合型別；前面每一步也都確定做得到，才是 C 級。 */
 	| Readonly<{ kind: 'lost'; outcome?: string; doubts: readonly Reason[]; reasons: readonly Reason[]; picked: ReadonlyMap<string, unknown> }>
 
+export { IN_MOMENT }
 export type Stepper = (call: Call) => readonly Step[]
 
 const NOTHING: ReadonlyMap<string, never> = new Map<string, never>()
 const NO_PICKS: Picks = { options: [], complete: false }
 
 /**
- * 對很多個時刻重複呼叫；編譯過的定義和 `effect` 跟著它留著，走完就丟。`nouns` 是要看的名詞（和主張有關的，`relevant.ts`），沒有給時是全部：其他名詞改成什麼不算。
+ * 對很多個時刻重複呼叫；編譯過的定義和 `effect` 跟著它留著，走完就丟。`nouns` 是要看的名詞（和主張有關的，`relevant.ts`），沒有給時是全部：其他名詞改成什麼不算。`evaluator` 給想換一種求值的（`coverage.ts`）。
  */
-export function createStepper(world: ExpressionWorld, { nouns }: Readonly<{ nouns?: ReadonlySet<string> }> = {}): Stepper {
-	const evaluator = createEvaluator(world)
+export function createStepper(world: ExpressionWorld, { nouns, evaluator = createEvaluator(world) }: Readonly<{ nouns?: ReadonlySet<string>; evaluator?: Evaluator }> = {}): Stepper {
 	const compiled = new Map<string, CompiledEffects | undefined>()
 	const effectsOf = (operation: string, part: OutcomePart) => {
 		const { id } = part.outcome

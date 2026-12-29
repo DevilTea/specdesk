@@ -1,0 +1,530 @@
+import { UNKNOWN_VALUE } from 'bedrock/expression'
+
+import { isRecord } from '../../../domain/validation'
+import { compiledName } from '../decision-table-compile'
+import { compiledInputs } from '../expression-compile'
+import { worldOutputs, type ExpressionWorld } from '../expression-world'
+import { INITIAL_FIELD, initialSchemaValue, OUTSIDE_FIELD } from '../noun-state'
+import { fieldValueType, mayLack, refReferences, setElementType, type StoredFieldType, type StoredNounType } from '../noun-type'
+import { valueSupply } from '../operation-choices'
+import { ARITHMETIC_OPS, isSetting, readPlaces, referenceOf, visitThrough, type Comparison, type Facts, type Source } from './facts'
+import { boundsOf, difference, isNumeric, largest, linearOf, minus, numberOf, order, over, plus, smallest, spanOf, stepOf, times, whole, writeNumber, ZERO, type Linear, type NumericType, type Rational } from './numbers'
+import type { Relevant } from './relevant'
+import { identifies, ownerOf } from './subjects'
+import { nounPlace, placeKey, visit, type Item, type Place } from './terms'
+
+/**
+ * 每一個值試哪些（17 §5.1「數字的候選值」「時間點的候選值」「名字」〔共識：D555、D559、D564、D566〕），和會自己加減的數最多看到多少。
+ *
+ * `complete` 是型別的每一個值都試了，或沒有試的和試過的走法一樣。種類太多、整個當成不知道的（清單、`record`、期間）是 `UNKNOWN_VALUE`，也算 `complete`：不知道就包含了每一個值。
+ */
+export type Domain = Readonly<{ values: readonly unknown[]; complete: boolean }>
+
+/** 名字的一組：只比一不一樣的文字和編號。`reserved` 是規格裡寫出來的，不能換；其他的可以互換。 */
+export type NameGroup = Readonly<{
+	index: number
+	reserved: readonly string[]
+	/** 這一組在存下來的資料裡的每一個地方。 */
+	stored: readonly Place[]
+	/** 編號是整數：不同種類之間當成不會重複（D559）。 */
+	integers: boolean
+	generic: (index: number) => string
+	/** 可以互換的名字是第幾個；不是的是 undefined。 */
+	indexOf: (value: unknown) => number | undefined
+}>
+
+/** 會自己加減的一個數看到多少為止；`up`、`down` 是一次最多加減多少，看不出來時是 undefined；`type` 是型別自己寫的上下限。 */
+export type Bound = Readonly<{ min: Rational; max: Rational; up: Rational | undefined; down: Rational | undefined; place: Place; type: ReturnType<typeof boundsOf> }>
+export type Bounds = ReadonlyMap<string, Bound>
+
+export type Values = Readonly<{
+	/** 不是名字的值要試的；是名字時由走狀態的那一層照現在有哪些名字給。 */
+	domain: (noun: string) => Domain
+	group: (place: Place | string) => NameGroup | undefined
+	groups: readonly NameGroup[]
+	/** 規格裡寫出來、合這個名詞的型別的名字。 */
+	written: (noun: string) => readonly string[]
+	/** 整個執行中不變的名詞的值。 */
+	constant: (noun: string) => unknown
+	initial: (noun: string) => unknown
+	/** 會自己加減的地方看到多少為止；沒有的不用限定。 */
+	bounds: Bounds
+	/** 這個比較左邊減右邊，讀到的地方是 `placeKey`；拆不開時是 undefined。 */
+	linear: (comparison: Pick<Comparison, 'args' | 'items' | 'context'>, substitute?: ReadonlyMap<string, Linear>) => Linear | undefined
+	/** 和不會變的數比的參數：候選值在每一段都有代表，等於全部試過。 */
+	settled: (operation: string, noun: string) => boolean
+	/** 這裡還不會走的寫法讀到的名詞：文字的樣式、很短的文字、比先後（計畫：好幾個主體那一段和 4a 後面的 PR）。 */
+	unsupported: readonly string[]
+}>
+
+/** 型別只有這麼多個值以內時全部都試。 */
+const SMALL = 16n
+/** `linear` 裡決策表的輸出的名稱：值是寫死的那幾個。 */
+const OUTPUT = 'output:'
+const ORDERINGS: ReadonlySet<unknown> = new Set(['gt', 'gte', 'lt', 'lte'])
+
+export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevant): Values {
+	const constants = new Map<string, unknown>()
+	const initial = (noun: string): unknown => {
+		const found = world.noun(noun)
+		if (!found?.type || !Object.hasOwn(found.data, INITIAL_FIELD)) return undefined
+		if (found.data.initial === null) return null
+		return compiledInputs(world, new Set([noun]), new Map([[noun, initialSchemaValue(found.data.initial, found.type, world)]]))[compiledName(noun)]
+	}
+	const constant = (noun: string): unknown => {
+		if (!constants.has(noun)) constants.set(noun, isSetting(world, noun) ? initial(noun) : undefined)
+		return constants.get(noun)
+	}
+
+	/** 決策表的一個輸出寫死的每一個數；不是數字的輸出沒有。 */
+	const outputNumbers = (id: string): readonly Rational[] => {
+		const rows = worldOutputs(world).get(id)?.table.table.rules
+		return (Array.isArray(rows) ? rows : []).flatMap(row => numberOf(isRecord(row) && isRecord(row.then) ? row.then[id] : undefined) ?? [])
+	}
+
+	// ---- 加減的式子 ----
+	const leafOf = (items: Item | undefined, context: Comparison['context'], substitute?: ReadonlyMap<string, Linear>, seen: readonly string[] = []) => (node: Readonly<Record<string, unknown>>): Linear | string | undefined => {
+		const places = facts.placesOf(node, items, context)
+		if (typeof node.noun === 'string' && !context.given.has(node.noun)) {
+			const value = numberOf(constant(node.noun))
+			if (value) return { constant: value, terms: new Map() }
+		}
+		const [place] = places
+		if (places.length !== 1 || !place || !isNumeric(fieldValueType(place.type as StoredFieldType, world.lists))) {
+			const to = node.follow === undefined ? referenceOf(world, node, context.given) : undefined
+			if (to?.kind === 'output' && outputNumbers(to.target).length > 0) return `${OUTPUT}${to.target}`
+			if (to?.kind !== 'formula' || seen.includes(to.target)) return undefined
+			return linearOf(world.definition(to.target)?.element.formula?.expression, leafOf(undefined, context, substitute, [...seen, to.target]))
+		}
+		// 逐筆的運算裡，不同代號的同一個欄位不是同一個值。
+		const key = `${placeKey(place)}${typeof node.field === 'string' && node.of !== undefined ? `@${String(node.of)}` : ''}`
+		return substitute?.get(placeKey(place)) ?? key
+	}
+	const linear: Values['linear'] = ({ args, items, context }, substitute) => args.length === 2 ? difference(args[0], args[1], leafOf(items, context, substitute)) : undefined
+
+	// ---- 規格裡出現的每一個數（算得出來的常數也算） ----
+	const numbers: Rational[] = [ZERO, whole(1), whole(2)]
+	const moments: Rational[] = []
+	const spans: Rational[] = []
+	const texts = new Map<string, Set<string>>()
+	const noteText = (keys: Iterable<string>, text: unknown) => {
+		if (typeof text === 'string') for (const key of keys) texts.set(key, (texts.get(key) ?? new Set()).add(text))
+	}
+	const literal = (value: Readonly<Record<string, unknown>>) => {
+		const number = numberOf(value.value)
+		if (!number) return
+		if (value.type === 'instant') moments.push(number)
+		else if (value.type === 'duration') spans.push(number)
+		else numbers.push(number)
+	}
+	const typed = (type: StoredNounType | StoredFieldType | undefined, value: unknown, key: string): void => {
+		if (value === null || value === undefined || !type) return
+		const own = fieldValueType(type as StoredFieldType, world.lists)
+		if (own?.type === 'list') for (const row of Array.isArray(value) ? value : []) typed({ type: 'record', fields: own.fields } as unknown as StoredNounType, row, key)
+		else if (own?.type === 'record') for (const field of own.fields) typed(field.type, isRecord(value) ? value[compiledName(field.id)] : undefined, `${key}/${field.id}`)
+		else if (own?.type === 'set') {
+			const element = setElementType(own, world.universe, world.lists)
+			for (const item of Array.isArray(value) ? value : []) typed(element as StoredFieldType, item, key)
+		}
+		else {
+			if (own && isNumeric(own)) literal({ type: own.type, value })
+			if (own?.type === 'text' || own?.type === 'integer') noteText([key], value)
+		}
+	}
+	/** 比的、算的是時間點或期間，不是數字。 */
+	const timed = (value: unknown, items: Item | undefined, context: Comparison['context']): boolean => {
+		let found = readPlaces(world, facts, value, items, context).some(({ type }) => type?.type === 'instant' || type?.type === 'duration')
+		visitThrough(world, value, items, context.given, 'value', node => void (found ||= isRecord(node.literal) && (node.literal.type === 'instant' || node.literal.type === 'duration')))
+		return found
+	}
+	for (const noun of relevant.nouns.keys()) typed(world.noun(noun)?.type, initial(noun), noun)
+	for (const { value, items, context } of facts.bodies) visit(world, value, items, (node, own) => {
+		if (isRecord(node.literal)) literal(node.literal)
+		if (!ARITHMETIC_OPS.has(node.op)) return
+		const found = linearOf(node, leafOf(own, context))
+		if (!found) return
+		if (!timed(node, own, context)) return void numbers.push(found.constant)
+		// 寫死的日期加減期間還是日期；兩個日期的差是期間。
+		const dated = (Array.isArray(node.args) ? node.args : []).filter((arg) => {
+			let instant = false
+			visitThrough(world, arg, own, context.given, 'value', inner => void (instant ||= isRecord(inner.literal) && inner.literal.type === 'instant'))
+			return instant
+		}).length
+		;(dated === 1 ? moments : spans).push(found.constant)
+	})
+	for (const { numbers: cells } of facts.columns) for (const cell of cells) numbers.push(numberOf(cell)!)
+	for (const value of facts.outputs) numbers.push(numberOf(value)!)
+	/** 互相比的值最多有幾個連在一起。 */
+	const compared = new Map<string, Set<string>>()
+	for (const comparison of facts.comparisons) {
+		const found = linear(comparison)
+		if (!found) continue
+		const time = timed(comparison.args, comparison.items, comparison.context)
+		for (const by of found.terms.values()) (!time ? numbers : found.terms.size === 1 ? moments : spans).push(over(minus(found.constant), by))
+		const keys = [...found.terms.keys()]
+		if (keys.length < 2) continue
+		const joined = new Set(keys.flatMap(key => [key, ...compared.get(key) ?? []]))
+		for (const key of joined) compared.set(key, joined)
+	}
+	const chain = Math.max(0, ...[...compared.values()].map(item => item.size))
+
+	/** 名詞 → 它的值會存進去的地方的型別上下限，換算成它自己要是多少（`n := q + 5` 的上限是 100 時是 95）。 */
+	const storedEnds = (): ReadonlyMap<string, readonly Rational[]> => {
+		const found = new Map<string, Map<string, Rational>>()
+		const put = (key: string, value: Rational): boolean => {
+			const own = found.get(key) ?? new Map<string, Rational>()
+			found.set(key, own)
+			const text = `${value.top}/${value.bottom}`
+			// 會自己加減的，一直換算下去沒有完：每個地方只留幾個。
+			if (own.has(text) || own.size >= 16) return false
+			own.set(text, value)
+			return true
+		}
+		for (const [key, place] of facts.places) if (isNumeric(place.type)) for (const end of Object.values(boundsOf(place.type))) if (end) put(key, end)
+		for (let grown = true; grown;) {
+			grown = false
+			for (const [key, sources] of facts.sources) for (const end of [...found.get(key)?.values() ?? []]) for (const source of sources) {
+				const straight = source.by === 'places' ? source.places : facts.parents(source.value, source.items, source.context).map(item => item.place)
+				for (const place of straight) grown = put(placeKey(place), end) || grown
+				if (source.by !== 'value') continue
+				for (const branch of branches(source.value)) {
+					const [[term, by] = [], ...rest] = [...linearOf(branch, leafOf(source.items, source.context))?.terms ?? []]
+					if (term === undefined || by === undefined || rest.length > 0) continue
+					grown = put(term.split('@')[0]!, over(plus(end, minus(linearOf(branch, leafOf(source.items, source.context))!.constant)), by)) || grown
+				}
+			}
+		}
+		return new Map([...found].map(([key, own]) => [key, [...own.values()]]))
+	}
+	let ends: ReadonlyMap<string, readonly Rational[]> | undefined
+
+	const numeric = (type: NumericType, noun: string): Domain => {
+		const { min, max } = boundsOf(type)
+		const step = stepOf(type)
+		if (min && max && order(plus(min, times(step, whole(SMALL - 1n))), max) >= 0) {
+			const values: string[] = []
+			for (let at = min; order(at, max) <= 0; at = plus(at, step)) values.push(writeNumber(type, at)!)
+			return { values, complete: true }
+		}
+		// 期間當成參數時種類太多（17 §5.1）。
+		if (type.type === 'duration') return { values: [UNKNOWN_VALUE], complete: true }
+		const dates = moments.filter(item => order(item, whole(-62_135_596_800n)) >= 0 && order(item, whole(253_402_300_799n)) <= 0)
+		const bases = type.type === 'instant' ? (dates.length > 0 ? dates : [whole(946_684_800n)]) : numbers
+		const shifts = type.type === 'instant' ? [ZERO, ...spans, ...spans.map(minus)] : [ZERO]
+		const near = new Map<string, Rational>()
+		const put = (value: Rational) => {
+			// 不在格點上的數：前後各一格。
+			const scaled = over(value, step)
+			const down = times({ top: scaled.top >= 0n || scaled.top % scaled.bottom === 0n ? scaled.top / scaled.bottom : scaled.top / scaled.bottom - 1n, bottom: 1n }, step)
+			for (const by of [-1, 0, 1]) add(plus(down, times(step, whole(by))))
+			if (scaled.bottom !== 1n) add(plus(down, times(step, whole(2))))
+		}
+		const add = (value: Rational) => {
+			if ((min && order(value, min) < 0) || (max && order(value, max) > 0)) return
+			const text = writeNumber(type, value)
+			if (text !== undefined) near.set(text, value)
+		}
+		for (const base of bases) for (const shift of shifts) put(plus(base, shift))
+		// 存進去會剛好在型別裡、剛好超出的，也要試（§1.5）。
+		for (const end of [min, max, ...type.type === 'instant' ? [] : (ends ??= storedEnds()).get(noun) ?? []]) if (end) put(end)
+		for (const [end, direction] of [[largest([...near.values()]), 1], [smallest([...near.values()]), -1]] as const) for (let by = 1; end && by <= chain; by++) add(plus(end, times(step, whole(by * direction))))
+		const values = [...near].sort(([, left], [, right]) => order(left, right)).map(([text]) => text)
+		return { values, complete: false }
+	}
+
+	const domains = new Map<string, Domain>()
+	const domain = (noun: string): Domain => {
+		let found = domains.get(noun)
+		if (!found) {
+			const type = world.noun(noun)?.type
+			const own = plain(type, noun)
+			domains.set(noun, found = type && mayLack(type) && !own.values.includes(UNKNOWN_VALUE) ? { values: [null, ...own.values], complete: own.complete } : own)
+		}
+		return found
+	}
+	const plain = (type: StoredNounType | undefined, noun: string): Domain => {
+		if (type?.type === 'boolean') return { values: [false, true], complete: true }
+		if (type?.type === 'enum') return { values: type.values.map(({ id }) => compiledName(id)), complete: true }
+		if (type && isNumeric(type)) return numeric(type, noun)
+		const element = type?.type === 'set' && typeof type.of === 'string' ? setElementType(type, world.universe, world.lists) : undefined
+		if (element?.type === 'enum' && element.values.length <= 4) {
+			const names = element.values.map(({ id }) => compiledName(id))
+			return { values: Array.from({ length: 2 ** names.length }, (_, mask) => names.filter((__, at) => mask & (1 << at))), complete: true }
+		}
+		return { values: [UNKNOWN_VALUE], complete: true }
+	}
+
+	// ---- 名字 ----
+	const parentOf = new Map<string, string>()
+	const known = new Map<string, Place>()
+	const root = (key: string): string => {
+		let at = key
+		while (parentOf.get(at) !== at) at = parentOf.get(at)!
+		return at
+	}
+	const touch = (place: Place): string | undefined => {
+		const kind = nameKind(place.type)
+		if (kind === undefined) return undefined
+		const key = placeKey(place)
+		if (!parentOf.has(key)) {
+			parentOf.set(key, key)
+			known.set(key, place)
+			for (const target of place.type?.type === 'ref' ? [place.type.list] : place.type?.type === 'set' ? refReferences(place.type).map(item => item.target) : []) {
+				const list = world.noun(target)?.type
+				const identity = list?.type === 'list' ? list.fields.find(field => field.id === list.identity) : undefined
+				if (identity) join([key, touch({ noun: target, fields: [identity.id], type: identity.type })])
+			}
+		}
+		return key
+	}
+	const join = (keys: readonly (string | undefined)[]) => {
+		const [first, ...rest] = keys.filter(key => key !== undefined)
+		for (const key of rest) parentOf.set(root(key), root(first!))
+	}
+	const nameKind = (type: StoredFieldType | StoredNounType | undefined): 'text' | 'integer' | undefined => {
+		if (type?.type === 'set') return typeof type.of === 'string' ? undefined : nameKind(setElementType(type, world.universe, world.lists) as StoredFieldType | undefined)
+		const own = fieldValueType(type as StoredFieldType | undefined, world.lists)
+		return own?.type === 'text' || own?.type === 'integer' ? own.type : undefined
+	}
+	const counted = new Set<string>()
+	/** 拿自己的值去算、去比的；`count` 的 `where` 裡讀到的不算，那裡另外看。 */
+	const operands = (value: unknown, items: Item | undefined, context: Comparison['context']) => facts.parents(value, items, context).map(item => item.place)
+	const calculated = (value: unknown, items: Item | undefined, context: Comparison['context']) => {
+		for (const place of operands(value, items, context)) counted.add(placeKey(place))
+	}
+	const odd = new Set<string>()
+	for (const { value, items, context } of facts.bodies) visit(world, value, items, (node, own) => {
+		if (ARITHMETIC_OPS.has(node.op) || ORDERINGS.has(node.op) || node.op === 'min' || node.op === 'max' || node.op === 'sum') calculated(node, own, context)
+		if (node.op === 'collect') for (const item of Array.isArray(node.orderBy) ? node.orderBy : []) if (isRecord(item)) calculated(item.by, own, context)
+		// 文字比先後、比樣式、換大小寫：準備的名字不夠用。
+		if (ORDERINGS.has(node.op) || node.op === 'matches' || node.op === 'foldCase' || node.op === 'min' || node.op === 'max') for (const place of operands(node, own, context)) if (nameKind(place.type) === 'text') odd.add(place.noun)
+	})
+	for (const { source, context } of facts.columns) calculated(source, undefined, context)
+	const literals = (value: unknown, items: Item | undefined, keys: readonly string[]) => visit(world, value, items, (node) => {
+		if (!isRecord(node.literal)) return
+		for (const item of Array.isArray(node.literal.values) ? node.literal.values : [node.literal.value]) if (node.literal.type === 'text' || node.literal.type === 'integer' || node.literal.type === 'set') noteText(keys, item)
+	})
+	for (const { args, items, context } of facts.comparisons) {
+		// `count` 的 `where` 裡的比較另外列在 `comparisons`，不和外面比的數連在一起。
+		const keys = args.flatMap(arg => operands(arg, items, context)).map(touch).filter(key => key !== undefined)
+		join(keys)
+		literals(args, items, keys)
+	}
+	for (const [key, sources] of facts.sources) {
+		const own = touch(facts.places.get(key)!)
+		if (own === undefined) continue
+		for (const source of sources) {
+			const from = source.by === 'places' ? source.places : facts.parents(source.value, source.items, source.context).filter(item => !item.arithmetic).map(item => item.place)
+			join([own, ...from.map(touch)])
+			if (source.by === 'value') literals(source.value, source.items, [own])
+		}
+	}
+	const given = new Set(facts.parts.flatMap(({ params, outcomes }) => [...params, ...outcomes.flatMap(({ outcome }) => (outcome.choices ?? []).map(choice => choice.noun))]))
+	for (const noun of [...given, ...relevant.nouns.keys(), ...relevant.claim.named, ...relevant.subjects.keys()]) for (const place of placesIn(nounPlace(world, noun))) touch(place)
+	const fresh = new Set(facts.parts.flatMap(({ outcomes }) => outcomes.flatMap(({ outcome }) => (outcome.choices ?? []).filter(choice => choice.fresh).map(choice => choice.noun))))
+
+	const members = new Map<string, string[]>()
+	for (const key of parentOf.keys()) members.set(root(key), [...members.get(root(key)) ?? [], key])
+	const groups: NameGroup[] = []
+	const groupAt = new Map<string, NameGroup>()
+	const unsupported = new Set(odd)
+	for (const keys of members.values()) {
+		const places = keys.map(key => known.get(key)!)
+		const types = places.map(place => (place.type?.type === 'set' ? setElementType(place.type, world.universe, world.lists) : fieldValueType(place.type as StoredFieldType, world.lists)) as StoredFieldType | undefined)
+		const integers = types.some(type => type?.type === 'integer')
+		if (integers) {
+			const identifying = places.some(place => fresh.has(place.noun) || identifies(world, place.noun) || isIdentity(world, place))
+			const bounded = types.some(type => type?.type === 'integer' && type.min !== undefined && type.max !== undefined)
+			if (!identifying || bounded || keys.some(key => counted.has(key))) continue
+		}
+		else for (const [at, type] of types.entries()) if (valueSupply(type, world.lists) !== 'endless' || (type?.type === 'text' && (type.pattern !== undefined || (type.maxLength !== undefined && type.maxLength < 12)))) unsupported.add(places[at]!.noun)
+		const reserved = [...new Set(keys.flatMap(key => [...texts.get(key) ?? []]))].sort()
+		const index = groups.length + 1
+		const taken = new Set(reserved)
+		// 整數的名字從寫出來的每一個數之外開始；只寫了上限的往下找。
+		const downward = types.some(type => type?.type === 'integer' && type.max !== undefined)
+		const edges = types.flatMap(type => type?.type === 'integer' ? [type.min, type.max] : []).flatMap(item => numberOf(item) ?? [])
+		const far = (downward ? smallest([...numbers, ...edges])! : largest([...numbers, ...edges])!)
+		const base = far.top / far.bottom + (downward ? -1000n : 1000n) * BigInt(index)
+		const prefix = Array.from({ length: taken.size + 1 }, (_, at) => `n${index}${'x'.repeat(at)}_`).find(item => ![...taken].some(text => text.startsWith(item)))!
+		const generic = (at: number) => integers ? String(downward ? base - BigInt(at) : base + BigInt(at)) : `${prefix}${at}`
+		const group: NameGroup = {
+			index,
+			reserved,
+			stored: places.filter(place => ownerOf(world, place.noun).kind !== 'none' && relevant.nouns.has(place.noun)),
+			integers,
+			generic,
+			indexOf: (value) => {
+				if (typeof value !== 'string' || taken.has(value)) return undefined
+				if (!integers) return value.startsWith(prefix) ? Number(value.slice(prefix.length)) : undefined
+				const at = downward ? base - BigInt(value) : BigInt(value) - base
+				return at >= 0n && at < 1000n ? Number(at) : undefined
+			},
+		}
+		groups.push(group)
+		for (const key of keys) groupAt.set(key, group)
+	}
+	const group: Values['group'] = place => groupAt.get(typeof place === 'string' ? place : placeKey(place))
+
+	const written: Values['written'] = (noun) => {
+		const type = fieldValueType(world.noun(noun)?.type as StoredFieldType | undefined, world.lists)
+		const { min, max } = isNumeric(type) ? boundsOf(type) : { min: undefined, max: undefined }
+		return (group(noun)?.reserved ?? []).filter((item) => {
+			if (type?.type === 'text') return type.maxLength === undefined || [...item].length <= type.maxLength
+			const value = numberOf(item)
+			return value === undefined || ((min === undefined || order(min, value) <= 0) && (max === undefined || order(value, max) <= 0))
+		})
+	}
+
+	// ---- 只和不會變的數比 ----
+	const settled = (operation: string, noun: string): boolean => {
+		const type = world.noun(noun)?.type
+		if (!type || !['integer', 'decimal', 'money'].includes(type.type) || identifies(world, noun) || group(noun)) return false
+		if ([...fresh].some(item => root(touch(nounPlace(world, item)) ?? '') === root(touch(nounPlace(world, noun)) ?? '-'))) return false
+		if (facts.comparisons.some(({ args }) => args.some(arg => isRecord(arg) && arg.with === noun && arg.operation === operation))) return false
+		const own = (node: unknown) => isRecord(node) && node.noun === noun && node.follow === undefined
+		const fixed = (node: unknown) => isRecord(node) && (isRecord(node.literal) || (typeof node.noun === 'string' && constant(node.noun) !== undefined))
+		return facts.bodies.filter(({ context }) => context.operation === operation && context.given.has(noun)).every(({ value, items }) => {
+			const allowed = new Set<unknown>()
+			let only = true
+			visit(world, value, items, (node) => {
+				const args = Array.isArray(node.args) ? node.args.flat() as readonly unknown[] : []
+				if (node.op === 'isPresent' || (['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'in'].includes(String(node.op)) && args.every(item => own(item) || fixed(item)))) for (const item of args) allowed.add(item)
+				if (own(node) && !allowed.has(node)) only = false
+				if (node.list === noun) only = false
+			})
+			return only
+		})
+	}
+
+	// ---- 自己加減的數 ----
+	const extremes = (keys: Iterable<string>): readonly Rational[] => [...keys].flatMap((key) => {
+		const place = facts.places.get(key) ?? nounPlace(world, key)
+		if (place.fields.length > 0 || !isNumeric(place.type)) return []
+		return domain(place.noun).values.flatMap(value => numberOf(value) ?? [])
+	})
+	const edges = new Map<string, Set<string>>()
+	const calculates = new Set<string>()
+	for (const [key, sources] of facts.sources) for (const source of sources) {
+		if (source.by === 'places' && source.computed) calculates.add(key)
+		const from = source.by === 'places' ? source.places.map(place => ({ place, arithmetic: false })) : facts.parents(source.value, source.items, source.context)
+		for (const { place, arithmetic } of from) {
+			if (isGiven(source, place)) continue
+			edges.set(key, (edges.get(key) ?? new Set()).add(placeKey(place)))
+			if (arithmetic) calculates.add(key)
+		}
+	}
+	const reaches = (from: string): ReadonlySet<string> => {
+		const found = new Set<string>()
+		const queue = [from]
+		for (let key = queue.pop(); key !== undefined; key = queue.pop()) for (const next of edges.get(key) ?? []) if (!found.has(next)) {
+			found.add(next)
+			queue.push(next)
+		}
+		return found
+	}
+	const upstream = new Map([...edges.keys()].map(key => [key, reaches(key)]))
+	/** 在一個有算術的圈裡：會一直變大或變小。 */
+	const growing = [...edges.keys()].filter(key => upstream.get(key)!.has(key) && [key, ...upstream.get(key)!].some(item => calculates.has(item) && upstream.get(item)?.has(key)))
+	const everywhere = [...numbers, ...facts.parts.flatMap(({ params }) => extremes(params))]
+	const range = (key: string) => {
+		const [plainKey] = key.split('@')
+		const own = plainKey!.startsWith(OUTPUT) ? outputNumbers(plainKey!.slice(OUTPUT.length)) : extremes([plainKey!])
+		const all = own.length > 0 ? own : everywhere
+		return { min: smallest(all), max: largest(all) }
+	}
+	const bounds = new Map<string, Bound>()
+	for (const key of growing) {
+		const place = facts.places.get(key)!
+		if (!isNumeric(place.type)) continue
+		let up: Rational | undefined = ZERO
+		let down: Rational | undefined = ZERO
+		const direct: Rational[] = []
+		for (const source of facts.sources.get(key)!) {
+			if (source.by === 'places') {
+				up = down = undefined
+				continue
+			}
+			for (const branch of branches(source.value)) {
+				const found = linearOf(branch, leafOf(source.items, source.context))
+				const own = found && [...found.terms].find(([term]) => term.split('@')[0] === key)
+				if (!found) {
+					const reads = facts.parents(branch, source.items, source.context)
+					if (reads.some(item => placeKey(item.place) === key)) up = down = undefined
+					continue
+				}
+				const rest = own ? { constant: found.constant, terms: new Map([...found.terms].filter(([term]) => term !== own[0])) } : found
+				const { min, max } = spanOf(rest, range)
+				if (!own) {
+					direct.push(...[min, max].flatMap(item => item ?? []))
+					continue
+				}
+				if (order(own[1], whole(1)) !== 0 || !min || !max) up = down = undefined
+				else {
+					if (up && order(max, up) > 0) up = max
+					if (down && order(minus(min), down) > 0) down = minus(min)
+				}
+			}
+		}
+		/** 和它比的數：存進別的地方再比的也算。 */
+		const flows = new Set([key, ...[...upstream].filter(([, from]) => from.has(key)).map(([item]) => item)])
+		const against: Rational[] = []
+		for (const comparison of facts.comparisons) {
+			const reads = readPlaces(world, facts, comparison.args, comparison.items, comparison.context)
+			if (!reads.some(item => flows.has(placeKey(item)))) continue
+			const found = linear(comparison)
+			if (found) for (const by of found.terms.values()) against.push(over(minus(found.constant), by), over(found.constant, by))
+			visitThrough(world, comparison.args, comparison.items, comparison.context.given, 'value', node => void (isRecord(node.literal) && against.push(...[numberOf(node.literal.value)].flatMap(item => item ?? []))))
+			visitThrough(world, comparison.args, comparison.items, comparison.context.given, 'value', (node) => {
+				const to = referenceOf(world, node, comparison.context.given)
+				if (to?.kind === 'output') against.push(...outputNumbers(to.target))
+			})
+			against.push(...reads.filter(item => comparison.context.given.has(item.noun) || world.noun(item.noun)?.data[OUTSIDE_FIELD] !== undefined || !flows.has(placeKey(item))).flatMap(item => growing.includes(placeKey(item)) ? [] : extremes([item.noun])))
+		}
+		for (const { source, numbers: cells, context } of facts.columns) if (readPlaces(world, facts, source, undefined, context).some(item => flows.has(placeKey(item)))) against.push(...cells.map(cell => numberOf(cell)!))
+		const start = startNumbers(world, place, initial(place.noun), () => extremes([key]))
+		const [plusBy, minusBy] = [up ?? largest(everywhere)!, down ?? largest(everywhere.map(minus))!]
+		const max = largest([plus(largest([ZERO, ...against, ...start])!, times(plusBy, whole(2))), ...direct.map(item => plus(item, plusBy))])!
+		const min = smallest([plus(smallest([ZERO, ...against, ...start])!, times(minusBy, whole(-2))), ...direct.map(item => plus(item, minus(minusBy)))])!
+		bounds.set(key, { min, max, up, down, place, type: boundsOf(place.type) })
+	}
+	return { domain, group, groups, written, constant, initial, bounds, linear, settled, unsupported: [...unsupported].sort() }
+}
+
+const isGiven = (source: Source, place: Place): boolean => source.context.given.has(place.noun) && place.fields.length === 0
+
+/** `if` 的每一支各自是一種改法。 */
+function branches(value: unknown): readonly unknown[] {
+	return isRecord(value) && value.op === 'if' ? [...branches(value.then), ...branches(value.else)] : [value]
+}
+
+/** 一個型別裡每一個不再有欄位的地方。 */
+export function placesIn(place: Place): readonly Place[] {
+	const { type } = place
+	return type?.type === 'list' || type?.type === 'record' ? type.fields.flatMap(field => placesIn({ noun: place.noun, fields: [...place.fields, field.id], type: field.type })) : [place]
+}
+
+/** 一個地方現在的每一個值。 */
+export function valuesAt(value: unknown, fields: readonly string[]): readonly unknown[] {
+	if (value === undefined || value === null) return []
+	if (value === UNKNOWN_VALUE) return [UNKNOWN_VALUE]
+	if (Array.isArray(value)) return fields.length === 0 ? value : value.flatMap(row => valuesAt(row, fields))
+	const [first, ...rest] = fields
+	if (first === undefined) return [value]
+	return isRecord(value) ? valuesAt(value[compiledName(first)], rest) : [UNKNOWN_VALUE]
+}
+
+function startNumbers(world: ExpressionWorld, place: Place, initial: unknown, guessed: () => readonly Rational[]): readonly Rational[] {
+	return initial === undefined ? place.fields.length > 0 ? [] : guessed() : valuesAt(initial, place.fields).flatMap(value => numberOf(value) ?? [])
+}
+
+export const isIdentity = (world: ExpressionWorld, place: Place): boolean => {
+	let type = world.noun(place.noun)?.type as StoredFieldType | undefined
+	let found = false
+	for (const id of place.fields) {
+		if (type?.type !== 'list' && type?.type !== 'record') return false
+		found = type.type === 'list' && type.identity === id
+		type = type.fields.find(field => field.id === id)?.type
+	}
+	return found
+}
