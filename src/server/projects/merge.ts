@@ -485,10 +485,10 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		await resolveMerger(projectId, actor)
 		await assertState(projectId, 'changeset.merge')
 		if (!isUuidV7(id)) throw new ChangeSetError('change_set.not_found', `No change set ${JSON.stringify(id)} in this project.`)
-		// 之前那次 push 的結果還不明時照實說，不說「已經停止」（D544 (4)、D244）。
+		// 之前那次 push 的結果還不明時照實說，不說「已經停止」（D544 (4)、D244、D580 (1)）。已經關閉的（放棄時可以留著那筆紀錄，D219）不會再推，和平常一樣回 `change_set.closed`。
 		const stopError = async () => {
 			const why = closing ? 'The server is shutting down' : 'The project is being archived'
-			if ((await (await options.changeSets()).get(projectId, id))?.mergePending) return unknownWhileStopped(why)
+			if ((await requireOpen(projectId, id)).mergePending) return unknownWhileStopped(why)
 			return closing ? shuttingDown() : new MergeError('merge.stopped', `${why}, so it accepts no new merges (D185).`)
 		}
 		const changeSets = options.changeSetService()

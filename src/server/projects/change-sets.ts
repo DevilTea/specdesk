@@ -177,6 +177,10 @@ export const DEFAULT_BACKUP_RETRY_MS = 60_000
 export const TITLE_MAX_LENGTH = 200
 /** 衝突檢視讀出的檔案最多幾個位元組。 */
 const CONFLICT_FILE_MAX_BYTES = 1024 * 1024
+// 錯誤訊息結尾的說法（D580）：可能已經改了時要拿掉前兩句，換成最後一句。
+const CHANGED_NOTHING = ' The change set was not changed; try again.'
+const MOVED_NOTHING = ' Nothing was moved or deleted.'
+const READ_AGAIN = ' Read the change set again before you decide what to do next.'
 /** 儲存引擎原子寫入留下的暫存檔（`file-native.ts`），搬回 salvage 時不帶。 */
 const ENGINE_TEMPORARY_FILE = /\.specdesk-[0-9a-f-]{36}\.tmp$/u
 /** 讀遠端備份的 commit 最多幾個位元組（訊息裡的 trailer 用不到更多；更大的當成壞掉的備份，不讀）。 */
@@ -785,19 +789,25 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 	 */
 	function localConfigurationError(detail: string): ChangeSetError {
 		diagnostics.warn(`specdesk: git cannot use the project's files in the data directory as the user running specdesk (owner or permissions); nothing was moved, deleted or cloned again (D215). Fix the owner or permissions (the container image runs as uid 10001): ${detail}`)
-		return new ChangeSetError('change_set.local_configuration', 'Git cannot use the change set\'s files in the data directory as the user running specdesk (wrong owner or permissions). Nothing was moved or deleted; ask the platform operator to fix the owner or permissions of the data directory.')
+		return new ChangeSetError('change_set.local_configuration', 'Git cannot use the change set\'s files in the data directory as the user running specdesk (wrong owner or permissions); ask the platform operator to fix the owner or permissions of the data directory.' + MOVED_NOTHING)
 	}
 
 	async function gitOptions(): Promise<GitSessionOptions> {
 		return { ...options.git, temporaryDirectory: options.git?.temporaryDirectory ?? await gitTemporaryDirectory(options.dataDirectory) }
 	}
 
-	/** 錯誤訊息會說「什麼都沒改」的失敗：本機的 git 失敗、等不到鎖。內容可能已經改了時不能照樣回。 */
-	const saysUnchanged = (error: unknown) => isPersistenceBusyError(error) || (error instanceof ChangeSetError && error.code === 'change_set.git_failed')
+	/** 錯誤訊息會說「什麼都沒改」的失敗：本機的 git 失敗、本機的設定錯誤、等不到鎖。內容可能已經改了時不能照樣回。 */
+	const saysUnchanged = (error: unknown) => isPersistenceBusyError(error) || (error instanceof ChangeSetError && (error.code === 'change_set.git_failed' || error.code === 'change_set.local_configuration'))
+
+	/** 失敗的原因，去掉「什麼都沒改」和「請重新讀取」：放進 {@link halfDone} 的訊息裡。 */
+	function reasonOf(error: unknown): string {
+		if (isPersistenceBusyError(error)) return 'Another operation kept this one waiting for too long.'
+		return [CHANGED_NOTHING, MOVED_NOTHING, READ_AGAIN].reduce((text, claim) => text.replace(claim, ''), error instanceof Error ? error.message : String(error))
+	}
 
 	/** 做到一半失敗、不知道改了沒有：請人重新讀取，不說「沒有改」。 */
 	function halfDone(what: string): ChangeSetError {
-		return new ChangeSetError('change_set.git_failed', `${what} Read the change set again before you decide what to do next.`)
+		return new ChangeSetError('change_set.git_failed', what + READ_AGAIN)
 	}
 
 	/** 只碰本機 clone 的 git session（不需要認證）。`mayHaveChanged`：失敗的當下變更集是不是可能已經改了；沒給的都是讀取，或由呼叫端退回去。 */
@@ -806,12 +816,14 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			return await withGitSession({ kind: 'none' }, work, await gitOptions())
 		}
 		catch (error) {
-			if (error instanceof ChangeSetGitError && error.localConfiguration) throw localConfigurationError(error.detail)
-			const failed = error instanceof ChangeSetGitError
-			if (failed) diagnostics.warn(`specdesk: a change set git operation failed (${error.failure}): ${error.detail}`)
-			if ((failed || isPersistenceBusyError(error)) && mayHaveChanged()) throw halfDone(`${failed ? error.message : 'Another operation kept this one waiting for too long.'} It failed half way, so the change set may already have changed.`)
-			if (failed) throw new ChangeSetError('change_set.git_failed', `${error.message} The change set was not changed; try again.`)
-			throw error
+			let failure = error
+			if (error instanceof ChangeSetGitError && error.localConfiguration) failure = localConfigurationError(error.detail)
+			else if (error instanceof ChangeSetGitError) {
+				diagnostics.warn(`specdesk: a change set git operation failed (${error.failure}): ${error.detail}`)
+				failure = new ChangeSetError('change_set.git_failed', error.message + CHANGED_NOTHING)
+			}
+			if (saysUnchanged(failure) && mayHaveChanged()) throw halfDone(`${reasonOf(failure)} It failed half way, so the change set may already have changed.`)
+			throw failure
 		}
 	}
 
@@ -1749,7 +1761,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		catch (error) {
 			diagnostics.warn(`specdesk: could not roll back a failed write to change set ${id}; it is reconciled from Git next time: ${error instanceof Error ? error.message : String(error)}`)
 			await closeEngine(projectId, id)
-			return saysUnchanged(cause) ? halfDone('The write failed and could not be rolled back, so it may still become part of the change set.') : cause
+			return saysUnchanged(cause) ? halfDone(`${reasonOf(cause)} The write could not be rolled back, so it may still become part of the change set.`) : cause
 		}
 	}
 
@@ -2096,12 +2108,14 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			if (chosen === record.targetBranch) throw new ChangeSetError('change_set.same_target', `The change set already targets ${chosen}.`)
 			// 記下新的目標之前先拿一次 git 鎖：重新 clone 占著太久時在這裡就停，什麼都沒改（D544 (3)）。
 			await options.gitLock.shared(project.id, () => local(session => targetCommit(session, project.id, chosen)))
+			// 變更集的 Git 資料不見、讀不到或補齊失敗時也在這裡停，照原本的錯誤回（D580 (3)）。引擎自己拿 git 鎖，所以不能包在上面那次裡面。
+			await engineFor(project.id, id, true)
 			await (await options.changeSets()).retarget(project.id, id, chosen, who.audit)
 			try { return await viewFor(await syncLocked(project.id, id, who.audit)) }
 			catch (error) {
 				// 目標已經改了，只是內容還沒搬過去（或不知道搬了沒有）：不說「什麼都沒改」。之後的 fetch 或同步會接著做。
-				if (!saysUnchanged(error)) throw error
-				throw halfDone(`The change set now targets ${chosen}, but moving its content there failed or was not confirmed; a later sync finishes it.`)
+				if (!(error instanceof ChangeSetError) && !isPersistenceBusyError(error)) throw error
+				throw halfDone(`The change set now targets ${chosen}, but moving its content there failed or was not confirmed; syncing it again finishes this once the cause is gone. ${reasonOf(error)}`)
 			}
 		}).then(async (view) => {
 			await runAfterSync(project.id, id, actor)

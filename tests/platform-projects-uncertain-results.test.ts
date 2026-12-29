@@ -11,7 +11,7 @@ import type { ProjectService } from '../src/platform/projects/service'
 import { createProjectGitLock } from '../src/server/projects/git-lock'
 import { projectDataLayout } from '../src/server/projects/layout'
 import { TEST_DATABASE_KINDS } from './support/database'
-import { git } from './support/git'
+import { FOREIGN_OWNER_MARKER, git, installForeignOwnerGit } from './support/git'
 import { CLI, GIT_HEAVY_MS, pushToRemote, renameNote, setModules, useMergeSuite, type Account, type Harness } from './support/merge-suite'
 import { stopGitWhen } from './support/stopped-git'
 import { deferred } from './support/storage-project'
@@ -24,7 +24,7 @@ import { deferred } from './support/storage-project'
 
 vi.mock('../src/platform/change-sets/categories', async importOriginal => (await import('./support/test-resource')).withTestNoteCategory(await importOriginal()))
 
-const UNCHANGED = /not changed|nothing was changed/iu
+const UNCHANGED = /not changed|nothing was (?:changed|moved)/iu
 const READ_AGAIN = /read the change set again/iu
 
 describe.each(TEST_DATABASE_KINDS)('uncertain results on %s', (kind) => {
@@ -41,28 +41,59 @@ describe.each(TEST_DATABASE_KINDS)('uncertain results on %s', (kind) => {
 	const open = (h: Harness) => h.service.open(h.projectId, { title: '結果說實話' }, h.admin)
 	const advanceMain = (h: Harness, name = 'code.txt') => pushToRemote(h.remote, workTree => writeFileSync(join(workTree, name), 'code\n'))
 
+	const worktreeOf = (h: Harness, id: string) => join(projectDataLayout(h.home, h.projectId).worktrees, id)
+
 	/** 變更集的 worktree 的 `index.lock`：在的時候，改 worktree 的 git 都失敗。 */
 	function lockWorktree(h: Harness, id: string): () => void {
-		const worktree = join(projectDataLayout(h.home, h.projectId).worktrees, id)
-		const lock = git(worktree, 'rev-parse', '--path-format=absolute', '--git-path', 'index.lock').trim()
+		const lock = git(worktreeOf(h, id), 'rev-parse', '--path-format=absolute', '--git-path', 'index.lock').trim()
 		writeFileSync(lock, '')
 		return () => rmSync(lock, { force: true })
 	}
 
+	/** 變更集的 worktree 屬於別的使用者，git 不肯用（D215，`change_set.local_configuration`）。 */
+	async function disownWorktree(h: Harness, id: string): Promise<() => void> {
+		const restorePath = await installForeignOwnerGit(join(h.home, 'foreign-owner-git'))
+		const unmark = markForeign(h, id)
+		return () => {
+			unmark()
+			restorePath()
+		}
+	}
+
+	/** {@link disownWorktree} 的標記；git 的 session 開始之後才換擁有者時，包裝要先裝好。 */
+	function markForeign(h: Harness, id: string): () => void {
+		const marker = join(h.clone, '.git', 'worktrees', id, FOREIGN_OWNER_MARKER)
+		writeFileSync(marker, '')
+		return () => rmSync(marker)
+	}
+
+	/** 變更集的 ref 不見（例如資料目錄遺失了一部分）；worktree 有沒有 commit 的檔案，所以下一步一定會先照 Git 補齊。 */
+	function loseRef(h: Harness, id: string): () => void {
+		const head = git(h.clone, 'rev-parse', `refs/specdesk/change-sets/${id}`).trim()
+		const stray = join(worktreeOf(h, id), '.specdesk', 'stray.txt')
+		git(h.clone, 'update-ref', '-d', `refs/specdesk/change-sets/${id}`)
+		writeFileSync(stray, 'stray\n')
+		return () => {
+			rmSync(stray, { force: true })
+			git(h.clone, 'update-ref', `refs/specdesk/change-sets/${id}`, head)
+		}
+	}
+
 	describe('a sync, retarget or write that failed half way', () => {
-		it.each(['git', 'busy'] as const)('does not say a sync changed nothing when the refs already moved (%s)', async (failure) => {
-			const hook: { run?: (id: string) => void } = {}
+		it.each(['git', 'busy', 'owner'] as const)('does not say a sync changed nothing when the refs already moved (%s)', async (failure) => {
+			const hook: { run?: (id: string) => void | Promise<void> } = {}
 			const h = await harness({ changeSets: { afterSyncRefs: async id => hook.run?.(id) } })
 			const { id } = await open(h)
 			await write(h, id, '改過')
 			const before = await recordOf(h, id)
 			const target = advanceMain(h)
 			let unlock = () => {}
+			const restorePath = await installForeignOwnerGit(join(h.home, 'foreign-owner-git'))
 			hook.run = (changeSetId) => {
 				if (failure === 'busy') throw new PersistenceError('persistence.lock_busy', 'busy')
-				unlock = lockWorktree(h, changeSetId)
+				unlock = failure === 'git' ? lockWorktree(h, changeSetId) : markForeign(h, changeSetId)
 			}
-			const error = await quietly(() => refusal(h.service.sync(h.projectId, id, h.admin)))
+			const error = await quietly(() => refusal(h.service.sync(h.projectId, id, h.admin))).finally(restorePath)
 			expect(error).toMatchObject({ code: 'change_set.git_failed' })
 			expect(error.message).not.toMatch(UNCHANGED)
 			expect(error.message).toMatch(READ_AGAIN)
@@ -91,12 +122,12 @@ describe.each(TEST_DATABASE_KINDS)('uncertain results on %s', (kind) => {
 			finally { await stopped.restore() }
 		}, GIT_HEAVY_MS)
 
-		it('does not say a failed write changed nothing when it could not be rolled back and is committed later', async () => {
-			const hook: { run?: (id: string) => void } = {}
+		it.each(['git', 'owner'] as const)('does not say a failed write changed nothing when it could not be rolled back and is committed later (%s)', async (failure) => {
+			const hook: { run?: (id: string) => void | Promise<void> } = {}
 			const h = await harness({ changeSets: { beforeWriteCommit: async id => hook.run?.(id) } })
 			const { id } = await open(h)
 			let unlock = () => {}
-			hook.run = (changeSetId) => { unlock = lockWorktree(h, changeSetId) }
+			hook.run = async (changeSetId) => { unlock = failure === 'git' ? lockWorktree(h, changeSetId) : await disownWorktree(h, changeSetId) }
 			const error = await quietly(() => refusal(write(h, id, '之後才進去')))
 			unlock()
 			delete hook.run
@@ -108,8 +139,28 @@ describe.each(TEST_DATABASE_KINDS)('uncertain results on %s', (kind) => {
 			expect((await h.service.get(h.projectId, id, h.admin)).changedPaths).toHaveLength(1)
 		}, GIT_HEAVY_MS)
 
+		it('does not say catching up with Git changed nothing when it failed while adopting a commit the database did not know', async () => {
+			const h = await harness()
+			const { id } = await open(h)
+			await write(h, id, '改過')
+			await h.registry.unload(h.projectId)
+			// 寫入 commit 之後、移動 ref 之前中斷；補齊時 ref 又被鎖住。
+			git(worktreeOf(h, id), '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'interrupted')
+			const committed = git(worktreeOf(h, id), 'rev-parse', 'HEAD').trim()
+			const lock = join(h.clone, '.git', 'refs', 'specdesk', 'change-sets', `${id}.lock`)
+			writeFileSync(lock, '')
+			const read = () => quietly(() => h.service.read(h.projectId, id, h.admin, async () => undefined))
+			const error = await refusal(read())
+			rmSync(lock)
+			expect(error).toMatchObject({ code: 'change_set.git_failed' })
+			expect(error.message).not.toMatch(UNCHANGED)
+			expect(error.message).toMatch(READ_AGAIN)
+			await read()
+			expect((await recordOf(h, id)).headCommit).toBe(committed)
+		}, GIT_HEAVY_MS)
+
 		it('still says a failed write changed nothing once it was rolled back', async () => {
-			const hook: { run?: (id: string) => void } = {}
+			const hook: { run?: (id: string) => void | Promise<void> } = {}
 			const h = await harness({ changeSets: { afterWriteCommit: async () => hook.run?.('') } })
 			const { id } = await open(h)
 			const before = await recordOf(h, id)
@@ -123,7 +174,7 @@ describe.each(TEST_DATABASE_KINDS)('uncertain results on %s', (kind) => {
 		/** 有另一個目標分支（內容和 main 不同）的專案；變更集服務等 git 鎖最多 200 毫秒。 */
 		async function retargetable() {
 			const gitLock = createProjectGitLock({ waitMs: 200 })
-			const hook: { run?: (id: string) => void } = {}
+			const hook: { run?: (id: string) => void | Promise<void> } = {}
 			const h = await harness({ changeSets: { gitLock, afterSyncRefs: async id => hook.run?.(id) } })
 			git(h.remote.workTree, 'push', '-q', 'origin', 'main:release/2.0')
 			git(h.remote.workTree, 'fetch', '-q', 'origin')
@@ -168,6 +219,48 @@ describe.each(TEST_DATABASE_KINDS)('uncertain results on %s', (kind) => {
 			expect(error.message).toMatch(READ_AGAIN)
 			expect(await recordOf(h, id)).toMatchObject({ targetBranch: 'release/2.0', targetGeneration: 1 })
 			// 照訊息說的，再同步一次就好。
+			const synced = await quietly(() => h.service.sync(h.projectId, id, h.admin))
+			expect(synced.baseCommit).toBe(git(h.remote.path, 'rev-parse', 'refs/heads/release/2.0').trim())
+		}, GIT_HEAVY_MS)
+
+		const broken = [
+			['its Git data is missing', 'change_set.unavailable', /Git data is missing/u, loseRef],
+			['its worktree belongs to someone else', 'change_set.local_configuration', /wrong owner or permissions/u, disownWorktree],
+		] as const
+
+		it.each(broken.flatMap(([why, code, , breakIt]) => [[why, 'open', code, breakIt], [why, 'closed', code, breakIt]] as const))('changes nothing when %s before the target is recorded (engine %s)', async (_why, engine, code, breakIt) => {
+			const { h, id, retarget } = await retargetable()
+			if (engine === 'closed') await h.registry.unload(h.projectId)
+			const repair = await breakIt(h, id)
+			let error
+			try { error = await refusal(retarget()) }
+			finally { repair() }
+			expect(error).toMatchObject({ code })
+			expect(await recordOf(h, id)).toMatchObject({ targetBranch: 'main', targetGeneration: 0 })
+			expect(await retarget()).toMatchObject({ targetBranch: 'release/2.0', targetGeneration: 1 })
+		}, GIT_HEAVY_MS)
+
+		it.each(broken)('says the target already changed, and why, when %s right after the target was recorded', async (_why, _code, reason, breakIt) => {
+			const { h, id, retarget } = await retargetable()
+			let repair = () => {}
+			const original = store.retarget.bind(store)
+			const spy = vi.spyOn(store, 'retarget').mockImplementation(async (...input) => {
+				const record = await original(...input)
+				repair = await breakIt(h, id)
+				return record
+			})
+			let error
+			try { error = await refusal(retarget()) }
+			finally {
+				spy.mockRestore()
+				repair()
+			}
+			expect(error).toMatchObject({ code: 'change_set.git_failed' })
+			expect(error.message).not.toMatch(UNCHANGED)
+			expect(error.message).toContain('now targets release/2.0')
+			expect(error.message).toMatch(reason)
+			expect(error.message).toMatch(READ_AGAIN)
+			expect(await recordOf(h, id)).toMatchObject({ targetBranch: 'release/2.0', targetGeneration: 1 })
 			const synced = await quietly(() => h.service.sync(h.projectId, id, h.admin))
 			expect(synced.baseCommit).toBe(git(h.remote.path, 'rev-parse', 'refs/heads/release/2.0').trim())
 		}, GIT_HEAVY_MS)
@@ -245,7 +338,7 @@ describe.each(TEST_DATABASE_KINDS)('uncertain results on %s', (kind) => {
 			const seen = await see(h, id)
 			await restoreDatabase()
 			await h.registry.unload(h.projectId)
-			git(join(projectDataLayout(h.home, h.projectId).worktrees, id), 'reset', '-q', '--hard', old.headCommit)
+			git(worktreeOf(h, id), 'reset', '-q', '--hard', old.headCommit)
 			git(h.clone, 'update-ref', `refs/specdesk/change-sets/${id}`, old.headCommit)
 			await write(h, id, '還原之後寫的')
 			const now = await see(h, id)
@@ -270,6 +363,24 @@ describe.each(TEST_DATABASE_KINDS)('uncertain results on %s', (kind) => {
 			for (const seen of [written, first, second, { writeSequence: 1, targetGeneration: 0 }]) expect((await approve(h, id, seen)).evaluation.satisfied).toBe(true)
 			await expect(approve(h, id, { ...second, headCommit: '0'.repeat(40) })).rejects.toMatchObject({ code: 'approval.stale' })
 			await expect(approve(h, id, { ...second, headCommit: 'main' })).rejects.toMatchObject({ code: 'approval.invalid_input' })
+		}, GIT_HEAVY_MS)
+
+		it('still takes an approval of what was shown before a sync after uncommitted changes were discarded (D133)', async () => {
+			const h = await harness()
+			const { id } = await open(h)
+			await write(h, id, '改過')
+			await h.service.markReady(h.projectId, id, h.admin)
+			const seen = await see(h, id)
+			advanceMain(h)
+			await quietly(() => h.service.sync(h.projectId, id, h.admin))
+			await h.registry.unload(h.projectId)
+			writeFileSync(join(worktreeOf(h, id), '.specdesk', 'stray.txt'), 'stray\n')
+			await quietly(() => h.service.read(h.projectId, id, h.admin, async () => undefined))
+			expect((await auditOf(h.projectId, id)).filter(event => event.details?.discarded === true)).toHaveLength(1)
+			const now = await see(h, id)
+			expect(now).toMatchObject({ writeSequence: seen.writeSequence, targetGeneration: seen.targetGeneration })
+			expect(now.headCommit).not.toBe(seen.headCommit)
+			expect((await approve(h, id, seen)).evaluation.satisfied).toBe(true)
 		}, GIT_HEAVY_MS)
 
 		it('takes an approval of a change set whose head moved with the target it was retargeted to', async () => {

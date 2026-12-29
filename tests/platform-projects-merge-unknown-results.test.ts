@@ -383,6 +383,17 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		expect(mergesOf(h.remote, id)).toEqual([pending.commit])
 	}, GIT_HEAVY_MS)
 
+	it('answers change_set.closed, not that merging again pushes the same commit, for an abandoned change set that still has an unknown merge while merges are stopped (D219, D580)', async () => {
+		const { h, id } = await unknownMerge()
+		expect(await quietly(() => h.service.abandon(h.projectId, id, h.admin))).toMatchObject({ state: 'abandoned' })
+		expect((await store.get(h.projectId, id))!.mergePending).not.toBeNull()
+		const closing = h.makeMerges()
+		closing.beginClose()
+		const archiving = h.makeMerges()
+		archiving.stopMerges(h.projectId)
+		for (const merges of [closing, archiving, h.merges]) expect(await quietly(() => refusal(merges.merge(h.projectId, id, h.admin)))).toMatchObject({ code: 'change_set.closed' })
+	}, GIT_HEAVY_MS)
+
 	it('answers merge.result_unknown when the git lock is held too long after the commit was recorded, and pushes that commit later (D244)', async () => {
 		const h = await harness()
 		const { id } = await approvedChangeSet(h)
