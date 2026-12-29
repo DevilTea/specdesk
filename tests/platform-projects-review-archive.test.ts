@@ -1021,16 +1021,60 @@ describe.each(TEST_DATABASE_KINDS)('review archive and Decisions on %s (P1-11)',
 		})
 	}
 
-	it('keeps the Decision in effect when its recorder deletes it while credentials fail: only the explanation goes (D583, D298)', async () => {
+	for (const closed of CLOSED_STATES) {
+		it(`keeps the Decision in effect when its recorder deletes it while the project is ${closed.state}: only the explanation goes (D583, D298)`, async () => {
+			const h = await harness()
+			const pm = await h.member('pm')
+			const writer = await h.member('qa')
+			const thread = await h.resolvedThread(writer, pm, { decision: '理由裡貼了密碼 hunter2' })
+			const digest = (await h.reviews.get(h.projectId, thread.id, writer)).thread.decision!.seen!.digest
+			await closed.close(h.projectId)
+			// 還在等待時間內：平常是撤回，會拿掉 Decision 的效力。
+			expect(await h.reviews.removeDecision(h.projectId, thread.id, pm)).toMatchObject({ removal: 'tombstone', contentInGitHistory: false, thread: { decision: { body: '', deleted: { by: pm.accountId }, seen: { digest } } } })
+			expect(await h.reviewStore.decision(h.projectId, thread.id)).toMatchObject({ body: '', redactedAt: expect.any(Number), seen: { digest }, author: { accountId: pm.accountId } })
+		})
+
+		it(`does not withdraw or edit when the project becomes ${closed.state} after the request started (D583)`, async () => {
+			const h = await harness()
+			const pm = await h.member('pm')
+			const writer = await h.member('qa')
+			const thread = await h.resolvedThread(writer, pm, { decision: '維持 50 個' })
+			// 請求已經看過專案狀態，寫入的交易還沒開始時才封存或認證失效。
+			const closeBefore = (method: 'mutateMessage' | 'mutateDecision') => {
+				const original = (h.reviewStore[method] as (...args: unknown[]) => Promise<unknown>).bind(h.reviewStore)
+				vi.spyOn(h.reviewStore, method).mockImplementationOnce((async (...args: unknown[]) => {
+					await closed.close(h.projectId)
+					return original(...args)
+				}) as never)
+			}
+			closeBefore('mutateMessage')
+			expect(await refusal(h.reviews.editMessage(h.projectId, thread.id, 0, { body: '改掉' }, writer))).toMatchObject({ code: closed.code })
+			await closed.restore(h.projectId)
+			closeBefore('mutateDecision')
+			expect(await refusal(h.reviews.editDecision(h.projectId, thread.id, { body: '改掉' }, pm))).toMatchObject({ code: closed.code })
+			await closed.restore(h.projectId)
+			expect(await h.reviewStore.messages(h.projectId, thread.id)).toMatchObject([{ body: '上限要再確認', editedAt: null }, {}])
+			closeBefore('mutateMessage')
+			expect(await h.reviews.removeMessage(h.projectId, thread.id, 0, writer)).toMatchObject({ removal: 'tombstone' })
+			await closed.restore(h.projectId)
+			closeBefore('mutateDecision')
+			expect(await h.reviews.removeDecision(h.projectId, thread.id, pm)).toMatchObject({ removal: 'tombstone' })
+			expect(await h.reviewStore.messages(h.projectId, thread.id)).toMatchObject([{ body: '', withdrawnAt: null, redactedAt: expect.any(Number) }, {}])
+			expect(await h.reviewStore.decision(h.projectId, thread.id)).toMatchObject({ body: '', redactedAt: expect.any(Number) })
+		})
+	}
+
+	it('lets the recorder mark a Decision on a change set deleted in an archived project even when the clone cannot be read (D583)', async () => {
 		const h = await harness()
-		const pm = await h.member('pm')
+		const release = await h.member('release')
 		const writer = await h.member('qa')
-		const thread = await h.resolvedThread(writer, pm, { decision: '理由裡貼了密碼 hunter2' })
-		const digest = (await h.reviews.get(h.projectId, thread.id, writer)).thread.decision!.seen!.digest
-		await projects.setCredentialsFailed(h.projectId, true, { kind: 'system' })
-		// 還在等待時間內：平常是撤回，會拿掉 Decision 的效力。
-		expect(await h.reviews.removeDecision(h.projectId, thread.id, pm)).toMatchObject({ removal: 'tombstone', contentInGitHistory: false, thread: { decision: { body: '', deleted: { by: pm.accountId }, seen: { digest } } } })
-		expect(await h.reviewStore.decision(h.projectId, thread.id)).toMatchObject({ body: '', redactedAt: expect.any(Number), seen: { digest }, author: { accountId: pm.accountId } })
+		const changeSet = await h.service.open(h.projectId, { title: '調整上限' }, writer)
+		const opened = await h.reviews.open(h.projectId, { anchor: { changeSetId: changeSet.id }, body: '方向不對' }, writer)
+		await h.reviews.resolve(h.projectId, opened.thread.id, { decision: '理由裡貼了密碼 hunter2' }, release)
+		await projects.archive(h.projectId, CLI)
+		// 定案權限要讀變更集改了什麼才算得出來；封存中不再 fetch，讀不到時重試也沒有用。
+		await database.db.updateTable('change_sets').set({ head_commit: 'f'.repeat(40) }).where('id', '=', changeSet.id).execute()
+		expect(await h.reviews.removeDecision(h.projectId, opened.thread.id, release)).toMatchObject({ removal: 'tombstone', thread: { decision: { body: '', deleted: { by: release.accountId } } } })
 	})
 
 	it('hides an archived thread at once while the project is archived and writes the marks to Git after it is unarchived (D583, D292)', async () => {
