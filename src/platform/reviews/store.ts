@@ -4,7 +4,8 @@ import { generateUuidV7 } from '../../domain/uuid-v7'
 import { recordProjectOperation, type AuditActor, type AuditEventInput } from '../accounts/audit'
 import { isUniqueViolation } from '../accounts/service'
 import type { PlatformSchema, ReviewDecisionsTable, ReviewMessagesTable, ReviewThreadsTable, ReviewTombstonesTable } from '../database/schema'
-import { lockLiveProject } from '../projects/operation-log'
+import { lockLiveProject, lockLiveProjectState } from '../projects/operation-log'
+import type { ProjectStateFlags } from '../projects/state'
 import { chunkedByThread, deleteThreadMentions, forgetMessageMentions, loadMentions, mentionKey, recordMentions, redactMessageMentions, type MentionRecord, type MentionTarget, type MessageRef, type RecordedMentions } from './mentions'
 import { ARCHIVE_THREAD_MAX_MESSAGES, messageFilePath, threadFilePath } from './archive-format'
 import { decisionBindingJson, decisionBindingOfColumn, type DecisionBinding } from './decision-binding'
@@ -544,18 +545,20 @@ export class ReviewThreadStore {
 
 	/**
 	 * 修改或撤回一則訊息（D75）。先更新留言串那一列（拿到鎖，和歸檔開始的 {@link claimArchive} 依序執行），再把留言串、訊息和現在的時間
-	 * 交給 `decide`：它判斷能不能改（不能改時丟出錯誤，交易回復），回傳要怎麼改。留言串或訊息不在、專案正在刪除時回傳 undefined。
+	 * 和專案的狀態交給 `decide`：它判斷能不能改（不能改時丟出錯誤，交易回復），回傳要怎麼改。狀態在鎖住專案之後才讀，所以讀完狀態才封存或認證
+	 * 失效的，這裡看得到（D583）。留言串或訊息不在、專案正在刪除時回傳 undefined。
 	 */
-	async mutateMessage(projectId: string, threadId: string, position: number, decide: (thread: ReviewThreadRecord, message: ReviewMessageRecord, now: number) => ReviewEdit): Promise<Readonly<{ thread: ReviewThreadRecord; message: ReviewMessageRecord }> | undefined> {
+	async mutateMessage(projectId: string, threadId: string, position: number, decide: (thread: ReviewThreadRecord, message: ReviewMessageRecord, now: number, state: ProjectStateFlags) => ReviewEdit): Promise<Readonly<{ thread: ReviewThreadRecord; message: ReviewMessageRecord }> | undefined> {
 		const now = this.#now()
 		return this.#db.transaction().execute(async (trx) => {
-			if (!await lockLiveProject(trx, projectId)) return undefined
+			const state = await lockLiveProjectState(trx, projectId)
+			if (!state) return undefined
 			// 只拿鎖、不改值：判斷能不能改之前不寫任何東西（留言串、訊息不在或拒絕時什麼都沒變）。
 			if (!await lockThread(trx, projectId, threadId)) return undefined
 			const thread = threadOf(await trx.selectFrom('review_threads').selectAll().where('id', '=', threadId).executeTakeFirstOrThrow())
 			const row = await trx.selectFrom('review_messages').selectAll().where('thread_id', '=', threadId).where('position', '=', position).executeTakeFirst()
 			if (!row) return undefined
-			const edit = decide(thread, messageOf(row), now)
+			const edit = decide(thread, messageOf(row), now, state)
 			const change = 'withdraw' in edit ? { body: '', withdrawn_at: now, edited_at: null } : { body: edit.body, edited_at: now }
 			await trx.updateTable('review_messages').set(change).where('id', '=', row.id).execute()
 			// 撤回的訊息沒有內容，mention 和因為它收到的通知一起刪掉（P1-12）；修改不改 mention。
@@ -572,16 +575,17 @@ export class ReviewThreadStore {
 	 * 修改或撤回 Decision（D75、D76）：和 {@link mutateMessage} 一樣先拿到留言串那一列的鎖再交給 `decide`。撤回就是刪掉 Decision。留言串
 	 * 不在、沒有 Decision、專案正在刪除時回傳 undefined。
 	 */
-	async mutateDecision(projectId: string, threadId: string, decide: (thread: ReviewThreadRecord, decision: ReviewDecisionRecord, now: number) => ReviewEdit): Promise<Readonly<{ thread: ReviewThreadRecord; decision: ReviewDecisionRecord | null }> | undefined> {
+	async mutateDecision(projectId: string, threadId: string, decide: (thread: ReviewThreadRecord, decision: ReviewDecisionRecord, now: number, state: ProjectStateFlags) => ReviewEdit): Promise<Readonly<{ thread: ReviewThreadRecord; decision: ReviewDecisionRecord | null }> | undefined> {
 		const now = this.#now()
 		return this.#db.transaction().execute(async (trx) => {
-			if (!await lockLiveProject(trx, projectId)) return undefined
+			const state = await lockLiveProjectState(trx, projectId)
+			if (!state) return undefined
 			// 只拿鎖、不改值：判斷能不能改之前不寫任何東西（留言串、訊息不在或拒絕時什麼都沒變）。
 			if (!await lockThread(trx, projectId, threadId)) return undefined
 			const thread = threadOf(await trx.selectFrom('review_threads').selectAll().where('id', '=', threadId).executeTakeFirstOrThrow())
 			const row = await trx.selectFrom('review_decisions').selectAll().where('thread_id', '=', threadId).executeTakeFirst()
 			if (!row) return undefined
-			const edit = decide(thread, decisionOf(row), now)
+			const edit = decide(thread, decisionOf(row), now, state)
 			await trx.updateTable('review_threads').set({ updated_at: now }).where('id', '=', threadId).execute()
 			// Decision 的說明在 thread.json：舊版本不保留（D75）。
 			await doomFile(trx, projectId, threadId, threadFilePath(threadId))

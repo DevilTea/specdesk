@@ -39,6 +39,7 @@ import { getServerRuntime } from './runtime'
  *   `{ thread, message, removal: 'withdrawn' | 'tombstone' }`。
  * - `PATCH /api/projects/:slug/review-threads/:threadId/decision`：`{ body }` 歸檔前修改自己記錄的 Decision，`{ thread }`。
  * - `DELETE /api/projects/:slug/review-threads/:threadId/decision`：歸檔前撤回自己記錄的 Decision，之後標記刪除，`{ thread, removal }`。
+ * 專案封存或認證失效時，兩個 `DELETE` 照樣可以用，但是一律標記刪除（`removal` 是 `tombstone`），不撤回；`PATCH` 照舊拒絕（D583）。
  * 這幾個 MCP 都不提供（Agent 只留言、標成 ready，24 §1）。
  *
  * P1-14（影響確認串，27 §3.1；規則見 `projects/reviews.ts`）：

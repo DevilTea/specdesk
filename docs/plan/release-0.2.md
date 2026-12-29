@@ -4,7 +4,7 @@
 
 > **比較的起點**：repo 沒有 0.1.0 的 tag 或 release，`package.json` 從第一個 commit 起就是 0.1.0，所以沒有明確的起點。這份以 2026-12-16 的 `main`（`53d3409b6`）當作 0.1.0，之後的變更都列進來。實例如果中途跟著 `main` 更新過，下面有些變更你已經有了；看[資料庫](#資料庫)的版本就知道升到哪裡。
 >
-> **內容的終點**：0.2.0 寫到 #344；之後的修正見 [0.2.1](#021) 和 [0.2.2](#022)。
+> **內容的終點**：0.2.0 寫到 #344；之後的修正見 [0.2.1](#021)、[0.2.2](#022) 和 [0.2.3](#023)。
 
 ## 重點
 
@@ -22,7 +22,7 @@
 2. **備份**：資料目錄；用 PostgreSQL 時另外備份資料庫（[deploy/README.md](../../deploy/README.md)「備份和還原」）。資料庫只能往前升，要退回舊版只能還原這份備份。
 3. **檢查設定**：見[設定](#設定)。沒有一項是必填的。
 4. **反向代理的逾時要大於 40 秒**：`validate_change_set` 帶 `wait`、交接和記錄豁免最多等 40 秒才回應。範例的 `Caddyfile` 沒有設回應的逾時，不用改；自己設過的要調高。
-5. **換版**：停掉舊的再啟動新的，不要讓兩個版本同時用一個資料目錄（[deploy/README.md](../../deploy/README.md)「更新」）。啟動時自動完成 migration；`/api/health` 回 200 才算好。映像要自己建置和標版本：CI 只建來測試，沒有推到任何 registry。`deploy/.env.example` 的 `ghcr.io/deviltea/specdesk:0.2.2` 是範例，換成你自己標的名稱。
+5. **換版**：停掉舊的再啟動新的，不要讓兩個版本同時用一個資料目錄（[deploy/README.md](../../deploy/README.md)「更新」）。啟動時自動完成 migration；`/api/health` 回 200 才算好。映像要自己建置和標版本：CI 只建來測試，沒有推到任何 registry。`deploy/.env.example` 的 `ghcr.io/deviltea/specdesk:0.2.3` 是範例，換成你自己標的名稱。
 6. **重裝 skill**：見下一節。沒有做這一步，Agent 會照舊的寫法寫，也會呼叫已經改名的工具。
 7. **重新連線 MCP**：讓用戶端重新讀工具清單。
 8. **看一次既有的規格**：開一個變更集，呼叫 `validate_change_set` 並帶 `wait: true`，直到 `checks.complete` 是 true，再照[診斷的變化](#既有的規格可能多出或少掉的診斷)處理。變更集是空的，所以會有一個錯誤 `merge.empty`，`mergeBlocked` 是 true，不用理它；看完放棄這個變更集就好。接著呼叫 `get_coverage`（分頁回傳，一頁最多 500 條 Rule，用 `nextOffset` 讀到完）：沒有例子的門檻（`example.boundary_uncovered`）和沒有例子的不變量（`anchor.invariant_examples_empty`）只列在那裡，validate 不會報。證明的結果只放在記憶體，重新啟動後第一次會久一點。
@@ -212,7 +212,7 @@
 
 - `get_change_set` 多了 `targetMoved`、`targetCommit`：目標分支有這個變更集還沒帶進來的內容。審查前先同步。
 - `union` 的兩邊都直接寫成集合字面值時，不用有共同的值。
-- merge 和同步等太久時，用的是原有的代碼：`persistence.busy`、`merge.fetch_failed`、`branch_merge.fetch_failed`、`change_set.git_failed`，內容都不變，可以再試。`merge.result_unknown` 照舊要等結果確定。
+- merge 和同步等太久時，用的是原有的代碼：`persistence.busy`、`merge.fetch_failed`、`branch_merge.fetch_failed`、`change_set.git_failed`，可以再試。前三個的內容都不變；`change_set.git_failed` 可能已經改了一部分，再試之前先讀變更集現在的狀態（原本寫「內容都不變」，不對，0.2.3 更正）。`merge.result_unknown` 照舊要等結果確定。
 - 關機時被中斷的動作：
   - 讀取回 503 和 `project.runtime_closed`，可以再試，以前不是 503。MCP 工具回的是帶同一個代碼的錯誤結果。
   - 寫入可能已經存好，重送之前先讀一次。
@@ -225,3 +225,84 @@
 - 用了上面 `union` 新寫法的規格，0.2.1 會報型別錯誤，**整個專案的變更集都不能 merge**，包括無關的。退版前先改寫成一個字面值，並 merge 到 `main`。
 - skill 要換回 0.2.1 的，MCP 要重新連線。
 - 上面的錯都會回來，包括錯的「已證明」。
+
+## 0.2.3
+
+0.2.2 之後的修正和收緊（#357、#364–#395）。大部分來自改寫規格時的回報（#347），和 104 題規格細節的決定（D545–D552）。從 0.2.2 升級：換版、重裝 skill、重新連線 MCP。沒有資料庫的 migration，沒有新的環境變數，規格 repo 不用轉換。從更早的版本升級時，照上面的[升級步驟](#升級步驟)。
+
+**升級後重新看一次檢查結果。** 所有主張都會重新檢查，剛升級時比較慢。0.2.2 有些結論說得太肯定，見下面「診斷會變的地方」。
+
+**修正**
+
+- **求不出值的條件**：以前當成一定不成立，所以可能把走得到的狀態說成走不到。現在兩種可能都看；只靠不確定的路得到的結論，改成「檢查沒有完成」。
+- **沿引用讀到的 `record` 比相等**：裡面的集合以前可能比成自己那一筆，現在比的是對方那一筆。
+- **git 做到一半失敗時照實說**：同步、改目標和寫入失敗時，不再說「沒有改變」。之前那次 push 的結果還不明就停止服務或封存時，回結果不明，不回「已停止」。
+- **資料遺失後重建變更集**：少漏標「內容丟失」；沒有人寫過的不再誤標。
+- **衝突自己解除**：衝突的兩邊後來變成一樣時，下一次同步就解除，核准不變。
+- **看不到專案的人**刪除專案或指派專案管理時，回「找不到專案」，和其他動作相同。
+
+**變嚴的地方**
+
+已經存著的內容照樣打得開，但是 `main` 上只要有一處不合，**整個專案的變更集都不能 merge**，包括無關的，要在同一個變更集全部修好。超過 16 層和代號只差大小寫的，要在同一次寫入就改掉：只改別的欄位會被拒絕，刪除節點也不能解除。升級後先開一個變更集跑一次檢查，看有沒有標 `preExisting` 的 error。用 `specdesk-spec` 的唯讀複本比過，都沒有不合的。
+
+| 會看到 | 原因和做法 |
+| --- | --- |
+| `semantic.noun_type_invalid`、`noun.field_noun_limit` | 資料超過 16 層，最外面的清單現在也算一層。直接寫超過時拒絕寫入，已經存著的和沿用別的名詞才超過的擋 merge |
+| `expression.composition_invalid` | 兩份不同清單的識別值放在一起算。擋 merge；訊息寫了真的要當文字比時怎麼寫 |
+| `semantic.element_id_duplicate` | 操作結果的 ID 和別的元素重複。現在寫入時就看整個 Workspace，直接拒絕；以前到檢查才報 |
+| `semantic.expression_invalid`（訊息有 `NAME_INVALID`） | 巢狀的逐筆運算裡，兩層替每一筆取的代號（`as`）只差大小寫。拒絕寫入，已經存著的擋 merge；改成不同的名字 |
+| `operation.param_computed` | 由公式算出來的名詞不能當參數。擋 merge |
+| `anchor.operation_reads_triggered_state`、`anchor.operation_reads_created_state` 出現在決策表的欄 | 決定結果的決策表，讀了這個操作自己會改到的狀態。擋 merge。條件反過來放寬了：讀不會被這個操作改到的狀態，現在可以 |
+
+**診斷會變的地方**
+
+| 會看到 | 原因和做法 |
+| --- | --- |
+| `effect.evaluation_failure`、`effect.value_check_incomplete`、`property.evaluation_failure`、`anchor.evaluation_failure` | 直接寫在 `effect`、`assume` 裡的除法可能除以 0。只提醒，不擋 merge |
+| 走得到、回得去這類主張，或必要的不變量，變成「檢查沒有完成」 | 結論要靠求不出值的條件。讓條件在那裡有值，或寫成確定的。不擋 merge |
+| 走得到這類主張從不成立變成成立，或必要的不變量多出反例 | 求不出值的條件以前當成不成立。新造成的反例擋 merge |
+| 多出 `example.mismatch`、`example.not_evaluable`，或兩者互換 | 例子列現在會把當時的狀態代進條件；填了外部系統的結果時，也會比對操作後的值。照訊息修例子或規格 |
+| 用到上面那種 `record` 比較的主張，結論改變 | 以前可能比錯。新造成的反例擋 merge |
+| `anchor.assume_vacuous`，Rule 變成沒有依據 | 不變量的前提永遠不成立，等於什麼都沒檢查，不再算依據。改前提，或補別的依據。設定了缺依據會擋交接的專案，交接會被擋 |
+| 決策表多報缺口 | 表讀的 Lifecycle 已經刪除時，改看它的全部狀態 |
+| 覆蓋的層級改變 | 只針對某一個矛盾的豁免，以前算覆蓋時不看，現在會算：每一個不成立的必要主張都有豁免時才算依據，所以可能從沒有依據變成有。同時有固定算法、又由系統挑的名詞，靠它的「已證明」降成「例子一致」。豁免之後才加的決策表 guard 要重新豁免 |
+| 證據多一句假設 | 系統挑的新編號，照型別算得出可能用完、當成用不完，或算不出來時，都會寫出來 |
+
+**新的寫法**
+
+- **例子列可以指定外部系統的結果**：填由環境決定的結果，後面的值照它比對。還沒比對的列標成新的狀態 `notCompared`。
+- 名詞的 `initial`、`per`、`outside`，Lifecycle 的 `per`，操作結果的 `whenExists`：都是選填。這一版**只檢查寫法**，還不會用它們走狀態。寫錯會擋 merge；替既有的 Lifecycle 補 `per` 時，原本的建立操作也可能要跟著改。走狀態的檢查還沒做，所以主張的 `claims`、名詞的 `outside: "increasing"` 和錨點的 `mustRun` 都拒絕寫入（`semantic.not_supported_yet`）。
+- 系統挑新編號的 `fresh`，現在也可以用在 enum、boolean 和 `ref`。
+
+**工具和 API**
+
+| 變化 | 要改什麼 |
+| --- | --- |
+| MCP 多了 `cancel_merge_wait` | 取消「算完後 merge」。HTTP 的取消也收 token；專案封存時不能取消 |
+| 讀不到目標分支時，`mergeBlocked` 照舊是 `null`，個別診斷可能帶 `blocksMerge: true` | 帶這個標記的一定會擋，不用等讀得到 |
+| 撤銷已經結束的 token 回 409 `token.not_active` | 把重複撤銷當成成功的腳本要改；CLI 的結束代碼是 1 |
+| 個人 token 撤回核准要有核准權限 | 沒有時回 403 `auth.scope_denied` |
+| 核准可以多帶 `headCommit` | 選填，建議帶。資料庫從備份還原之後，用舊畫面的核准會得到 `approval.stale` |
+| 讀連線設定，不是專案管理的人看不到 `credential` | 回應裡沒有這個欄位；操作紀錄裡設定認證那一筆的種類和指紋是空的 |
+| 看不到專案的人回 404 `project.not_found` | 以前刪除專案、指派專案管理是 403。成員但不是平台管理員的照舊是 403 |
+| 已關閉的變更集按 merge 回 `change_set.closed`；結果不明是 `merge.result_unknown`、`branch_merge.result_unknown` | 以前可能回「已停止」 |
+| 專案封存或認證失效時可以標記刪除 | 刪除訊息或 Decision 說明的 API 照樣可以用，一律是 `removal: "tombstone"`，不撤回；修改和新留言照舊拒絕。Workbench 還沒有這個按鈕 |
+| 讀操作時 `params` 一定有值 | 沒有參數是 `[]` |
+| 自己寫程式讀回應的，要認得新的值 | 例子列的 `notCompared`、覆蓋的 `assume_vacuous`、交接 `underGuards` 的 `incomplete`、名詞的 `initialUnknown`。`readiness.advisory` 也可能多出帶進來、還沒查完的定義 |
+
+**核准規則裡有失效的職責時**（職責刪掉了，或拿掉了那一類的核准權限），規則修好之前，需要的核准人可能比原本少。升級後看一次核准規則。
+
+**維護**
+
+- 重建變更集時，資料目錄會多一個 `rebuilding/`，正常時很快清掉。資料庫還原過的變更集，重建時可能新出現「內容丟失」：那是以前漏標的。
+- `salvage/` 不會自動清，裡面可能是唯一一份內容。怎麼判斷能不能刪、留著 `*.lock` 時怎麼處理，看 [README](../../README.md) 的 "A lost data directory"。
+
+**退回 0.2.2**：資料庫不用還原備份，但是
+
+- `main` 上有下面任何一種時，0.2.2 讀得到，但是會報錯，**整個專案的變更集都不能 merge**，包括無關的。退版前先拿掉，並 merge 到 `main`：
+  - 名詞的 `initial`、`per`、`outside`，Lifecycle 的 `per`，結果的 `whenExists`（`semantic.unknown_field`）；
+  - 條件讀了操作不會改到的狀態（`anchor.operation_reads_triggered_state`）；
+  - `fresh` 用在 enum、boolean 或 `ref`（`operation.fresh_type`）。
+- 例子列填了外部系統的結果不用拿掉，0.2.2 只提醒模型驗不了。已經退版才發現被擋的，升回 0.2.3 就能 merge。
+- skill 要換回 0.2.2 的，MCP 要重新連線。
+- 上面修好的錯都會回來。
