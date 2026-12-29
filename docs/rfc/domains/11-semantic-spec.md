@@ -593,7 +593,7 @@
       - **抽樣和 `assume`**〔共識：D368〕：作者可以在連到 Predicate 的 invariant 錨點上寫 `assume`（Predicate 的運算式，寫法和 §6 作者撰寫的性質的 `assume` 相同）；這時只在滿足 `assume` 的樣本上抽樣，沒有反例時證據是「抽樣通過」。沒有 `assume` 的錨點不抽樣，證據最多是「例子一致」，主張寫列數：模型不含資料（D263），隨機的輸入不代表「在這個狀態下的資料」，和上面不做全稱檢查的理由相同。
         - 在 `assume` 下找到的反例是已知矛盾：作者宣告在這個狀態下 `assume` 成立時 Predicate 也成立，反例表示規格自己打架〔推得：D327、D361、D368〕。
         - `assume` 和 Predicate 讀決策表的輸出時照表算，沒有單一答案的輸入和性質相同（§6「讀決策表的輸出時照表算」），是 `anchor.sampling_incomplete`〔共識：D542〕。
-        - 不滿足 `assume` 的樣本捨棄並計數，和作者撰寫的性質相同；全部捨棄時證據維持「例子一致」，另外列一筆資訊〔推得：D361、D368〕。證明了 `assume` 永遠不成立時是未完成，這個錨點不算依據〔共識：D579〕。現況：沒有樣本檢查到 Predicate 時，用和性質的 `assume` 同一個證明另外問一次；合法的輸入不多、每一種都看過而且都不符合時也算，和性質相同。診斷是 `anchor.assume_vacuous`（未完成，位置在錨點的 `assume`），取代原本的 `anchor.assume_unmet`（資訊，只剩沒有證明的），覆蓋的格子是 `assume_vacuous`。讀到的決策表有輸入沒有單一答案時照舊是檢查沒有完成（D542）。
+        - 不滿足 `assume` 的樣本捨棄並計數，和作者撰寫的性質相同；全部捨棄時證據維持「例子一致」，另外列一筆資訊〔推得：D361、D368〕。證明了 `assume` 永遠不成立時是未完成，這個錨點不算依據〔共識：D579〕。現況：沒有樣本檢查到 Predicate 時，用和性質的 `assume` 同一個證明另外問一次；合法的輸入不多、每一種都看過而且都不符合時也算，和性質相同；看的是 `assume` 和 Predicate 讀到的全部輸入的組合，讀到清單、文字或組合太多時不算（[strictness](../../plan/strictness.md) 第 63 項）。診斷是 `anchor.assume_vacuous`（未完成，位置在錨點的 `assume`），取代原本的 `anchor.assume_unmet`（資訊，只剩沒有證明的），覆蓋的格子是 `assume_vacuous`。讀到的決策表有輸入沒有單一答案時照舊是檢查沒有完成（D542）。
         - seed 和決定性照 §6 的 PBT：seed 是編譯後定義的 digest，改 `key` 不改變結果〔推得：D328、D337、D368〕。
         - `assume` 自己寫的除法有合法的輸入除以 0 時報 `anchor.evaluation_failure`（未完成），和性質的 `assume` 相同〔共識：D540〕。
         - `assume` 裡的引用和其他運算式一樣存 ID，目標不存在是 validate 的 error；沒有 `predicate` 的錨點寫了 `assume` 是寫入拒絕（同一個資源看得出來）〔推得：D110、D250、D324、D368〕。

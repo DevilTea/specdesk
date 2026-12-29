@@ -124,7 +124,7 @@ export type SeenClaim = Readonly<{ node: string; world: ExpressionWorld; subject
 
 export type ClaimGate = Readonly<{
 	look: (world: ExpressionWorld, subject: ClaimSubject, place: ClaimPlace) => ClaimLook
-	/** 有結果才看：和 `look` 相同，但是現在沒有結果的當成 `outside`，不記在 `open`，所以沒有人會等它或去算它。 */
+	/** 有結果才看：和 `look` 相同，但是現在沒有結果的當成 `outside`，不記在 `open`，所以沒有人會等它或去算它。`wait` 時沒有這個差別：和 `look` 一樣當場算。 */
 	peek: (world: ExpressionWorld, subject: ClaimSubject, place: ClaimPlace) => ClaimLook
 	open: readonly OpenClaim[]
 	/** 看過的其他主張：有結果的帶鍵，超過上限的標 `skipped`。沒有裝執行的地方時（結果直接算好了）兩個都沒有：不知道鍵。`wait` 時不記。 */
