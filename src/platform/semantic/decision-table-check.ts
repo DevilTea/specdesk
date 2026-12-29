@@ -67,7 +67,7 @@ import { decidingOperations, OPERATION_COLUMN_DISPLAY, operationColumnOf, rowOpe
  *   有的時候照樣列 `gap`、`contradiction`（附見證）；solver 也超過預算時（`incomplete`）不知道的那一項是檢查沒有完成。兩種情形下
  *   bedrock 沒有算完的區域（重疊、不會生效的規則、輸出的值區域）都沒有結果，guard 也就沒有檢查，所以另外列一筆
  *   `decision_table.check_incomplete`，寫明哪些沒有檢查；已經算完的到不了的規則照列。
- * - **跨模型的檢查**（P1-33，`cross-model-check.ts`；11 §7.4、§8〔共識：D263、D282〕）：條件引用 Lifecycle 的表，缺口只回報可達的組合
+ * - **跨模型的檢查**（P1-33，`cross-model-check.ts`；11 §7.4、§8〔共識：D263、D282、D579〕）：條件引用 Lifecycle 的表，缺口只回報可達的組合，已軟刪除的 Lifecycle 看宣告的全部狀態
  *   （分析結果的 `gap`、`gaps` 換成只算可達組合的，照宣告的狀態算的留在 `reachable.declared`）；guard 在可達、而且條件事件可以發生的快照上
  *   永遠不成立或永遠成立時各列一筆（`guard_never_occurs_reachable`、`guard_always_occurs_reachable`；表本身就已經永遠（不）產生的不重複列）。
  *   矛盾、重疊、到不了和不會生效的規則、輸出的值區域照舊用宣告的狀態算（D263 只講缺口和 guard）。可達快照列不完或排除之後的分析超過預算時
@@ -497,14 +497,19 @@ export function analysisFindings(compiled: CompiledDecisionTable, analysis: Deci
 		// 沒有列出來的那幾筆和列出來的同一種。
 		if (items.length > DECISION_TABLE_FINDING_LIST_LIMIT) advisory(kind, 'decision_table.more_findings', jsonPointer(at, 'rules'), `${items.length - DECISION_TABLE_FINDING_LIST_LIMIT} more ${code} findings are not listed.`)
 	}
+	/** 缺口用到已軟刪除的 Lifecycle 的狀態（D579 (2)）：說明為什麼走不到的狀態也算。 */
+	const deletedStates = (columns: readonly string[]) => {
+		const deleted = [...new Set(compiled.columns.filter(column => column.kind === 'lifecycle' && column.deleted && columns.includes(column.id)).map(column => column.target))]
+		return deleted.map(id => ` The Lifecycle ${id} is deleted, so every state it declares counts, also the ones it never reaches (D579).`).join('')
+	}
 	const witness = (inputs: Readonly<Record<string, StoredInput>>) => describe(Object.fromEntries(Object.entries(inputs).map(([column, value]) => [column, value])))
 	if (analysis.status === 'complete') {
-		limited('unfinished', 'decision_table.gap', analysis.gaps!, box => ({ path: jsonPointer(at, 'rules'), message: `No rule answers ${describe(box)} (11 §8).` }))
+		limited('unfinished', 'decision_table.gap', analysis.gaps!, box => ({ path: jsonPointer(at, 'rules'), message: `No rule answers ${describe(box)} (11 §8).${deletedStates(Object.keys(box))}` }))
 		limited('information', 'decision_table.overlap', analysis.overlaps!, group => ({ path: rulePath(group.rules[0]!), message: `The rules ${rulesOf(group.rules)} all answer ${region(group.region)} with the same outputs; a unique table answers each input with one rule.` }))
 		limited('knownContradiction', 'decision_table.contradiction', analysis.contradictions!, group => ({ path: rulePath(group.rules[0]!), message: `The rules ${rulesOf(group.rules)} give different outputs for ${region(group.region)} under the ${table.hitPolicy} hit policy.` }))
 	}
 	else {
-		if (analysis.gap.exists === true) advisory('unfinished', 'decision_table.gap', jsonPointer(at, 'rules'), `No rule answers ${witness(analysis.gap.witness)}; the table is too large to list every gap, this is one witness (11 §8).`)
+		if (analysis.gap.exists === true) advisory('unfinished', 'decision_table.gap', jsonPointer(at, 'rules'), `No rule answers ${witness(analysis.gap.witness)}; the table is too large to list every gap, this is one witness (11 §8).${deletedStates(Object.keys(analysis.gap.witness))}`)
 		if (analysis.contradiction.exists === true) advisory('knownContradiction', 'decision_table.contradiction', jsonPointer(at, 'rules'), `The deciding rules give different outputs for ${witness(analysis.contradiction.witness)} under the ${table.hitPolicy} hit policy; the table is too large to list every contradiction, this is one witness (11 §8).`)
 	}
 	limited('unfinished', 'decision_table.unreachable_rule', analysis.unreachable ?? [], id => ({ path: rulePath(id), message: `The rule ${ruleKey.get(id) ?? id} matches no possible input (11 §8).` }))

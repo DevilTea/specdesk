@@ -214,16 +214,15 @@ describe('the model computes the actual outcome and after values (acceptance 3, 
 		expect(statuses[0]!['after.tokensLeft']![0]).toBe('unverifiable')
 	})
 
-	it('treats an outcome decided outside the model as unverifiable, and an effect out of range as a contradiction', async () => {
+	it('takes an outcome decided outside the model from the row (D578 (3)), and reports an effect out of range as a contradiction', async () => {
 		const rows = [
 			{ title: '外部失敗', values: { callerIsToken: false, tokenCount: '0', tokens: [] }, expect: { outcome: 'unavailable', 'after.tokenCount': '0' } },
 			{ title: '上限', values: { callerIsToken: false, tokenCount: '4', tokens: [] }, expect: { outcome: 'created', 'after.tokenCount': '5' } },
 		]
 		const { engine, ids } = await workspace([{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: scenario(rows) }])
 		const found = pick(await validate(engine), ['example.']).map(item => [item[1], item[3].split('/').slice(0, 4).join('/')])
-		// 預期的結果由外部系統決定：結果和 after 都只是表達；模型算出的是 created，不報成矛盾。
-		expect(found).toContainEqual(['example.model_unverifiable', '/examples/rows/0'])
-		expect(found.filter(item => item[1] === '/examples/rows/0' && item[0] === 'example.mismatch')).toEqual([])
+		// 預期的結果由外部系統決定：當成這次回了它，after 照它算（次數不變），模型算出的是 created 不報成矛盾。
+		expect(found.filter(item => item[1] === '/examples/rows/0')).toEqual([])
 		expect(found.filter(item => item[1] === '/examples/rows/1')).toEqual([])
 		// 條件放寬到 10 個：`tokenCount` 的上限是 9，從 9 再加一超出範圍是已知矛盾（`effect` 超出範圍）。
 		const room = ids['tmp:room']!
@@ -357,7 +356,7 @@ describe('Impact, handoff and focused validation (acceptance 7)', () => {
 	})
 
 	it('focused validation of the Scenario equals the whole Workspace', async () => {
-		const rows = [{ ...ROWS[0]!, expect: { outcome: 'created', 'after.tokenCount': '2' } }, { title: '外部失敗', values: { callerIsToken: false, tokenCount: '0', tokens: [] }, expect: { outcome: 'unavailable' } }]
+		const rows = [{ ...ROWS[0]!, expect: { outcome: 'created', 'after.tokenCount': '2' } }, { title: '外部失敗', values: { callerIsToken: false, tokenCount: '0', tokens: [] }, expect: { 'outcome': 'unavailable', 'after.tokenCount': '1' } }]
 		const { engine, ids } = await workspace([{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: scenario(rows) }])
 		const full = await validate(engine)
 		const file = `semantic/scenarios/${ids['tmp:s']}.json`

@@ -899,7 +899,7 @@
       "operation_multiple": "The when steps of a Scenario with examples name more than one operation, so the operation under test is unclear.",
       "operation_missing": "An outcome or after column has no operation under test: no when step names an operation.",
       "created_lifecycle_state": "The operation under test creates a new subject of a Lifecycle, but the examples table has a state column or an event path of that Lifecycle; before the operation the subject does not exist.",
-      "model_unverifiable": "A row's expected outcome or after value is expressed but the model cannot compute it, for example an outcome an outside system decides, an effect written only as text, or a condition written only as text.",
+      "model_unverifiable": "A row's expected outcome or after value is expressed but the model cannot compute it, for example an effect written only as text, or a condition written only as text.",
       "effect_out_of_range": "With inputs inside their declared ranges, an effect of the operation under test sets a noun to a value outside its declared range.",
       "effect_conflict": "Two effects of the same outcome set one noun to different values."
     },
@@ -2926,6 +2926,8 @@
       "operationsSummary": "Operation outcome targets: {operations} operation · {counts} · gaps (outcomes without a passing row): {gaps} | Operation outcome targets: {operations} operations · {counts} · gaps (outcomes without a passing row): {gaps}",
       "operationOutcomePassed": "The computed outcome matches the outcome column",
       "operationOutcomeNoExpected": "Rows hit it, but none has an outcome column",
+      "operationEnvironmentOutcomePassed": "Rows give this outcome, and the values they expect match",
+      "operationEnvironmentOutcomeNoExpected": "Rows hit it, but none expects a value after the operation to compare",
       "operationOutcomeGap": "coverage gap"
     },
     "targetKind": {
@@ -3266,7 +3268,8 @@
         "notEvaluable": "Cannot be evaluated",
         "gap": "No row answers",
         "incomplete": "Not finished",
-        "unverifiable": "Expressed, not verified by the model"
+        "unverifiable": "Expressed, not verified by the model",
+        "notCompared": "Decided outside, not compared"
       },
       "actual": "Computed:",
       "reached": "The event path reaches",

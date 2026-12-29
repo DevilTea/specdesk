@@ -14,7 +14,7 @@ import { checkDecisionTable, type DecisionTableCheck } from '../src/platform/sem
 import type { StoredDecisionTable } from '../src/platform/semantic/decision-table'
 import { indexLifecycleResolver, indexWorld } from '../src/platform/semantic/index-contributors'
 import { clearNameCache } from '../src/platform/semantic/names'
-import { expressionWorkspace, indexOf, stored, validate, write } from './support/expressions'
+import { expressionWorkspace, indexOf, revisionOf, stored, validate, write } from './support/expressions'
 import { keyViewOf } from './support/lifecycle-elements'
 
 /**
@@ -239,6 +239,76 @@ describe('cross-model guard check (P1-33, D263)', () => {
 		const result = crossModelCheck({ table: compiled.table, columns: compiled.columns, models, guardLifecycles: () => [], analysis: declared, analyze: () => undefined })
 		expect(result).toMatchObject({ view: { status: 'incomplete', reason: expect.stringContaining('refused the unreachable combinations') } })
 		expect(result!.restricted).toBeUndefined()
+	})
+
+	describe('a deleted Lifecycle (D579 (2)): the gaps count every declared state', () => {
+		const remove = async (engine: Engine, id: string) => write(engine, [{ op: 'delete', id }], { [id]: await revisionOf(engine, 'lifecycle', id) })
+		const gapsOf = async (engine: Engine, rule: string) => (await validate(engine)).filter(item => item.node === rule && item.code === 'decision_table.gap')
+
+		it('reports the gap on a state the deleted Lifecycle never reached, in the check, validate and coverage', async () => {
+			const { engine } = await expressionWorkspace(cleanup)
+			const { rule, lifecycles } = await workspace(engine, doorTable({ closed: false, opened: true, locked: false }))
+			const id = lifecycles['tmp:door']!
+			expect(await gapsOf(engine, rule)).toEqual([])
+			await remove(engine, id)
+			const found = await check(engine, rule)
+			expect(brief(found)).toEqual([['decision_table.gap', 'unfinished']])
+			expect(found.findings.find(item => item.code === 'decision_table.gap')!.message).toContain('door=broken')
+			// 沒有路徑走得到的狀態為什麼也算，訊息要說得出來。
+			expect(found.findings.find(item => item.code === 'decision_table.gap')!.message).toContain(`The Lifecycle ${id} is deleted`)
+			expect(found.analysis!.gap.exists).toBe(true)
+			expect(found.analysis!.gaps).toHaveLength(1)
+			expect(await gapsOf(engine, rule)).toMatchObject([{ level: 'advisory', kind: 'unfinished' }])
+			const row = (await computeCoverage(await indexOf(engine))).rows.find(item => item.nodeId === rule)!
+			expect(row.evidence.filter(item => item.kind === 'decision_table')).toEqual([])
+		})
+
+		it('counts the combinations of members that a deleted Lifecycle never reaches together', async () => {
+			const { engine } = await expressionWorkspace(cleanup)
+			const table: JsonObject = { key: 'both', inputs: [{ lifecycleId: 'tmp:pair', member: ['left'] }, { lifecycleId: 'tmp:pair', member: ['right'] }], outputs: [yesNo], hitPolicy: 'unique', rules: [{ key: 'off', when: { left: 'off', right: 'off' }, then: { allowed: false } }, { key: 'on', when: { left: 'on', right: 'on' }, then: { allowed: true } }] }
+			const { rule, lifecycles } = await workspace(engine, table, { lifecycles: { 'tmp:pair': PAIR as unknown as JsonObject } })
+			await remove(engine, lifecycles['tmp:pair']!)
+			expect((await check(engine, rule)).analysis!.gaps).toHaveLength(2)
+		})
+
+		it('still limits the other Lifecycle of the table to the states it reaches', async () => {
+			const { engine } = await expressionWorkspace(cleanup)
+			const named = (id: string) => keyViewOf({ subject: { title: id, summary: '一扇門。' }, model: { kind: 'fsm', id, initial: 'closed', states: DOOR_STATES } } as never) as unknown as JsonObject
+			const combos = ['closed', 'opened', 'locked'].flatMap(front => ['closed', 'opened', 'locked'].map(back => ({ key: `${front}${back}`, when: { front, back }, then: { allowed: false } })))
+			const { rule, lifecycles } = await workspace(engine, { key: 'two', inputs: [{ lifecycleId: 'tmp:front' }, { lifecycleId: 'tmp:back' }], outputs: [yesNo], hitPolicy: 'unique', rules: combos }, { lifecycles: { 'tmp:front': named('front'), 'tmp:back': named('back') } })
+			expect(brief(await check(engine, rule))).toEqual([])
+			await remove(engine, lifecycles['tmp:back']!)
+			const messages = (await check(engine, rule)).findings.filter(item => item.code === 'decision_table.gap').map(item => item.message)
+			expect(messages.length).toBeGreaterThan(0)
+			// back 的 broken 算缺口；front 沒有刪除，它的 broken 走不到，照舊不算。
+			expect(messages.every(message => message.includes('back=broken') && !/front(=broken| in \{[^}]*broken)/.test(message))).toBe(true)
+		})
+
+		it('changes only the gaps: a guard is still checked on the reachable snapshots where its event can occur', async () => {
+			const { engine } = await expressionWorkspace(cleanup)
+			const { rule, lifecycles } = await workspace(engine, doorTable({ closed: false, opened: true, locked: false }, openGuard), onOpen)
+			expect(brief(await check(engine, rule))).toEqual([['decision_table.guard_never_occurs_reachable', 'knownContradiction']])
+			await remove(engine, lifecycles['tmp:door']!)
+			expect(brief(await check(engine, rule))).toEqual([['decision_table.gap', 'unfinished'], ['decision_table.guard_never_occurs_reachable', 'knownContradiction']])
+		})
+
+		it('checks a guard whose Lifecycle the table does not read on the reachable states of the deleted Lifecycle it reads', async () => {
+			const { engine } = await expressionWorkspace(cleanup)
+			const named = (id: string, events?: JsonObject) => keyViewOf({ subject: { title: id, summary: '一扇門。' }, model: { kind: 'fsm', id, initial: 'closed', states: DOOR_STATES }, ...(events ? { events } : {}) } as never) as unknown as JsonObject
+			const table: JsonObject = { key: 'other', inputs: [{ lifecycleId: 'tmp:back' }], outputs: [yesNo], hitPolicy: 'unique', rules: rows({ closed: false, opened: false, locked: false, broken: true }, 'back'), ...openGuard }
+			const { rule, lifecycles } = await workspace(engine, table, { lifecycles: { 'tmp:front': named('front', { open: { condition: true } }), 'tmp:back': named('back') }, anchor: { lifecycle: 'tmp:front', event: 'open' } })
+			await remove(engine, lifecycles['tmp:back']!)
+			expect(brief(await check(engine, rule))).toEqual([['decision_table.guard_never_occurs_reachable', 'knownContradiction']])
+		})
+
+		it('does not need the reachable snapshots of a deleted Lifecycle that is over the check budget', async () => {
+			setCheckLimits({ ...CHECK_LIMITS_DEFAULT, lifecycleWork: 1_000_000 })
+			const { engine } = await expressionWorkspace(cleanup)
+			const { rule, lifecycles } = await workspace(engine, { key: 'ring', inputs: [{ lifecycleId: 'tmp:ring', member: ['m0'] }], outputs: [yesNo], hitPolicy: 'unique', rules: [{ key: 'on', when: { m0: 'on' }, then: { allowed: true } }] }, { lifecycles: { 'tmp:ring': ring(12) as unknown as JsonObject } })
+			expect(brief(await check(engine, rule)).map(([code]) => code)).toContain('decision_table.reachable_check_incomplete')
+			await remove(engine, lifecycles['tmp:ring']!)
+			expect(brief(await check(engine, rule))).toEqual([['decision_table.gap', 'unfinished']])
+		})
 	})
 
 	it('does nothing for a table without Lifecycle columns, or when the resolver gives no model', async () => {
