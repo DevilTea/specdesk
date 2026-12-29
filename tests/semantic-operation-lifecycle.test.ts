@@ -533,10 +533,14 @@ describe('PR #298 review round 1', () => {
 	it('reports the reachable states over the check budget as check incomplete on the operation (D421, D463 (3))', async () => {
 		const { engine, ids } = await workspace([
 			{ op: 'create', kind: 'operation', alias: 'tmp:open', data: { key: 'openDoor', title: '開門', outcomes: [outcome('opened', 'success', { events: [{ lifecycleId: 'tmp:door', event: 'open' }] })] } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: 'tmp:f', statement: '開門之後門是開的。', anchors: [{ operationId: 'openDoor', kind: 'effect', outcome: 'opened' }] } },
 		])
 		budget.reachIncomplete = true
 		const found = (await validate(engine)).filter(item => item.code.startsWith('operation.event_'))
 		expect(found.map(item => [item.code, item.kind, item.file, item.path])).toEqual([['operation.event_check_incomplete', 'checkIncomplete', `semantic/operations/${ids['tmp:open']}.json`, '/outcomes/0/events/0']])
+		// 交接只因依賴帶進這個操作：沒查完的列成建議（D579 (3)）。
+		const { readiness } = await buildHandoffContext({ index: await indexOf(engine), policy: PRODUCT_IMPACT_POLICY, source: { branch: 'main' }, scope: ids['tmp:r']!, gitCommit: 'commit-1', threads: async () => [] })
+		expect(readiness.advisory.filter(entry => entry.finding.node === ids['tmp:open']).map(entry => [entry.kind, entry.finding.code, entry.finding.path])).toEqual([['checkIncomplete', 'operation.event_check_incomplete', '/outcomes/0/events/0']])
 	})
 
 	it('reports guards that cannot be derived as check incomplete, naming the derived guards (D405 (4), D463 (4))', async () => {

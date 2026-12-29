@@ -20,7 +20,7 @@ import { outcomeSelectionSubject } from './outcome-selection'
  *   操作後的值合不合型別排在全部的最後面：一個結果可能有好幾個，超過上限時先不查它們，不會讓原本查得到的主張變成沒有檢查。有沒有輸入選得到結果（D531，一個操作一個）又排在它們後面。
  * - **閘門**（{@link ClaimGate}）：驗證、覆蓋和讀取每看一個主張就問一次。`wait` 的閘門只管上限，結果照舊等；`now` 的閘門只用已經有的結果，還沒有的記下來，由呼叫端決定怎麼辦，
  *   不能當成通過，用它算出來的東西在 `open` 不是空的時候也不能快取。{@link onlyClaims} 只看一部分的主張（一個節點、一份交接的範圍）：其他的一律當成不看，有沒有結果都一樣，所以算出來的
- *   東西不隨別的主張算到哪裡改變。
+ *   東西不隨別的主張算到哪裡改變。例外是呼叫端指明「有結果才看」的（{@link ClaimGate.peek}，交接的建議，D579 (3)）：不等也不要它，所以那一部分會隨它算完了沒有改變。
  */
 export type PlannedClaim = Readonly<{ subject: ClaimSubject; holder: string }>
 
@@ -124,6 +124,8 @@ export type SeenClaim = Readonly<{ node: string; world: ExpressionWorld; subject
 
 export type ClaimGate = Readonly<{
 	look: (world: ExpressionWorld, subject: ClaimSubject, place: ClaimPlace) => ClaimLook
+	/** 有結果才看：和 `look` 相同，但是現在沒有結果的當成 `outside`，不記在 `open`，所以沒有人會等它或去算它。 */
+	peek: (world: ExpressionWorld, subject: ClaimSubject, place: ClaimPlace) => ClaimLook
 	open: readonly OpenClaim[]
 	/** 看過的其他主張：有結果的帶鍵，超過上限的標 `skipped`。沒有裝執行的地方時（結果直接算好了）兩個都沒有：不知道鍵。`wait` 時不記。 */
 	seen: readonly SeenClaim[]
@@ -151,29 +153,33 @@ export function claimGate(mode: 'wait' | 'now'): ClaimGate {
 	const open: OpenClaim[] = []
 	const counts = { done: 0, skipped: 0 }
 	const seen: SeenClaim[] = []
+	const look = (world: ExpressionWorld, subject: ClaimSubject, place: ClaimPlace, wanted: boolean): ClaimLook => {
+		if (LIMITED[subject.kind] && claimSkipped(world, subject)) {
+			counts.skipped++
+			if (mode === 'now') seen.push({ node: place.node, world, subject, skipped: true })
+			return 'skipped'
+		}
+		const found = mode === 'now' ? claimStatus(world, subject) : undefined
+		if (!found || found.status.state === 'done') {
+			counts.done++
+			if (mode === 'now') seen.push({ node: place.node, world, subject, ...(found ? { key: found.key } : {}) })
+			return 'ready'
+		}
+		if (!wanted) return 'outside'
+		open.push({ ...place, subject, world, key: found.key, status: found.status })
+		return found.status.state === 'unavailable' ? 'unavailable' : 'pending'
+	}
 	return {
 		open,
 		seen,
 		counts,
-		look: (world, subject, place) => {
-			if (LIMITED[subject.kind] && claimSkipped(world, subject)) {
-				counts.skipped++
-				if (mode === 'now') seen.push({ node: place.node, world, subject, skipped: true })
-				return 'skipped'
-			}
-			const found = mode === 'now' ? claimStatus(world, subject) : undefined
-			if (!found || found.status.state === 'done') {
-				counts.done++
-				if (mode === 'now') seen.push({ node: place.node, world, subject, ...(found ? { key: found.key } : {}) })
-				return 'ready'
-			}
-			open.push({ ...place, subject, world, key: found.key, status: found.status })
-			return found.status.state === 'unavailable' ? 'unavailable' : 'pending'
-		},
+		look: (world, subject, place) => look(world, subject, place, true),
+		peek: (world, subject, place) => look(world, subject, place, false),
 	}
 }
 
-/** 同一個閘門，只看符合的主張（檔頭）：其他的是 `outside`，不記在 `open`，也不算進數量。 */
-export function onlyClaims(gate: ClaimGate, only: (subject: ClaimSubject, place: ClaimPlace) => boolean): ClaimGate {
-	return { ...gate, look: (world, subject, place) => only(subject, place) ? gate.look(world, subject, place) : 'outside' }
+/** 同一個閘門，只看符合的主張（檔頭）：其他的是 `outside`，不記在 `open`，也不算進數量。`peeked` 的有結果才看（{@link ClaimGate.peek}）。 */
+export function onlyClaims(gate: ClaimGate, only: (subject: ClaimSubject, place: ClaimPlace) => boolean, peeked: (subject: ClaimSubject) => boolean = () => false): ClaimGate {
+	const peek: ClaimGate['peek'] = (world, subject, place) => only(subject, place) || peeked(subject) ? gate.peek(world, subject, place) : 'outside'
+	return { ...gate, peek, look: (world, subject, place) => only(subject, place) ? gate.look(world, subject, place) : peek(world, subject, place) }
 }

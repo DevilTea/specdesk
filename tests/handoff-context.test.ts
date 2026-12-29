@@ -1312,6 +1312,40 @@ describe('waivers and accepted evidence (W-03h2; 11 §6, §7.4, 18 §2; D265, D2
 		expect(result.readiness.advisory).toEqual([])
 	})
 
+	it('lists a check that did not finish at the position of every definition a dependency brings in as advisory, and nothing unfinished (D579 (3), D411)', () => {
+		const definitions = [
+			{ id: 'T', kind: 'decisionTable', holder: 'x', from: ['r'] },
+			{ id: 'F', kind: 'formula', holder: 'x', from: ['r'] },
+			{ id: 'P', kind: 'predicate', holder: 'y', from: ['r'] },
+			{ id: 'O', kind: 'operation', from: ['r'] },
+		] as const
+		const expansion = { scope: { id: 'r', kind: 'rule' }, nodes: [{ id: 'r', kind: 'rule', role: 'scope' }], references: [], stories: [], fixtures: [], lifecycles: [], definitions } as never
+		const at = (kind: 'checkIncomplete' | 'unfinished', node: string, code: string, path: string) => ({ level: 'advisory' as const, kind, code, node, path, message: `${code} at ${node}${path}` })
+		const listed = [
+			at('checkIncomplete', 'O', 'operation.composition_check_incomplete', '/outcomes'),
+			at('checkIncomplete', 'O', 'operation.selection_check_incomplete', '/outcomes/0'),
+			at('checkIncomplete', 'O', 'operation.event_check_incomplete', '/outcomes/0/events/0'),
+			at('checkIncomplete', 'x', 'decision_table.check_incomplete', '/decisionTable'),
+			at('checkIncomplete', 'x', 'formula.sampling_incomplete', '/expression/formulas/F'),
+			at('checkIncomplete', 'y', 'expression.limit', '/expression/predicates/P/predicate'),
+		]
+		const ignored = [
+			// 同一條 Rule 的其他內容，和完全沒有帶進來的定義。
+			at('checkIncomplete', 'x', 'formula.sampling_incomplete', '/expression/formulas/G'),
+			at('checkIncomplete', 'x', 'property.sampling_incomplete', '/expression/properties/F'),
+			at('checkIncomplete', 'x', 'anchor.sampling_incomplete', '/anchors/0/assume'),
+			at('checkIncomplete', 'y', 'decision_table.check_incomplete', '/decisionTable'),
+			at('checkIncomplete', 'z', 'operation.composition_check_incomplete', '/outcomes'),
+			// 未完成的照 D411 不列。
+			at('unfinished', 'x', 'decision_table.gap', '/decisionTable'),
+			at('unfinished', 'x', 'formula.branch_unreachable', '/expression/formulas/F'),
+			at('unfinished', 'O', 'operation.outcome_never_selected', '/outcomes/0'),
+		]
+		const result = computeHandoffReadiness({ source: MAIN, expansion, pinned: { resources: [] } as never, diagnostics: [...ignored, ...listed], coverage: { gaps: [], findings: [] }, threads: [] })
+		expect(result.readiness.blocking).toEqual([])
+		expect(result.readiness.advisory).toEqual(listed.map(item => ({ kind: 'checkIncomplete', finding: { code: item.code, node: item.node, path: item.path }, message: item.message })))
+	})
+
 	it('counts a waiver that names no finding on the Rule holding such a formula only while it covers the contradiction there (D411, D423)', async () => {
 		// 只用字面值的公式：矛盾只牽涉 x8 自己，沒有寫 `finding` 的豁免綁得上（D329）。
 		const money = { type: 'money', currency: 'TWD', scale: 0, min: '0' }

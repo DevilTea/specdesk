@@ -146,10 +146,13 @@ describe('an outcome no valid input selects (D531)', () => {
 
 	it('says when it is not settled: a condition that divides by an input', async () => {
 		const share = { op: 'div', args: [int('7'), { noun: 'price' }], scale: 0, rounding: 'down' }
-		const { engine } = await workspace([order([success('placed'), failure('refused')]), condition('odd', op('all', least('1', { noun: 'price' }), op('eq', { op: 'mul', args: [share, share] }, int('5'))))])
+		const { engine, ids } = await workspace([order([success('placed'), failure('refused')]), condition('odd', op('all', least('1', { noun: 'price' }), op('eq', { op: 'mul', args: [share, share] }, int('5'))))])
 		const items = (await validate(engine)).filter(item => item.code.startsWith('operation.'))
 		expect(items.map(item => [item.code, item.level, item.kind, item.path])).toEqual([['operation.selection_check_incomplete', 'advisory', 'checkIncomplete', '/outcomes/0']])
 		expect(items[0]!.message).toMatch(/^Whether any valid input selects the outcome placed was not settled: .+ \(11 §7\.4, D531\)\.$/)
+		// 交接只因依賴帶進這個操作：沒查完的列成建議（D579 (3)）。
+		const { readiness } = await buildHandoffContext({ index: await indexOf(engine), policy: PRODUCT_IMPACT_POLICY, source: { branch: 'main' }, scope: ids['tmp:f']!, gitCommit: 'commit-1', threads: async () => [] })
+		expect(readiness.advisory.filter(entry => entry.finding.node === ids['tmp:order']).map(entry => [entry.kind, entry.finding.code, entry.finding.path])).toEqual([['checkIncomplete', 'operation.selection_check_incomplete', '/outcomes/0']])
 	})
 
 	/** 數量乘金額：證明做不完。 */
