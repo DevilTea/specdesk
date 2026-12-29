@@ -466,7 +466,7 @@ describe('merge-time checks on Git trees (22 §3, 21 §4, 20 §8)', () => {
 		const ids = await graph(engine)
 		const base = commit(repo, 'base')
 		await rm(join(root, `semantic/stories/${ids.storyId}.json`))
-		await writeRaw(root, `semantic/features/${ids.storyId}.json`, { id: ids.storyId, title: '原本是 Story', summary: 's' })
+		await writeRaw(root, `semantic/features/${ids.storyId}.json`, { id: ids.storyId, title: '原本是 Story', summary: 's', rank: 'a0' })
 		await rm(join(root, `semantic/rules/${ids.otherRuleId}.json`))
 		await writeRaw(root, `semantic/stories/${ids.otherRuleId}.json`, { ...story([ids.featureId]), id: ids.otherRuleId })
 		const changed = commit(repo, 'IDs that changed kind')
@@ -588,7 +588,7 @@ describe('diagnostics of the resources a write changed (24 §1)', () => {
 		for (let index = 0; index < 100; index++) {
 			const id = newId()
 			const rules = [newId(), newId(), newId()]
-			await writeRaw(root, `semantic/features/${id}.json`, { id, title: `F${index}`, summary: 's' })
+			await writeRaw(root, `semantic/features/${id}.json`, { id, title: `F${index}`, summary: 's', rank: 'a0' })
 			for (const [position, rule] of rules.entries()) await writeRaw(root, `semantic/rules/${rule}.json`, { id: rule, parent: id, rank: ['a2', 'a3', 'a4'][position]!, statement: [{ text: 'r' }] })
 			features.push({ id, rules })
 		}

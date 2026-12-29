@@ -30,10 +30,6 @@ import { matchesAnyBranchPattern } from './branch-patterns'
  *   （D475，第 2 階段），不在這份設定裡。
  * - 驗證是嚴格的：任何一層出現不認得的欄位都不通過。只有 specdesk 會寫這個檔案（D54），不認得的欄位只會來自繞過服務的
  *   修改（23 §4 第 4 點），那時照「標出無效內容」處理，不默默忽略（例如寫錯名稱的核准規則被當成預設）。
- * - 暫時的例外是頂層的 `partitions`（{@link IGNORED_SETTINGS_FIELDS}）：D475 拿掉 Partition 之前初始化的 Workspace 帶著它。讀到時
- *   不拒絕，忽略它、給提醒 `workspace.ignored_field`（{@link workspaceSettingsWarnings}），下一次寫設定時拿掉
- *   （{@link applySettingsChange}）。這是為了還沒拿掉它的 `specdesk-spec` 留的相容，記在
- *   docs/plan/spec-migration-record.md §4.8（D477 (4)），`specdesk-spec` 拿掉之後移除。
  * - 儲存引擎不檢查設定的內容（`src/domain/workspace/schema.ts` 只檢查 manifest 的外殼）；服務寫入前用
  *   {@link validateWorkspaceSettings} 檢查，P0-13 的合併前限制（22 §3「merge 之後的結果通過全部驗證」）也用它。
  */
@@ -200,37 +196,12 @@ export type SettingsValidation =
 	| Readonly<{ ok: false; diagnostics: readonly Diagnostic[] }>
 
 /**
- * 暫時忽略的頂層欄位（D475 (8) 之後 owner 2026-12-19 的決定）：D475 拿掉 Partition 之前初始化的 Workspace 帶著 `partitions`。讀到時
- * 不拒絕、不檢查內容，給提醒 `workspace.ignored_field`；下一次寫設定時拿掉。其他不認得的欄位照舊拒絕。
- * 暫時的相容，見 docs/plan/spec-migration-record.md §4.8（D477 (4)）：`specdesk-spec` 拿掉 `partitions` 之後移除。
- */
-export const IGNORED_SETTINGS_FIELDS: readonly string[] = Object.freeze(['partitions'])
-
-/**
- * 拿掉暫時忽略的頂層欄位（{@link IGNORED_SETTINGS_FIELDS}）：沒有時原樣回傳，有時回傳淺層的複本（不改 `settings`）。寫入設定
- * （{@link applySettingsChange}）和記下最後一份有效設定（D225，`src/server/projects/workspace-settings.ts`）都用它，所以之後拿掉相容時，
- * 存下來的設定不會因為帶著它而被重新驗證成不合法。暫時的相容，見 docs/plan/spec-migration-record.md §4.8。
- */
-export function withoutIgnoredSettingsFields<T extends object>(settings: T): T {
-	if (!IGNORED_SETTINGS_FIELDS.some(field => Object.hasOwn(settings, field))) return settings
-	const copy = { ...settings } as Record<string, unknown>
-	for (const field of IGNORED_SETTINGS_FIELDS) delete copy[field]
-	return copy as T
-}
-
-/**
  * 不擋下的提醒（P0-14）：同一份設定裡的分支不一致，例如新變更集的預設目標分支不是變更集可以 merge 到的長期分支（照預設開的變更集
  * 會 merge 不了），或歸檔分支不是長期分支。RFC 沒有把它們列成規則，所以不算不合法：直接 push 的設定這樣寫，專案預設分支上的設定
- * 照樣有效，其他長期分支照常可以用；Workbench 顯示提醒（`WorkspaceSettingsView.warnings`）。另外是暫時忽略的頂層欄位
- * （{@link IGNORED_SETTINGS_FIELDS}，`workspace.ignored_field`）。
+ * 照樣有效，其他長期分支照常可以用；Workbench 顯示提醒（`WorkspaceSettingsView.warnings`）。
  */
 export function workspaceSettingsWarnings(settings: WorkspaceSettings): readonly Diagnostic[] {
 	const found: Diagnostic[] = []
-	// 暫時的相容（spec-migration-record §4.8）：`validateWorkspaceSettings` 回傳的是讀到的同一個物件，所以還看得到忽略的欄位。
-	for (const field of IGNORED_SETTINGS_FIELDS) {
-		if (Object.hasOwn(settings, field))
-			found.push({ code: 'workspace.ignored_field', path: jsonPointer('', field), message: `${JSON.stringify(field)} is no longer a Workspace setting (D475); it is ignored and removed the next time the settings are written.` })
-	}
 	const { longLived, changeSetTargets, defaultTarget, archive } = settings.branches
 	if (!(matchesAnyBranchPattern(longLived, defaultTarget) && matchesAnyBranchPattern(changeSetTargets, defaultTarget)))
 		found.push({ code: 'workspace.default_target_not_allowed', path: '/branches/defaultTarget', message: `The default target branch ${defaultTarget} is not a long-lived branch that change sets may be merged into (longLived and changeSetTargets; D83), so change sets opened on it by default cannot be merged.` })
@@ -243,8 +214,7 @@ export function workspaceSettingsWarnings(settings: WorkspaceSettings): readonly
 export function validateWorkspaceSettings(input: unknown): SettingsValidation {
 	const issues: Diagnostic[] = []
 	const issue = (code: string, path: string, message: string) => { issues.push({ code, path, message }) }
-	// 暫時忽略的欄位（{@link IGNORED_SETTINGS_FIELDS}）可以出現，不檢查內容；暫時的相容，見 spec-migration-record §4.8。
-	const root = objectWithKeys(input, '', ['schemaVersion', 'branches', 'approvals', 'personalTokenElevatedPermissions', 'modules'], issue, ['review', 'handoff', ...IGNORED_SETTINGS_FIELDS])
+	const root = objectWithKeys(input, '', ['schemaVersion', 'branches', 'approvals', 'personalTokenElevatedPermissions', 'modules'], issue, ['review', 'handoff'])
 	if (!root) return { ok: false, diagnostics: issues.length > 0 ? issues : [{ code: 'schema.expected_object', path: '/', message: 'Expected an object.' }] }
 
 	// 缺少的欄位已經報過 `workspace.missing_field`，下面不再對 undefined 報第二次（JSON 裡沒有 undefined，它只代表缺少）。
@@ -414,9 +384,6 @@ export function removedSettingsChangeError(op: unknown): WorkspaceSettingsError 
 /**
  * 把一次修改套用到目前的設定，回傳新的設定（不改 `current`）。結果不合法時丟出 `workspace.invalid_settings`，輸入的形狀不對時
  * 丟出 `workspace.invalid_change`。`initialize` 不經過這裡。
- *
- * 暫時忽略的頂層欄位（{@link IGNORED_SETTINGS_FIELDS}）在這裡拿掉，所以任何一次寫入之後設定裡都沒有它（`replace` 給的內容帶著它也一樣）。
- * 暫時的相容，見 docs/plan/spec-migration-record.md §4.8（D477 (4)）。
  */
 export function applySettingsChange(current: JsonObject, change: WorkspaceSettingsChange): Readonly<{ settings: WorkspaceSettings }> {
 	const next = structuredClone(current) as Record<string, unknown>
@@ -465,8 +432,7 @@ export function applySettingsChange(current: JsonObject, change: WorkspaceSettin
 		default:
 			throw removedSettingsChangeError((change as { op?: unknown }).op) ?? invalidChange(`The change is one of ${SETTINGS_CHANGE_OPS.join(', ')}.`)
 	}
-	// 暫時的相容（spec-migration-record §4.8）：寫入時拿掉忽略的欄位。
-	const validation = validateWorkspaceSettings(withoutIgnoredSettingsFields(next))
+	const validation = validateWorkspaceSettings(next)
 	if (!validation.ok) throw new WorkspaceSettingsError('workspace.invalid_settings', `The Workspace settings would not be valid: ${validation.diagnostics.map(item => `${item.path || '/'} ${item.message}`).join('; ')}`, validation.diagnostics)
 	return { settings: validation.settings }
 }

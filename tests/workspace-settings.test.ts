@@ -26,8 +26,7 @@ import {
 // - D46、D82：核心和選配模組（UI、i18n、API、測試案例），初始化時只啟用核心；模組之間沒有硬性依賴，部分規則要兩個模組同時
 //   啟用才適用。
 // - D475 (1)、(7)：Workspace 設定沒有 Partition，初始化不建立 `default`；新增、改名、刪除 Partition 的修改不再接受。
-// - D475 (8) 之後 owner 2026-12-19 的決定（暫時的相容，docs/plan/spec-migration-record.md §4.8）：已經初始化的 Workspace 帶著舊的
-//   `partitions` 時照樣讀得到（忽略它，給提醒），下一次寫設定時拿掉；其他不認得的欄位照舊拒絕。
+// - 舊的頂層 `partitions` 是不認得的欄位，照一般規則拒絕（D481 的暫時相容 2026-12-29 移除，docs/plan/spec-migration-record.md §4.8）。
 
 const ids = createUuidV7Generator()
 const initial = (defaultBranch = 'main') => initialWorkspaceSettings({ schemaVersion: 1, defaultBranch })
@@ -70,21 +69,10 @@ describe('Workspace settings validation', () => {
 		expect(codes(with_((s) => { s.aprovals = s.approvals; delete s.approvals }))).toEqual(['workspace.unknown_field /aprovals', 'workspace.missing_field /approvals'])
 	})
 
-	it('reads settings that still carry the old top-level partitions: ignored whatever they hold, with a warning; any other unknown field is still refused (D475 (8), spec-migration-record §4.8)', () => {
-		const legacy = { ...structuredClone(initial()), partitions: { [ids()]: { name: 'default' } } }
-		expect(validateWorkspaceSettings(legacy)).toEqual({ ok: true, settings: legacy })
-		const warnings = (settings: unknown) => workspaceSettingsWarnings(settings as WorkspaceSettings)
-		expect(warnings(legacy)).toEqual([{ code: 'workspace.ignored_field', path: '/partitions', message: expect.stringContaining('D475') }])
-		// 內容不檢查：舊版不會寫出的形狀也一樣忽略。
-		for (const partitions of [{}, { 'not-an-id': { name: '' } }, 'x', null]) {
-			expect(codes({ ...initial(), partitions }), JSON.stringify(partitions)).toEqual([])
-			expect(warnings({ ...initial(), partitions }).map(item => item.code)).toEqual(['workspace.ignored_field'])
-		}
-		// 只有頂層的 `partitions`；其他不認得的欄位、別的層的 `partitions` 照舊拒絕。
-		expect(codes({ ...legacy, apps: {} })).toEqual(['workspace.unknown_field /apps'])
-		expect(codes({ ...initial(), partition: {} })).toEqual(['workspace.unknown_field /partition'])
+	it('refuses the old top-level partitions like any other unknown field, whatever they hold (D475 (8), D481; the exception was removed, spec-migration-record §4.8)', () => {
+		for (const partitions of [{ [ids()]: { name: 'default' } }, {}, 'x', null])
+			expect(codes({ ...initial(), partitions }), JSON.stringify(partitions)).toEqual(['workspace.unknown_field /partitions'])
 		expect(codes(with_((s) => { s.branches.partitions = {} }))).toEqual(['workspace.unknown_field /branches/partitions'])
-		expect(codes(with_((s) => { s.review = { partitions: {} } }))).toEqual(['workspace.unknown_field /review/partitions'])
 	})
 
 	it('needs every setting', () => {
@@ -232,21 +220,16 @@ describe('changes to the settings', () => {
 		expect(() => applySettingsChange(base, { op: 'replace', settings: { ...structuredClone(base), apps: {} } })).toThrow(expect.objectContaining({ code: 'workspace.invalid_settings', diagnostics: [expect.objectContaining({ code: 'workspace.unknown_field', path: '/apps' })] }))
 	})
 
-	it('drops the ignored partitions on every write, a replacement that carries them included (D475 (8), spec-migration-record §4.8)', () => {
+	it('refuses a settings write while the settings carry the old partitions; replacing them without it repairs them (D481, spec-migration-record §4.8)', () => {
 		const legacy = { ...current(), partitions: { [ids()]: { name: 'default' } } } as JsonObject
 		const changes = [
 			{ op: 'enable_module', module: 'ui' },
-			{ op: 'disable_module', module: 'ui' },
 			{ op: 'update', personalTokenElevatedPermissions: 'deny' },
 			{ op: 'replace', settings: legacy },
 		] as const
-		for (const change of changes) {
-			const written = applySettingsChange(legacy, change).settings
-			expect(Object.keys(written), change.op).not.toContain('partitions')
-			expect(workspaceSettingsWarnings(written), change.op).toEqual([])
-		}
-		// 拿掉的是寫入的結果，讀到的設定不變。
-		expect(Object.keys(legacy)).toContain('partitions')
+		for (const change of changes)
+			expect(() => applySettingsChange(legacy, change), change.op).toThrow(expect.objectContaining({ code: 'workspace.invalid_settings', diagnostics: [expect.objectContaining({ code: 'workspace.unknown_field', path: '/partitions' })] }))
+		expect(applySettingsChange(legacy, { op: 'replace', settings: current() }).settings).toEqual(initial())
 	})
 
 	it('updates sections field by field and refuses a result that is not valid, naming each problem', () => {

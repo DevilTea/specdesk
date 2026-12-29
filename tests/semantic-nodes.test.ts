@@ -98,7 +98,7 @@ describe('semantic node storage (11 §2, 20 §2, D57, D59, D134, D321)', () => {
 			expect(bytes.endsWith('}\n')).toBe(true)
 		}
 		// Feature 只放自己的欄位；Rule 帶 `parent` 和工具配發的 `rank`（D321）。D336 之後沒有 contracts 資料夾。
-		expect(JSON.parse(await readFile(join(root, 'semantic', 'features', `${featureId}.json`), 'utf8'))).toEqual({ id: featureId, title: '變更集', summary: '開、寫、merge' })
+		expect(JSON.parse(await readFile(join(root, 'semantic', 'features', `${featureId}.json`), 'utf8'))).toEqual({ id: featureId, title: '變更集', summary: '開、寫、merge', rank: 'a0' })
 		const first = JSON.parse(await readFile(join(root, 'semantic', 'rules', `${ruleId}.json`), 'utf8')) as Record<string, unknown>
 		const second = JSON.parse(await readFile(join(root, 'semantic', 'rules', `${otherRuleId}.json`), 'utf8')) as Record<string, unknown>
 		expect(first).toEqual({ id: ruleId, parent: featureId, rank: expect.stringMatching(/^[0-9A-Za-z]+$/u), statement: [{ text: '標題必填' }] })
@@ -201,7 +201,7 @@ describe('semantic node storage (11 §2, 20 §2, D57, D59, D134, D321)', () => {
 		const b = await createSemanticNode(engine, 'rule', rule(f.id, { statement: [{ text: 'B' }], uiNotNeeded: false }))
 		expect([a.data.uiNotNeeded, b.data.uiNotNeeded]).toEqual([true, undefined])
 		expect((await readSemanticNode(engine, 'rule', a.id))!.data).toEqual({ parent: f.id, rank: a.data.rank, statement: [{ text: 'A' }], uiNotNeeded: true, notes: '後端的檢查', derivedFrom: [topic.id] })
-		expect((await readSemanticNode(engine, 'feature', f.id))!.data).toEqual({ title: '變更集', summary: '開、寫、merge', notes: 'Feature 的備註' })
+		expect((await readSemanticNode(engine, 'feature', f.id))!.data).toEqual({ title: '變更集', summary: '開、寫、merge', rank: 'a0', notes: 'Feature 的備註' })
 		const s = await createSemanticNode(engine, 'story', story([f.id], { notes: 'Story 的備註' }))
 		const sc = await createSemanticNode(engine, 'scenario', scenario([f.id], { notes: 'Scenario 的備註' }))
 		expect((await readSemanticNode(engine, 'story', s.id))!.data.notes).toBe('Story 的備註')

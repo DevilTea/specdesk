@@ -61,25 +61,12 @@ export function isRank(value: unknown): value is string {
 	}
 }
 
-/** Rule 的順序：`rank` 再依 ID（11 §2）。`rank` 不合法（繞過服務的檔案）時排在最後，再依 ID。 */
+/** Rule 的順序：`rank` 再依 ID（11 §2）；同一組（章）的 Feature 也用它（11 §6「章」〔共識：D460〕）。`rank` 不合法（繞過服務的檔案）時排在最後，再依 ID。 */
 export function compareRules(a: Readonly<{ id: string; rank: unknown }>, b: Readonly<{ id: string; rank: unknown }>): number {
 	const left = isRank(a.rank) ? a.rank : undefined
 	const right = isRank(b.rank) ? b.rank : undefined
 	if (left !== undefined && right !== undefined) return compareCodeUnits(left, right) || compareCodeUnits(a.id, b.id)
 	if (left !== right) return left === undefined ? 1 : -1
-	return compareCodeUnits(a.id, b.id)
-}
-
-/**
- * Feature 在同一組裡的順序（11 §6「章」〔共識：D460〕）：`rank` 再依 ID。沒有 `rank` 的 Feature（D460 之前寫的，`rank` 不合法的也算）
- * 照 ID 排在最前面（owner 2026-12-19，D477），新放進來的 Feature 才不用改寫它們的檔案。
- * 暫時的相容：`specdesk-spec` 的 Feature 都補上 `rank` 之後移除（docs/plan/spec-migration-record.md §4.8 的相容清單）。
- */
-export function compareFeatureRanks(a: Readonly<{ id: string; rank: unknown }>, b: Readonly<{ id: string; rank: unknown }>): number {
-	const left = isRank(a.rank) ? a.rank : undefined
-	const right = isRank(b.rank) ? b.rank : undefined
-	if (left !== undefined && right !== undefined) return compareCodeUnits(left, right) || compareCodeUnits(a.id, b.id)
-	if (left !== right) return left === undefined ? -1 : 1
 	return compareCodeUnits(a.id, b.id)
 }
 

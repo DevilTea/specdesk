@@ -170,7 +170,7 @@ describe('derivedFrom from semantic nodes to topics (10 §4, 21 §3, D63, D110)'
 			[['not-an-id'], 'semantic.invalid_id', '/derivedFrom/0'],
 			[[a, a], 'semantic.duplicate_relation', '/derivedFrom/1'],
 		]
-		for (const [value, code, path] of cases) expect(validateSemanticData('feature', { ...feature(), derivedFrom: value }), JSON.stringify(value)).toEqual([expect.objectContaining({ code, path })])
+		for (const [value, code, path] of cases) expect(validateSemanticData('feature', { ...feature(), rank: 'a0', derivedFrom: value }), JSON.stringify(value)).toEqual([expect.objectContaining({ code, path })])
 		for (const [value, code, path] of cases) expect(validateSemanticData('rule', { parent: f.id, rank: 'a2', statement: [{ text: 's' }], derivedFrom: value }), JSON.stringify(value)).toEqual([expect.objectContaining({ code, path })])
 	})
 

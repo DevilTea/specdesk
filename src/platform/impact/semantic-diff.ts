@@ -122,10 +122,9 @@ export type ImpactPolicy = Readonly<{
 
 /**
  * 一種資源的位置欄位（{@link ImpactPolicy.positionFields}）。`optionalParent`：沒有上層也是一組（Feature 的「未分章」），進出這一組也算搬移，
- * 從那一組搬出來的 `movedFrom` 是 `null`。`unrankedFirst`：沒有排序鍵的排在組的最前面（D460 之前寫的 Feature，D477），否則排在最後（Rule）。
- * `unrankedFirst` 是暫時的相容（D477）：移除條件見 docs/plan/spec-migration-record.md §4.8 的相容清單，產品不再用時拿掉這個選項。
+ * 從那一組搬出來的 `movedFrom` 是 `null`。
  */
-export type PositionField = Readonly<{ parent: string; order: string; optionalParent?: true; unrankedFirst?: true }>
+export type PositionField = Readonly<{ parent: string; order: string; optionalParent?: true }>
 
 /** 當成節點的內嵌元素（W-03f 的例子列）：自己的 ID、種類和持有它的資源。 */
 export type EmbeddedUnit = Readonly<{ id: string; kind: string; holder: string }>
@@ -370,12 +369,11 @@ function compareCodeUnits(a: string, b: string): number {
 }
 
 /**
- * 位置的順序：排序鍵再依 ID（和 `rule-rank.ts` 的 `compareRules`、`compareFeatureRanks` 相同的規則；鍵的格式這裡不檢查）。沒有鍵的排在最後，
- * `unrankedFirst` 時排在最前面（這個參數是暫時的相容（D477）：移除條件見 docs/plan/spec-migration-record.md §4.8 的相容清單）。
+ * 位置的順序：排序鍵再依 ID（和 `rule-rank.ts` 的 `compareRules` 相同的規則；鍵的格式這裡不檢查）。沒有鍵的排在最後。
  */
-function compareOrder(a: Readonly<{ id: string; order?: string }>, b: Readonly<{ id: string; order?: string }>, unrankedFirst = false): number {
+function compareOrder(a: Readonly<{ id: string; order?: string }>, b: Readonly<{ id: string; order?: string }>): number {
 	if (a.order !== undefined && b.order !== undefined) return compareCodeUnits(a.order, b.order) || compareCodeUnits(a.id, b.id)
-	if (a.order !== b.order) return (a.order === undefined) !== unrankedFirst ? 1 : -1
+	if (a.order !== b.order) return a.order === undefined ? 1 : -1
 	return compareCodeUnits(a.id, b.id)
 }
 
@@ -409,10 +407,8 @@ function relativelyReordered(before: ReadonlyMap<string, NodeState>, after: Read
 	const reordered = new Set<string>()
 	const oldGroups = groups(before)
 	for (const [key, list] of groups(after)) {
-		const unrankedFirst = policy.positionFields[list[0]!.kind]?.unrankedFirst === true
-		const order = (a: NodeState, b: NodeState) => compareOrder(a, b, unrankedFirst)
-		const oldPosition = new Map([...(oldGroups.get(key) ?? [])].sort(order).map((state, index) => [state.id, index]))
-		const common = [...list].sort(order).filter(state => oldPosition.has(state.id))
+		const oldPosition = new Map([...(oldGroups.get(key) ?? [])].sort(compareOrder).map((state, index) => [state.id, index]))
+		const common = [...list].sort(compareOrder).filter(state => oldPosition.has(state.id))
 		for (const id of movedByLis(common.map(state => ({ id: state.id, position: oldPosition.get(state.id)!, keyChanged: before.get(state.id)!.order !== state.order })))) reordered.add(id)
 	}
 	return reordered

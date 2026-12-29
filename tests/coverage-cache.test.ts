@@ -40,7 +40,7 @@ function resources(): IndexedResource[] {
 	}
 	// 決策表（W-03e 的格式）：只讀同一條 Rule 的 Predicate、沒有缺口和矛盾，通過檢查器。
 	list.push(rule(2000, { statement: [{ text: '角色' }], expression: TABLE.expression, decisionTable: TABLE.decisionTable }))
-	list.push({ kind: 'feature', id: feature, deleted: false, data: { title: '門', summary: '很多門' }, file: `semantic/features/${feature}.json` })
+	list.push({ kind: 'feature', id: feature, deleted: false, data: { title: '門', summary: '很多門', rank: 'a0' }, file: `semantic/features/${feature}.json` })
 	return list
 }
 const indexOf = () => new DerivedIndex({ nodes: [], references: [], resources: resources(), diagnostics: [], config: PRODUCT_WORKSPACE_INDEX })

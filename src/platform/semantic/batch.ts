@@ -33,13 +33,12 @@ import { OPERATION_RESOURCE_KIND, OUTCOME_ELEMENT_KIND, operationFromKeyView, op
 import { tableDecidesOutcome } from './operation-table'
 import { operationUnderTest, whenRefs } from './operation-under-test'
 import { fieldKeysOf, mapLoosen, mapOnlyIfValues, nounTypeElements, nounTypeFromKeyView, resolveLoosenField, resolveOnlyIfValues, typeFieldsDeep, typeReferences, validateNounType, type StoredNounType } from './noun-type'
-import { compareFeatureRanks, compareRules, evenRanks, isRank, rankBetween, ranksBetween } from './rule-rank'
+import { compareRules, evenRanks, isRank, rankBetween, ranksBetween } from './rule-rank'
 import { CHAPTERS_RESOURCE_KIND, chaptersOf, chapterTitleIssues, validateChaptersData } from './chapters'
 import {
 	DERIVED_FROM_FIELD,
 	FEATURE_CHAPTER_FIELD,
 	FEATURE_KEY_SCENARIOS_FIELD,
-	FEATURE_MAIN_SCENARIO_FIELD,
 	fragmentSlots,
 	LIFECYCLE_RESOURCE_KIND,
 	mapFragmentSlots,
@@ -69,6 +68,7 @@ import {
  *   最後），工具算出 `rank`（11 §2、24 §1）。Feature 的 `data` 不帶 Rule：要一次建立 Feature 和它的 Rule，就在同一批裡分別建立，用
  *   暫時代號連起來。
  * - `update`：整份內容取代（ID 不變）。Rule 的 `parent`、`rank` 是位置：省略就沿用，寫了要和目前的值相同（`nodes.ts`），改位置用 `move`。
+ *   Feature 的 `chapter`、`rank` 也一樣；存著的 Feature 沒有合法的 `rank`（D460 之前寫的）時由工具配發，放在同一組最後。
  * - `delete`、`restore`：照 D58 軟刪除、復原（Rule 也是自己的資源，D321）。
  * - `move`：Rule 換 `parent`（搬到另一個 Feature）、換位置（`place`），或兩者都換；ID 不變，只寫這條 Rule 的檔案（11 §2〔推得：D321、
  *   D67〕）。換 `parent` 沒有給 `place` 時放在最後；只給 `parent` 而且就是目前的 Feature 時不動。
@@ -76,7 +76,8 @@ import {
  *   P1-09）加上或拿掉目標；加上已經有的目標、拿掉沒有的目標都拒絕。選填的 `constrains`、`derivedFrom` 拿掉最後一個目標時整個欄位拿掉。
  * - **位置**：`before`、`after` 要是同一個 Feature 底下沒有帶刪除標記的 Rule（搬移時是目的地的 Feature），不能是要搬的 Rule 本身；
  *   位置只看沒有帶刪除標記的 Rule。鄰居同值（兩個變更集並行插入之後）時，工具在同一個交易裡只重新配發那一段同值的 Rule（插入點
- *   前面或後面比較少的那一邊）；排序鍵用完時才把那個 Feature 底下沒有帶刪除標記的 Rule 全部重新配發（`rule-rank.ts`）。這只改
+ *   前面或後面比較少的那一邊）；排序鍵用完、或鄰居沒有合法的鍵時才把那個 Feature 底下沒有帶刪除標記的 Rule 全部重新配發（`rule-rank.ts`；
+ *   內容不合法的不改寫，見 {@link reassignAround}）。這只改
  *   `rank`，不算修改（D254、D321），呼叫端不需要帶它們的 revision。要改寫的 Rule 衝突中時整批拒絕（`semantic.rank_conflicted`，帶不帶
  *   revision 都一樣：工具不代替人解決衝突〔推得：D230、D286〕）；要改寫的 Rule 在同一批裡被刪除或復原時也整批拒絕。
  * - `parent` 是結構性引用，照 D110 不在寫入時檢查（11 §2〔推得：D110、D321〕）：不存在或不是 Feature 時寫入成功，validate 報 error 擋
@@ -707,10 +708,34 @@ function tieReassignment(siblings: readonly Readonly<{ id: string; rank: string 
 	return prefer === 'after' ? reassignAfter() ?? reassignBefore() : reassignBefore() ?? reassignAfter()
 }
 
-/** 排在最前面、沒有合法 `rank` 的 Feature 數（{@link compareFeatureRanks} 排序之後）。 */
-function leadingUnranked(siblings: readonly Readonly<{ rank: string | undefined }>[]): number {
-	const first = siblings.findIndex(sibling => isRank(sibling.rank))
-	return first < 0 ? siblings.length : first
+/**
+ * 整組重新配發等距的鍵，新的（或搬的）放在 `position`。`fixed` 是內容不合法、不能改寫的兄弟（都有合法的鍵）：留著原本的鍵，其他的夾在它們
+ * 之間配發；只改新的那一個所在的一段，和有兄弟沒有鍵的那一段（最後），其他段的順序本來就對。夾不進去（前後兩個不能改寫的同值）時是
+ * undefined；放在最後一定做得到，所以內容不合法的鄰居不會讓別的 Feature 建不了、修不好。
+ */
+function reassignAround(siblings: readonly Readonly<{ id: string; rank: string | undefined }>[], position: number, avoid: string | undefined, fixed: ReadonlySet<string>): Readonly<{ rank: string; changes: readonly Readonly<{ id: string; from: string | undefined; to: string }>[] }> | undefined {
+	type Entry = Readonly<{ id: string; rank: string | undefined }> | undefined
+	const line: Entry[] = [...siblings.slice(0, position), undefined, ...siblings.slice(position)]
+	const changes: { id: string; from: string | undefined; to: string }[] = []
+	let rank: string | undefined
+	let low: string | undefined
+	for (let start = 0; start <= line.length;) {
+		const next = line.findIndex((entry, order) => order >= start && entry !== undefined && fixed.has(entry.id))
+		const end = next < 0 ? line.length : next
+		const high = line[end]?.rank
+		const run = line.slice(start, end)
+		if (run.some(entry => !entry || !isRank(entry.rank))) {
+			const ranks = avoiding(run.includes(undefined) ? avoid : undefined, extra => low === undefined && high === undefined ? evenRanks(run.length + extra) : ranksBetween(low, high, run.length + extra))
+			if (!ranks) return undefined
+			for (const [order, entry] of run.entries()) {
+				if (entry) changes.push({ id: entry.id, from: entry.rank, to: ranks[order]! })
+				else rank = ranks[order]!
+			}
+		}
+		low = high
+		start = end + 1
+	}
+	return rank === undefined ? undefined : { rank, changes }
 }
 
 /**
@@ -794,7 +819,6 @@ class Batch {
 			case 'create': {
 				if (operation.place !== undefined && operation.kind !== 'rule' && operation.kind !== 'feature')
 					throw invalid('place is only for a new Rule or Feature.', [{ code: 'semantic.invalid_value', path: `${at}/place`, message: `A new ${operation.kind} has no position; place says where a new Rule goes among its Feature's Rules (11 §2), or a new Feature among the Features of its chapter (11 §6, D460).` }])
-				if (operation.kind === 'feature') rejectMainScenario(operation.data, `${at}/data`)
 				const id = aliasId ?? this.generateId()
 				if (Object.hasOwn(operation.data, 'id'))
 					throw invalid('id cannot be written in a new node.', [{ code: 'semantic.id_assigned_by_caller', path: `${at}/data/id`, message: 'The tool assigns the ID (D134); name the new node with the operation\'s alias instead.' }])
@@ -817,9 +841,9 @@ class Batch {
 			}
 			case 'update': {
 				const working = this.editable(await this.resolve(operation.id, `${at}/id`), index)
-				if (working.kind === 'feature') rejectMainScenario(operation.data, `${at}/data`)
 				const data = this.keyViews(index, working.kind, working.id, operation.data, working)
-				const prepared = this.prepare(index, working.kind, data, working, this.pendingTableOptions(working.kind, operation.data), path => `${at}/data${path}`)
+				const options = { ...this.pendingTableOptions(working.kind, operation.data), ...await this.missingFeatureRank(index, working, operation.data) }
+				const prepared = this.prepare(index, working.kind, data, working, options, path => `${at}/data${path}`)
 				this.commit(working, index, prepared.data, { index, mapPath: prepared.mapPath })
 				return { index, op: 'update', kind: working.kind, id: working.id }
 			}
@@ -2150,17 +2174,26 @@ class Batch {
 	}
 
 	/**
-	 * 新的或搬移的 Feature 在 `chapter` 這一組（`undefined` 是「未分章」）裡的 `rank`（11 §6「章」〔共識：D460〕，比照 Rule）。D460 之前寫的
-	 * Feature 沒有 `rank`，照 ID 排在組的最前面；放在它們後面時只寫新的（或被搬的）那一個，放在它們之間或前面時才替需要的那幾個補上
-	 * `rank`（owner 2026-12-19，D477；{@link placeAmong}）。
+	 * 新的或搬移的 Feature 在 `chapter` 這一組（`undefined` 是「未分章」）裡的 `rank`（11 §6「章」〔共識：D460〕，比照 Rule，{@link placeAmong}）。
 	 */
 	private async featureRankAt(index: number, chapter: string | undefined, place: RulePlace, moving: string, path: string): Promise<string> {
 		return this.placeAmong(index, { kind: 'feature', group: chapter, siblings: await this.featureSiblings(chapter, moving) }, place, moving, path)
 	}
 
+	/**
+	 * `update` 改寫存著的 Feature 時，它沒有合法的 `rank`（D460 之前寫的，或繞過服務的檔案）就配發一個，放在同一組最後：這種 Feature 可能同時有
+	 * 別的要改（例如舊的 `mainScenario`），`move` 會先被內容檢查擋下，只有整份改寫修得好。呼叫端照舊不能自己給：寫了和存著的不同的 `rank` 時
+	 * 不配發，由 `nodes.ts` 拒絕（`semantic.position_changed`）。
+	 */
+	private async missingFeatureRank(index: number, working: Working, input: Readonly<Record<string, unknown>>): Promise<SemanticPrepareOptions> {
+		if (working.kind !== 'feature' || isRank(working.data.rank) || (Object.hasOwn(input, 'rank') && input.rank !== working.data.rank)) return {}
+		const chapter = working.data[FEATURE_CHAPTER_FIELD]
+		return { rank: await this.featureRankAt(index, typeof chapter === 'string' ? chapter : undefined, { last: true }, working.id, `/operations/${index}`) }
+	}
+
 	/** {@link rankAt}、{@link featureRankAt} 共用：`place` 在這一組兄弟之間的位置和 `rank`，必要時重新配發兄弟的鍵。 */
 	private async placeAmong(index: number, group: Readonly<{ kind: 'rule' | 'feature'; group: string | undefined; siblings: readonly Readonly<{ id: string; rank: string | undefined }>[] }>, place: RulePlace, moving: string, path: string): Promise<string> {
-		const siblings = group.siblings
+		let siblings = group.siblings
 		const parent = group.group ?? 'Ungrouped'
 		const noun = group.kind === 'rule' ? 'Rule' : 'Feature'
 		const container = group.kind === 'rule' ? `the Feature ${parent}` : group.group === undefined ? 'Ungrouped' : `the chapter ${parent}`
@@ -2183,31 +2216,26 @@ class Batch {
 		// 搬移時那條 Rule 原本的鍵（建立時沒有）：重新配發不要讓它拿回同一個鍵。
 		const current = this.resources.get(moving)?.data.rank
 		const avoid = typeof current === 'string' ? current : undefined
-		/** 整段重新配發：`scope` 的鍵全部換成等距的鍵，新的放在 `at`。 */
-		const evenly = (scope: typeof siblings, at: number) => {
-			const ranks = avoiding(avoid, extra => evenRanks(scope.length + 1 + extra))!
-			return { rank: ranks[at]!, changes: scope.map((sibling, order) => ({ id: sibling.id, from: sibling.rank, to: ranks[order < at ? order : order + 1]! })) }
+		const blocked = (ids: readonly string[]) => invalid(`This ${noun} cannot be placed there until ${ids.join(', ')} is valid.`, [{ code: 'semantic.invalid_place', path, message: `Placing this ${noun} there needs a new order key for ${ids.join(', ')}, whose stored content is not valid, so specdesk does not rewrite it. Fix that ${noun} first with an update (validate_change_set lists what is wrong), or place this one last.` }])
+		const keyless = (sibling: Readonly<{ rank: string | undefined }> | undefined) => sibling !== undefined && !isRank(sibling.rank)
+		// 鄰居存在但沒有合法的鍵，和沒有鄰居不同：`rankBetween` 分不出來，會配到整組最前面的鍵。這時整組重新配發。沒有鍵、內容也不合法的兄弟
+		// 不能改寫，還是沒有鍵，讀取時排在最後（{@link compareRules}），等人修好內容時再配發：放在最後是排在所有有鍵的後面；指名要放在它後面時拒絕。
+		if (keyless(siblings[position - 1]) || keyless(siblings[position])) {
+			const stuck = await this.unwritable(index, group.kind, siblings.filter(keyless))
+			const passed = siblings.slice(0, position).filter(sibling => stuck.has(sibling.id))
+			if (passed.length > 0 && !('last' in place)) throw blocked(passed.map(sibling => sibling.id))
+			siblings = siblings.filter(sibling => !stuck.has(sibling.id))
+			position -= passed.length
 		}
-		// 沒有 `rank` 的 Feature（D460 之前寫的）照 ID 排在組的最前面（`compareFeatureRanks`）。暫時的相容（owner 2026-12-19，D477）：
-		// `specdesk-spec` 的 Feature 都補上 `rank` 之後移除（docs/plan/spec-migration-record.md §4.8 的相容清單）。
-		const legacy = group.kind === 'feature' ? leadingUnranked(siblings) : 0
-		let plan: Readonly<{ rank: string; changes: readonly Readonly<{ id: string; from: string | undefined; to: string }>[] }>
-		if (position < legacy) {
-			// 放在沒有 `rank` 的 Feature 前面或之間：有 `rank` 的排在它們後面，所以插入點後面那幾個沒有 `rank` 的要補上，夾在第一個有
-			// `rank` 的前面；前面那幾個不動。補不進去時整組重新配發。
-			const following = siblings.slice(position, legacy)
-			const ranks = avoiding(avoid, extra => ranksBetween(undefined, siblings[legacy]?.rank, following.length + 1 + extra))
-			plan = ranks ? { rank: ranks[0]!, changes: following.map((sibling, order) => ({ id: sibling.id, from: sibling.rank, to: ranks[order + 1]! })) } : evenly(siblings, position)
-		}
-		else {
-			// 有 `rank` 的那一段（沒有 `legacy` 時就是整組）：放在最後或有 `rank` 的成員旁邊，只寫這一個。
-			const scope = siblings.slice(legacy)
-			const at = position - legacy
-			const rank = rankBetween(scope[at - 1]?.rank, scope[at]?.rank)
-			if (rank !== undefined) return rank
-			// 重新配發：鄰居同值（並行插入之後）時只改那一段同值的 Rule（最少的檔案，減少和其他變更集的假衝突）；鍵用完或鄰居的鍵不合法時
-			// 整個 Feature 重新配發（11 §2；設計提案 §1.5）。
-			plan = tieReassignment(scope, at, avoid, avoid === undefined ? undefined : { id: moving, rank: avoid }) ?? evenly(scope, at)
+		const rank = keyless(siblings[position - 1]) || keyless(siblings[position]) ? undefined : rankBetween(siblings[position - 1]?.rank, siblings[position]?.rank)
+		if (rank !== undefined) return rank
+		// 重新配發：鄰居同值（並行插入之後）時只改那一段同值的 Rule（最少的檔案，減少和其他變更集的假衝突）；鍵用完、鄰居沒有合法的鍵，或
+		// 那一段裡有內容不合法、不能改寫的時，整組重新配發（11 §2；設計提案 §1.5）。
+		let plan = tieReassignment(siblings, position, avoid, avoid === undefined ? undefined : { id: moving, rank: avoid })
+		if (plan === undefined || (await this.unwritable(index, group.kind, plan.changes)).size > 0) {
+			const fixed = await this.unwritable(index, group.kind, siblings)
+			plan = reassignAround(siblings, position, avoid, fixed)
+			if (plan === undefined) throw blocked([...fixed])
 		}
 		const rewrites: { working: Working; rank: string }[] = []
 		for (const change of plan.changes) {
@@ -2227,8 +2255,23 @@ class Batch {
 		return plan.rank
 	}
 
+	/** 這些兄弟裡，除了 `rank` 以外內容也不合法、所以工具不能機械地改寫的（改寫會寫出不合法的內容）。 */
+	private async unwritable(index: number, kind: 'rule' | 'feature', siblings: readonly Readonly<{ id: string }>[]): Promise<ReadonlySet<string>> {
+		const found = new Set<string>()
+		for (const { id } of siblings) {
+			const working = this.resources.get(id) ?? await this.loadResource(id)
+			if (!working) continue
+			try { this.prepare(index, kind, working.data, working, { rank: rankBetween(undefined, undefined)! }, () => '') }
+			catch (error) {
+				if (!(error instanceof SemanticBatchError)) throw error
+				found.add(id)
+			}
+		}
+		return found
+	}
+
 	/**
-	 * 同一組沒有帶刪除標記的 Feature（這一批的版本優先），不含 `excluding`，依 `rank` 再依 ID 排序（沒有 `rank` 的在最前面，D477）。
+	 * 同一組沒有帶刪除標記的 Feature（這一批的版本優先），不含 `excluding`，依 `rank` 再依 ID 排序。
 	 * 組照有效的章算，和讀取一樣（`reads.ts` 的 `effectiveChapter`，D460 第 (4) 點）：`chapter` 指到清單裡沒有的章（例如被拿掉的章）時
 	 * 屬於「未分章」那一組。章的清單是這一批到目前為止的版本（前面有 `chapters` 操作時用它）。
 	 */
@@ -2248,7 +2291,7 @@ class Batch {
 		for (const working of this.resources.values()) {
 			if (working.kind === 'feature') consider(working.id, working.data, working.deleted)
 		}
-		return [...found.values()].sort(compareFeatureRanks)
+		return [...found.values()].sort(compareRules)
 	}
 
 	/** 這一批到目前為止的章清單裡的章 ID：前面有 `chapters` 操作時是它寫的清單，否則是寫入前的檔案（D460）。 */
@@ -2422,15 +2465,6 @@ class Batch {
 		else working.explicit = true
 		working.lastFull = lastFull
 	}
-}
-
-/**
- * 寫入只收 `keyScenarios`，帶舊的 `mainScenario` 時拒絕，訊息指向新欄位（11 §2「Feature 的關鍵情境」〔共識：D460〕）。
- * 暫時的相容（D460 第 (2) 點；owner 2026-12-19 要求記下來、不要殘留，D477）：`specdesk-spec` 的 Feature 都改成 `keyScenarios` 之後移除（docs/plan/spec-migration-record.md §4.8 的相容清單）。移除之後 `mainScenario` 是不認得的欄位，照一般的規則拒絕。
- */
-function rejectMainScenario(data: Data, path: string): void {
-	if (!isRecord(data) || !Object.hasOwn(data, FEATURE_MAIN_SCENARIO_FIELD)) return
-	throw invalid('mainScenario is replaced by keyScenarios.', [{ code: 'semantic.main_scenario_replaced', path: `${path}/${FEATURE_MAIN_SCENARIO_FIELD}`, message: `${FEATURE_MAIN_SCENARIO_FIELD} is replaced by ${FEATURE_KEY_SCENARIOS_FIELD}, an ordered list of Scenario IDs: write ${FEATURE_KEY_SCENARIOS_FIELD}: ["<Scenario ID>"] and leave ${FEATURE_MAIN_SCENARIO_FIELD} out (D460).` }])
 }
 
 function invalid(message: string, diagnostics: readonly Diagnostic[]): SemanticBatchError {

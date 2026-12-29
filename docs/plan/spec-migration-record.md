@@ -491,7 +491,7 @@ homelab 的工作階段在 `specdesk-spec` main（`8be5811`）的全部語意檔
 | 11 語意規格 | §2「Feature 的關鍵情境」（取代主情境）、§6「規格大綱」「章」「Feature 頁」（`9511bcaf`） | D457 |
 | 11 語意規格 | §2、§6：章的 alias、`rank`、章的清單、改章不算 Impact、Feature 頁的頁首摘要（`946c260b`、`d7400da7`、`397352c4`） | D460 |
 | 11 語意規格 | §6「範例的目標、命中和斷言」：間接的檢查算斷言、沒命中的決策表分支只指出目標、不符只給直接目標，上游經過的定義是「無法判斷」（`inconclusive`）；Feature 頁情境的結果以列為單位 | D476 |
-| 11 語意規格 | §2、§6「章」：沒有 `rank` 的 Feature 照 ID 排在同組最前面（暫時的相容，§4.8）、搬章和重排列進變更集的差異；§6 Feature 頁：目標全部經證實走不到的 Rule 算「部分驗證」 | D477 |
+| 11 語意規格 | §2、§6「章」：沒有 `rank` 的 Feature 照 ID 排在同組最前面（暫時的相容，2026-12-29 已移除，§4.8；`rank` 必填）、搬章和重排列進變更集的差異；§6 Feature 頁：目標全部經證實走不到的 Rule 算「部分驗證」 | D477 |
 
 規格裡已知要改的例子（§4.2 `01a28647` 那幾條）：
 
@@ -499,17 +499,19 @@ homelab 的工作階段在 `specdesk-spec` main（`8be5811`）的全部語意檔
 - 名詞 `switchCheckedResource`（`01a28650-37f7-70cb-9232-915899850eb5`）、`underSwitchedDesignSystem`（`01a28650-37f7-70cc-afcf-07d490451169`）：切換 Design System 版本的影響改成以應用為單位。
 - Rule `01a28650-37f7-7102-aefc-0cea4796c1b4`、`01a28650-37f7-70e5-a7cc-e31589f4404d`（§4.2 列的兩條，要回頭改）。
 
-### 4.8 暫時的相容做法（D477 (4)）
+### 4.8 暫時的相容做法（D477 (4)）：2026-12-29 全部移除
 
-2026-12-19 起記。為了還沒跟上新規則的 `specdesk-spec` 而留在程式裡的相容做法。`specdesk-spec` 補齊之後移除，移除併進建模擴充第 8 步（D475 (9)），不要殘留。程式裡的相容處理有註解指向這一節。
+2026-12-19 起，為了還沒跟上新規則的 `specdesk-spec`，程式裡留了五項相容做法，記在這一節。`specdesk-spec` 補齊之後（`main` 的 `6bc4e98e`，DevilTea/specdesk#347），2026-12-29 全部移除。現在沒有暫時的相容做法；之後要加，照 D477 (4) 列在這裡，寫明程式位置和移除條件。
 
-| 相容做法 | 程式位置 | `specdesk-spec` 要補的 | 移除時要做的 | 來源 |
-| --- | --- | --- | --- | --- |
-| 沒有 `rank` 的 Feature 照 ID 排在同組最前面，放置時只在必要時補 `rank` | `src/platform/semantic/rule-rank.ts`（`compareFeatureRanks`）、`src/platform/semantic/batch.ts`（`featureRankAt`、`placeAmong`、`leadingUnranked`）、`src/platform/semantic/schema.ts`（`rank` 選填）、`src/product/workspace-impact.ts`（`unrankedFirst`）、`src/platform/semantic/reads.ts`（`compareFeatures`）、`src/platform/impact/semantic-diff.ts`（`PositionField.unrankedFirst`、`compareOrder` 的參數）；說明文字：`src/mcp/tools.ts`（Chapters 說明裡講沒有 rank 的那一句）（skill 改寫後不再提） | 每個 Feature 補上 `rank`（用變更集搬移或重排配發） | `rank` 改成必填，拿掉沒有 `rank` 的分支 | D460、D477 (1)、PR #283 |
-| Feature 舊的 `mainScenario` 讀成一項的 `keyScenarios`，寫入帶 `mainScenario` 時拒絕 | `src/platform/semantic/schema.ts`（`FEATURE_MAIN_SCENARIO_FIELD`、`featureKeyScenariosOf`、`featureReadData`、`featureMainScenarioOf`）、`src/platform/semantic/reads.ts`（節點讀取）、`src/platform/semantic/index-contributors.ts`（`keyScenarioPath`）、`src/platform/semantic/batch.ts`（寫入拒絕）、`src/product/workspace-impact.ts`（`hintFields`）；說明文字和代碼：`src/mcp/tools.ts`（keyScenarios 說明裡講 `mainScenario` 的那一句）（skill 改寫後不再提）、診斷碼 `semantic.main_scenario_replaced` 和兩個語系的對應文案 | 每個 Feature 的 `mainScenario` 改成 `keyScenarios` | 拿掉讀取的轉換，schema 不再認得 `mainScenario`，拿掉 `semantic.main_scenario_replaced` 和它的文案、說明文字 | D460 (2)、PR #283 |
-| 讀取工具的頂層 `changeSetId` 是 `at: { changeSetId }` 的別名 | `src/mcp/tools.ts`（`READ_SOURCE`、`hasOneReadSource`） | 不是規格內容；homelab 的 Agent 和 skill 改用 `at` | 拿掉別名（Issue #265 只寫「暫時」，什麼時候拿掉還沒定） | Issue #265、PR #281 |
-| Workspace 設定頂層的 `partitions`（D475 之前初始化的 Workspace 帶著）讀到時不拒絕、不檢查內容，檢視帶提醒 `workspace.ignored_field`，下一次寫設定時拿掉；其他不認得的欄位照舊拒絕（owner 2026-12-19 在對話中選的「暫時忽略並警告，寫入時拿掉」） | `src/platform/workspace/settings.ts`（`IGNORED_SETTINGS_FIELDS`；`validateWorkspaceSettings` 的選填欄位、`workspaceSettingsWarnings` 的提醒、`withoutIgnoredSettingsFields` 在 `applySettingsChange` 寫入時拿掉）、`src/server/projects/workspace-settings.ts`（記下最後一份有效設定前用 `withoutIgnoredSettingsFields` 拿掉的三處）；文案：`app/i18n/locales/zh-TW.json`、`en-US.json` 的 `diagnostics.workspace.ignored_field` | 每個長期分支都拿掉 `workspace.json` 的 `partitions`，不只預設分支（一次性的腳本，或 homelab 的 Agent 在每個長期分支開變更集，做任何一次設定的修改） | 拿掉忽略的分支：`IGNORED_SETTINGS_FIELDS`、`withoutIgnoredSettingsFields` 和用到它們的地方，`workspace.ignored_field` 和它的文案；`partitions` 回到一般的不認得的欄位（`workspace.unknown_field`）；測試裡標 §4.8 的案例（`tests/workspace-settings.test.ts`、`tests/platform-projects-workspace-config.test.ts`）改成預期拒絕 | D475 (8)、D481、#287 |
-| 被操作取代的舊寫法照舊可以寫、照舊檢查：呼叫端造成的事件還沒有建成操作時，錨在那個事件上的 `data` 文字 Rule（D451 (4)，由操作的 `effect` 取代），以及用 enum 名詞代表操作的權限矩陣（D262、D365，由錨在操作上的 `permission` Rule 和決策表的 `{ operation: true }` 欄取代）。沒有操作觸發的事件上的 `data` 不是舊寫法，留著（D536）；事件已經由操作觸發時，錨在上面的 `data` 現在就擋 merge（`anchor.event_triggered_by_operation`）。skill 改教操作的寫法、舊的標明已取代（owner 2026-12-21 在對話中選的「第 8 步改寫規格時拿掉 (Recommended)」） | `src/mcp/tools.ts`（`write_semantic_nodes` 說明最後講舊寫法的一句）（skill 改寫後不再教，只有 `skills/specdesk-semantic-spec/review.md` 第 6 項把它列成要改的發現） | 第 8 步改寫：token 和平台的 Rule 改成錨在操作上（「不能用 token 建立 token」寫成 `createToken` 的 `permission` Rule），呼叫端造成的事件由操作觸發、上面的 `data` 文字 Rule 改成 `effect`（外部系統造成的事件不用改），代表操作的 enum 名詞（`projectOperation`、`gitOperation` 這類）和用它們的權限矩陣改成錨在操作上的表 | 拿掉說明和 skill 裡舊寫法的段落；事件錨點照樣收 `data`（D536） | D463、D489 (4)、D536 |
+| 相容做法 | `specdesk-spec` 補了什麼 | 移除之後 | 來源 |
+| --- | --- | --- | --- |
+| 沒有 `rank` 的 Feature 照 ID 排在同組最前面，放置時只在必要時補 `rank` | 156 個 Feature 都有 `rank` | `rank` 必填，格式也照 Rule 檢查。建立 Feature 時照舊由工具配發，呼叫端不寫。存著的 Feature 沒有 `rank` 是 `semantic.required`（`/rank`），用 `update` 整份改寫時由工具配發，放在同一章最後，呼叫端照舊不能自己寫；也可以用 `move` 帶 `place`。旁邊有沒有 `rank` 的兄弟時，`create`、`move` 會替整組重新配發，內容不合法的不改寫、留在最後 | D460、D477 (1)、#283 |
+| Feature 舊的 `mainScenario` 讀成一項的 `keyScenarios`，寫入帶 `mainScenario` 時拒絕 | 沒有 Feature 帶 `mainScenario` | `mainScenario` 是不認得的欄位（`semantic.unknown_field`），讀取不轉換；`semantic.main_scenario_replaced` 拿掉。用 `update` 整份改寫、不帶它就修好 | D460 (2)、#283 |
+| 讀取工具的頂層 `changeSetId` 是 `at: { changeSetId }` 的別名 | homelab 的 Agent 都改用 `at` | 只收 `at`。帶了頂層 `changeSetId`（單獨給，或和 `at` 一起給）回 `malformed_payload`，訊息說改用 `at: { changeSetId }`。以變更集為對象的工具照舊收頂層的 `changeSetId`（D223） | Issue #265、#281 |
+| Workspace 設定頂層的 `partitions` 讀到時忽略、提醒，下一次寫設定時拿掉 | `workspace.json` 沒有 `partitions` | `partitions` 是不認得的欄位（`workspace.unknown_field`），整份設定不合法；`workspace.ignored_field` 拿掉。用變更集的 `replace`（只有 MCP 和 HTTP 有，Workbench 沒有）換成不帶它的設定就修好；沒有可用的最後一份有效設定時，變更集不能核准（`approval.rules_unavailable`）也不能 merge（`merge.target_unreadable`），只能直接在那個分支上改檔案、push | D475 (8)、D481、#287 |
+| 工具說明寫明被操作取代的舊寫法照舊可以寫：呼叫端造成的事件上的 `data` 文字 Rule（D451 (4)）、用 enum 名詞代表操作的權限矩陣（D262、D365） | 代表操作的 enum 名詞都改成操作 | 只拿掉 `write_semantic_nodes` 說明裡的句子，收什麼、檢查什麼都不變：沒有操作觸發的事件照樣用 `data`（D536），事件由操作觸發時照樣擋 merge（`anchor.event_triggered_by_operation`） | D463、D489 (4)、D536 |
+
+最後一份有效設定（D225）的紀錄：#287 起寫進去之前就先拿掉 `partitions`，所以移除之後紀錄照樣有效。例外是 #287 之前記下、之後那個分支一直沒有新 commit 的紀錄：裡面還有 `partitions`，重新驗證不過，當成沒有紀錄（擋下，不放寬規則）。那個分支上的設定本身也帶著 `partitions`，這時變更集修不了，要直接在分支上改；改好就會重新記下。
 
 ## 5. 已定（D452 (5)、D456）
 

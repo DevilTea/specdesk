@@ -714,11 +714,11 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			const featureId = written.body.aliases['tmp:f'] as string
 			const ruleId = written.body.aliases['tmp:r'] as string
 
-			const outline = await tool(client, 'get_semantic_outline', { changeSetId, kinds: ['feature'] })
+			const outline = await tool(client, 'get_semantic_outline', { at: { changeSetId }, kinds: ['feature'] })
 			expect(outline.body.entries).toEqual([expect.objectContaining({ id: featureId, title: '表單', rules: [{ id: ruleId, revision: expect.any(String), rank: expect.any(String), statement: '標題必填' }] })])
-			const node = await tool(readerClient, 'get_semantic_node', { changeSetId, id: ruleId })
+			const node = await tool(readerClient, 'get_semantic_node', { at: { changeSetId }, id: ruleId })
 			expect(node).toMatchObject({ isError: false, body: { node: { kind: 'rule', id: ruleId, data: { parent: featureId, statement: [{ text: '標題必填' }] } }, resource: { kind: 'rule', id: ruleId } } })
-			expect((await tool(client, 'search_semantic_nodes', { changeSetId, query: '送出' })).body.matches.map((match: Json) => match.kind)).toEqual(['feature', 'scenario'])
+			expect((await tool(client, 'search_semantic_nodes', { at: { changeSetId }, query: '送出' })).body.matches.map((match: Json) => match.kind)).toEqual(['feature', 'scenario'])
 
 			// Workbench 的 HTTP 讀取：同一個服務、同一份內容；沒有寫入的路由（D9）。
 			const http = await call('GET', `/api/projects/${ready.slug}/change-sets/${changeSetId}/semantic?kinds=feature`, adminHeaders)
@@ -748,7 +748,7 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			expect(await tool(client, 'write_semantic_nodes', { changeSetId, operations: [{ op: 'create', kind: 'rule', data: { parent: featureId, rank: 'a2', statement: '自己寫 rank' } }] })).toMatchObject({ isError: true, body: { code: 'semantic.invalid_node', diagnostics: [{ code: 'semantic.rank_assigned_by_tool', path: '/operations/0/data/rank' }] } })
 			const moved = await tool(client, 'write_semantic_nodes', { changeSetId, operations: move, expectedRevisions: { [ruleId]: node.body.resource.revision } })
 			expect(moved, JSON.stringify(moved.body)).toMatchObject({ isError: false, body: { written: true, changeSet: { writeSequence: 2 }, operations: [{ op: 'create' }, { op: 'move', kind: 'rule', id: ruleId }] } })
-			expect((await tool(client, 'get_semantic_node', { changeSetId, id: ruleId })).body.node.data).toMatchObject({ parent: moved.body.aliases['tmp:g'] })
+			expect((await tool(client, 'get_semantic_node', { at: { changeSetId }, id: ruleId })).body.node.data).toMatchObject({ parent: moved.body.aliases['tmp:g'] })
 			// 代號沒有定義：整批拒絕；超過上限的批次在輸入檢查就拒絕。
 			expect(await tool(client, 'write_semantic_nodes', { changeSetId, operations: [{ op: 'relate', id: 'tmp:nowhere', relation: 'motivates', add: [featureId] }] })).toMatchObject({ isError: true, body: { code: 'semantic.invalid_batch', diagnostics: [{ code: 'semantic.alias_undefined', path: '/operations/0/id' }] } })
 			// expectedRevisions 指到不存在的 ID：頂層是 semantic.invalid_batch，但診斷只有「找不到」，不算進被拒的計數（D480）。
@@ -812,7 +812,7 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			expect(written, JSON.stringify(written.body)).toMatchObject({ isError: false, body: { written: true } })
 			expect(written.body.validation.filter((item: Json) => item.level === 'error')).toEqual([])
 			const ids = written.body.aliases as Record<string, string>
-			const node = async (key: string) => (await tool(client, 'get_semantic_node', { changeSetId, id: ids[`tmp:${key}`]! })).body
+			const node = async (key: string) => (await tool(client, 'get_semantic_node', { at: { changeSetId }, id: ids[`tmp:${key}`]! })).body
 			const noValue = await node('noValue')
 			expect(noValue.node.data).toMatchObject({ initial: null, per: { lifecycleId: ids['tmp:box'] } })
 			expect(noValue).not.toHaveProperty('initialUnknown')
@@ -916,12 +916,12 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			] })
 			expect(written, JSON.stringify(written.body)).toMatchObject({ isError: false, body: { written: true, validation: [] } })
 			const scenarioId = written.body.aliases['tmp:s'] as string
-			const read = await tool(semanticClient, 'get_fixture', { changeSetId, fixtureId })
+			const read = await tool(semanticClient, 'get_fixture', { at: { changeSetId }, fixtureId })
 			expect(read.body).toMatchObject({ fixture: { id: fixtureId, value: [{ slug: 'a' }, { slug: 'b' }, { slug: 'c' }] }, referencedBy: [{ kind: 'scenario', id: scenarioId, path: '/fixtures/0' }] })
 
 			const deleted = await tool(client, 'delete_fixture', { changeSetId, fixtureId, expectedRevision: read.body.fixture.revision })
 			expect(deleted).toMatchObject({ isError: false, body: { fixture: { id: fixtureId, deleted: true } } })
-			expect((await tool(client, 'list_fixtures', { changeSetId })).body.fixtures).toEqual([])
+			expect((await tool(client, 'list_fixtures', { at: { changeSetId } })).body.fixtures).toEqual([])
 			const validation = await tool(semanticClient, 'validate_change_set', { changeSetId })
 			expect(validation.body).toMatchObject({ mergeBlocked: false, summary: { errors: 0, warnings: 1 }, diagnostics: [{ level: 'warning', code: 'validation.target_deleted', target: fixtureId, path: '/fixtures/0' }] })
 			const detail = await call('GET', `/api/projects/${ready.slug}/change-sets/${changeSetId}`, adminHeaders)
@@ -955,13 +955,13 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			const written = await tool(client, 'write_semantic_nodes', { changeSetId, operations: [{ op: 'create', kind: 'lifecycle', alias: 'tmp:l', data: keyViewOf(door) }] })
 			expect(written, JSON.stringify(written.body)).toMatchObject({ isError: false, body: { written: true } })
 			const lifecycleId = written.body.aliases['tmp:l'] as string
-			const view = (await tool(readerClient, 'get_semantic_node', { changeSetId, id: lifecycleId })).body.node.data as { machines: { door: { id: string; events: Record<string, { id: string }> } } }
+			const view = (await tool(readerClient, 'get_semantic_node', { at: { changeSetId }, id: lifecycleId })).body.node.data as { machines: { door: { id: string; events: Record<string, { id: string }> } } }
 			const ev = (key: string) => view.machines.door.events[key]!.id
 			const ref = (key: string) => ({ id: ev(key), key })
 			const tag = (...keys: string[]) => lifecyclePathTag(lifecycleId, keys.map(ev))
 			const before = (await tool(readerClient, 'get_change_set', { changeSetId })).body.changeSet.writeSequence
 
-			const derived = await tool(readerClient, 'get_derived_scenarios', { changeSetId, lifecycleId })
+			const derived = await tool(readerClient, 'get_derived_scenarios', { at: { changeSetId }, lifecycleId })
 			expect(derived, JSON.stringify(derived.body)).toMatchObject({ isError: false, body: { lifecycle: { id: lifecycleId, title: '門', deleted: false }, coverage: 'effects', compact: false, status: 'complete', cases: 3, diagnostics: [] } })
 			// 衍生路徑在 ID 名稱上算（D337），先後跟著隨機的元素 ID，所以不比先後；路徑的識別是 @spec:path: 的值（D348）。
 			const scenarios = [
@@ -973,24 +973,24 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			expect(derived.body.scenarios).toEqual(expect.arrayContaining(scenarios))
 			expect(derived.body.claim).toContain('not executed')
 			expect(derived.body.file).toMatchObject({ name: `${lifecycleId}.derived.feature`, content: expect.stringContaining(`  @spec:path:${tag('knock')}\n  Scenario: 敲門\n    Given 門是關的\n    When 敲門\n    Then 門是關的\n`) })
-			expect((await tool(readerClient, 'get_derived_scenarios', { changeSetId, lifecycleId, compact: true, language: 'zh-TW' })).body).toMatchObject({ compact: true, cases: 2, file: { content: expect.stringMatching(/^# language: zh-TW\n功能: 門\n/u) } })
+			expect((await tool(readerClient, 'get_derived_scenarios', { at: { changeSetId }, lifecycleId, compact: true, language: 'zh-TW' })).body).toMatchObject({ compact: true, cases: 2, file: { content: expect.stringMatching(/^# language: zh-TW\n功能: 門\n/u) } })
 			// 分頁、不附檔案（24 §1：考慮上下文大小）。
-			const firstPage = await tool(readerClient, 'get_derived_scenarios', { changeSetId, lifecycleId, limit: 2, includeFile: false })
+			const firstPage = await tool(readerClient, 'get_derived_scenarios', { at: { changeSetId }, lifecycleId, limit: 2, includeFile: false })
 			expect(firstPage.body).toMatchObject({ cases: 3, file: null, nextCursor: expect.any(String) })
 			expect(firstPage.body.scenarios.map((scenario: Json) => scenario.id)).toEqual(derived.body.scenarios.slice(0, 2).map((scenario: Json) => scenario.id))
-			const lastPage = await tool(readerClient, 'get_derived_scenarios', { changeSetId, lifecycleId, limit: 2, cursor: firstPage.body.nextCursor })
+			const lastPage = await tool(readerClient, 'get_derived_scenarios', { at: { changeSetId }, lifecycleId, limit: 2, cursor: firstPage.body.nextCursor })
 			expect(lastPage.body.scenarios.map((scenario: Json) => scenario.id)).toEqual([derived.body.scenarios[2].id])
 			expect(lastPage.body.nextCursor).toBeUndefined()
-			expect(await tool(readerClient, 'get_derived_scenarios', { changeSetId, lifecycleId, limit: 0 })).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
-			expect(await tool(readerClient, 'get_derived_scenarios', { changeSetId, lifecycleId: generateUuidV7() })).toMatchObject({ isError: true, body: { code: 'gherkin.node_not_found' } })
-			expect(await tool(readerClient, 'get_derived_scenarios', { changeSetId, lifecycleId, coverage: 'edges' })).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
+			expect(await tool(readerClient, 'get_derived_scenarios', { at: { changeSetId }, lifecycleId, limit: 0 })).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
+			expect(await tool(readerClient, 'get_derived_scenarios', { at: { changeSetId }, lifecycleId: generateUuidV7() })).toMatchObject({ isError: true, body: { code: 'gherkin.node_not_found' } })
+			expect(await tool(readerClient, 'get_derived_scenarios', { at: { changeSetId }, lifecycleId, coverage: 'edges' })).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
 
-			expect(await tool(readerClient, 'replay_event_path', { changeSetId, lifecycleId, events: ['open', 'close'] })).toMatchObject({ isError: false, body: { lifecycle: { id: lifecycleId }, status: 'walked', reached: ['closed'], findings: [] } })
+			expect(await tool(readerClient, 'replay_event_path', { at: { changeSetId }, lifecycleId, events: ['open', 'close'] })).toMatchObject({ isError: false, body: { lifecycle: { id: lifecycleId }, status: 'walked', reached: ['closed'], findings: [] } })
 			// 事件寫 key 或元素 ID 都可以；輸出的事件帶 `{ id, key }`（D342）。
-			expect(await tool(readerClient, 'replay_event_path', { changeSetId, lifecycleId, events: [ev('open'), 'close'] })).toMatchObject({ isError: false, body: { status: 'walked', reached: ['closed'] } })
-			expect(await tool(readerClient, 'replay_event_path', { changeSetId, lifecycleId, events: ['close'] })).toMatchObject({ isError: false, body: { status: 'blocked', blocked: { step: 0, event: ref('close'), at: ['closed'], enabled: expect.arrayContaining([ref('knock'), ref('open')]) } } })
-			expect(await tool(readerClient, 'replay_event_path', { changeSetId, lifecycleId, events: ['x'.repeat(201)] })).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
-			expect(await tool(readerClient, 'replay_event_path', { changeSetId, lifecycleId, events: [] })).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
+			expect(await tool(readerClient, 'replay_event_path', { at: { changeSetId }, lifecycleId, events: [ev('open'), 'close'] })).toMatchObject({ isError: false, body: { status: 'walked', reached: ['closed'] } })
+			expect(await tool(readerClient, 'replay_event_path', { at: { changeSetId }, lifecycleId, events: ['close'] })).toMatchObject({ isError: false, body: { status: 'blocked', blocked: { step: 0, event: ref('close'), at: ['closed'], enabled: expect.arrayContaining([ref('knock'), ref('open')]) } } })
+			expect(await tool(readerClient, 'replay_event_path', { at: { changeSetId }, lifecycleId, events: ['x'.repeat(201)] })).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
+			expect(await tool(readerClient, 'replay_event_path', { at: { changeSetId }, lifecycleId, events: [] })).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
 			// 11 §7.5：不儲存，讀取不產生寫入。
 			expect((await tool(readerClient, 'get_change_set', { changeSetId })).body.changeSet.writeSequence).toBe(before)
 			await tool(client, 'abandon_change_set', { changeSetId })
@@ -1029,11 +1029,11 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			] })
 			expect(written, JSON.stringify(written.body)).toMatchObject({ isError: false, body: { written: true, validation: [] } })
 			const featureId = written.body.aliases['tmp:f'] as string
-			const read = await tool(semanticClient, 'get_topic', { changeSetId, topicId })
+			const read = await tool(semanticClient, 'get_topic', { at: { changeSetId }, topicId })
 			expect(read.body).toMatchObject({ topic: { id: topicId, summary: '收藏常用的專案', links: ['https://example.com/research'] }, derivedBy: [{ kind: 'feature', id: featureId, path: '/derivedFrom/0' }] })
 			const archived = await tool(client, 'update_topic', { changeSetId, topicId, expectedRevision: read.body.topic.revision, status: 'archived', summary: null })
 			expect(archived, JSON.stringify(archived.body)).toMatchObject({ isError: false, body: { topic: { status: 'archived' } } })
-			expect((await tool(client, 'list_topics', { changeSetId, status: 'active' })).body.topics).toEqual([])
+			expect((await tool(client, 'list_topics', { at: { changeSetId }, status: 'active' })).body.topics).toEqual([])
 			// D147：改主題不讓 derivedFrom 它的 Feature 受影響，主題本身也不出現在受影響的清單裡。
 			const impact = await tool(semanticClient, 'get_impact', { changeSetId, refs: [topicId] })
 			expect(impact, JSON.stringify(impact.body)).toMatchObject({ isError: false, body: { affected: [], totalAffected: 0 } })
