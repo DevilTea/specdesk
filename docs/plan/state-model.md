@@ -2,7 +2,7 @@
 
 [← RFC 索引](../rfc/README.md)
 
-- 狀態：4a (1)、(2) 做完；4a (3) 的引擎做到好幾個主體一起走狀態、回答四種主張，還沒有接上產品，`claims` 照舊寫不進去；`fresh` 用完的完整規則、「編號當成不會重複」（D559）、先少放資料（D558）、合成的 Lifecycle、文字的 `pattern`、診斷、對照和開放寫入還沒做。4b、4c 還沒開始。語意在 [17 狀態模型](../rfc/domains/17-state-model.md)，決定是 D501–D503、D553–D564、D566、D567、D569–D576、D584；設計過程和驗算在 [research/state-model](../rfc/research/state-model.md)。
+- 狀態：4a (1)、(2) 做完；4a (3) 的引擎做到好幾個主體一起走狀態、回答四種主張，還沒有接上產品，`claims` 照舊寫不進去；`fresh` 用完的完整規則、「編號當成不會重複」（D559）、先少放資料（D558）、合成的 Lifecycle、文字的 `pattern`、`recoverability` 放大一次找反例（D585 (3)）、診斷、對照和開放寫入還沒做。4b、4c 還沒開始。語意在 [17 狀態模型](../rfc/domains/17-state-model.md)，決定是 D501–D503、D553–D564、D566、D567、D569–D576、D584、D585；設計過程和驗算在 [research/state-model](../rfc/research/state-model.md)。
 - 排在哪裡：[phase-1.md](phase-1.md)「補格式」的組 4，0.2.0 出版之後先做（D532）。
 - §4 的格式細節 2026-12-27 定案（D563），可以開工。
 - 遇到 17 章沒寫或寫得不清楚的，先改 17 章再實作（AGENTS.md「權威來源」）。
