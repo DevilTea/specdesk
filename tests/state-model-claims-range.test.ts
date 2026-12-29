@@ -176,6 +176,48 @@ describe('被擋的一步會翻面，但是同一個方向看過了（D584 (1)�
 		expect(await ask(listed, steady)).toMatch(/^fails (add[123]:done ){3}bad:done$/u)
 	})
 
+	it('這個方向的翻面沒有在別處看過的，不放大：做完主張還成立也一樣', async () => {
+		// `a` 變成 1 的只有 `up`，要 `m` 是 2 才做得到，做完 `m` 超出檢查的範圍；那時 `safe` 是 true，主張沒有錯。
+		const spec = [number('a', 0), number('m', 0), number('w', 0), flag('safe'), ...enter, ...does('minc', { m: plus('m', 1) }), ...does('winc', { w: plus('w', 1) }, { when: cmp('lt', n('w'), int(1)) }),
+			...does('up', { a: plus('a', 1), m: plus('m', 1) }, { when: all(yes(n('safe')), cmp('eq', n('w'), int(1)), cmp('eq', n('m'), plus('w', n('w')))) })]
+		expect(await ask(spec, any(yes(n('safe')), cmp('lte', n('a'), int(0))))).toBe('undecided threshold_not_reached(m assert#1)')
+	})
+
+	/** 安全和不安全的兩支寫在同一個操作裡：照操作和結果看，分不出放大之後看到的是哪一支。反例是 `winc`、三次 `minc`、`inc`。 */
+	const merged = () => {
+		const zero = cmp('lte', n('a'), int(0))
+		const [once, thrice] = [cmp('eq', n('w'), int(1)), cmp('eq', n('m'), int(3))]
+		const spec = [number('a', 0), number('m', 0), number('w', 0), flag('safe'), ...enter, ...does('minc', { m: plus('m', 1) }), ...does('winc', { w: plus('w', 1) }, { when: cmp('lt', n('w'), int(1)) }),
+			...does('inc', { a: plus('a', 1), m: plus('m', 1) }, { when: any(all(yes(n('safe')), zero), all(once, cmp('eq', n('m'), plus('w', plus('w', n('w')))), not(yes(n('safe'))))) })]
+		return { spec, right: any(yes(n('safe')), zero), once, thrice }
+	}
+	const claimed = async (spec: readonly SemanticOperation[], claim: Json) => {
+		const space = await claimSpace(cleanup, spec, { c: claim })
+		return space.ask('c')
+	}
+
+	it('被限定擋住的一步，做完主張就不成立：不說成立', async () => {
+		const { spec, right } = merged()
+		expect(await ask(spec, right)).toBe('undecided threshold_not_reached(m)')
+		// 主張沒有拿數字比較，沒有門檻可看；放大一次就找得到反例。
+		const plain = [number('m', 0), number('w', 0), flag('g'), ...does('minc', { m: plus('m', 1) }), ...does('winc', { w: plus('w', 1) }, { when: cmp('lt', n('w'), int(1)) }), ...does('bad', { g: TRUE, m: plus('m', 1) }, { when: all(cmp('eq', n('w'), int(1)), cmp('eq', n('m'), plus('w', n('w')))) })]
+		expect((await ask(plain, off)).split(' ').sort()).toEqual(['fails', 'bad:done', 'minc:done', 'minc:done', 'winc:done'].sort())
+	})
+
+	it('`absence`：在看的時候，被擋的一步做完 `never` 就成立，也不說成立；沒有在看的不算', async () => {
+		const { spec, right, once, thrice } = merged()
+		const start = all(once, cmp('eq', n('m'), int(0)))
+		expect(await claimed(spec, { kind: 'absence', after: start, never: not(right) })).toBe('undecided threshold_not_reached(m)')
+		// 做完那一刻才開始看，`never` 當下就成立。
+		expect(await claimed(spec, { kind: 'absence', after: all(once, cmp('gte', n('a'), int(1))), never: not(right) })).toBe('undecided threshold_not_reached(m)')
+		expect(await claimed(spec, { kind: 'absence', after: start, until: thrice, never: not(right) })).toBe('holds')
+	})
+
+	it('`reachability`：被擋的一步做完就到得了目標，不說走不到', async () => {
+		const { spec, right } = merged()
+		expect(await ask(spec, not(right), 'reachability')).toBe('undecided not_found_in_range(inc done m), not_found_in_range(minc done m)')
+	})
+
 	it('數字的上下限：一樣放大一次', async () => {
 		expect((await ask(counted(not(yes(n('safe')))), steady)).split(' ').sort()).toEqual(['fails', 'down:done', 'down:done', 'inc:done', 'zed:done'].sort())
 		expect(await ask(counted(all(yes(n('safe')), cmp('lte', n('a'), int(5)))), steady)).toBe('holds')

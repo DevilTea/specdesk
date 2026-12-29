@@ -29,6 +29,8 @@ export type Thresholds = Readonly<{
 	missed: (starts: Starts) => readonly Missed[]
 	/** 放大重走之後（D584 (1)）：這幾個比較，有哪個操作的結果會讓它翻面，卻只在被放大過的限定擋住的一步看得到。 */
 	stuck: (starts: Starts, again: readonly Missed[], larger: ReadonlySet<string>) => readonly Missed[]
+	/** 被擋的一步：擋住它的限定，和做完之後各會是多少。 */
+	stopped: (step: Blocked) => Stopped
 	/** 起點是哪一組：`fixed` 和沒寫的起始值。 */
 	groupOf: (state: State) => string
 }>
@@ -40,8 +42,9 @@ export type Stopped = ReadonlyMap<string, readonly Rational[]>
 /**
  * `by` 是擋下來的限定。`again` 是同一個方向的翻面在沒被擋的一步看過：放大一次重走，沒有反例就算數（D584 (1)）。
  * `steps` 是每一步各被哪幾個限定擋住：同一步的要一起放大，而且要放得下做完的樣子，不然還是走不過去。
+ * `wrong` 是那一步做完主張就不成立（`beyond.ts`）：重走不管看到什麼，都不說成立。
  */
-export type Missed = Readonly<{ reason: Reason; by: readonly string[]; again: boolean; steps: readonly Stopped[]; index?: number }>
+export type Missed = Readonly<{ reason: Reason; by: readonly string[]; again: boolean; steps: readonly Stopped[]; index?: number; wrong?: true }>
 
 type Probe = Readonly<{
 	comparison: Comparison
@@ -132,6 +135,7 @@ export function thresholdsOf(world: ExpressionWorld, facts: Facts, relevant: Rel
 	}
 	const reasonAt = (index: number, by: Iterable<string>): Reason => ({ code: 'threshold_not_reached', comparison: placeOf(facts, index), nouns: [...by].sort() })
 	return {
+		stopped,
 		groupOf: state => textOf(rigid.map(noun => state.nouns.get(noun))),
 		watch: (state, key, { to, made, blocked }, view) => {
 			if (probes.length === 0) return

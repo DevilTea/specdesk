@@ -53,7 +53,8 @@ export function randomClaims({ pick, n: roll, chance }: Rng, count = 6): RandomS
 	if (chance(0.5)) sys.b = roll(2)
 	const outside = chance(0.25) ? pick(['fixed', 'free'] as const) : undefined
 	if (outside) sys.k = 0
-	/** 「`g`，或 `a` 不超過起始值」：`calm` 在 `g` 那一支翻面，`jump` 在另一支翻面，而且把 `b` 直接設成別的數的倍數，常常超出檢查的範圍（D584 (1)）。 */
+	/** 「`g`，或 `a` 不超過起始值」：`calm` 在 `g` 那一支翻面，`jump` 在另一支翻面，而且把 `b` 直接設成別的數的倍數，常常超出檢查的範圍（D584 (1)）。
+	 * 有時兩支寫在同一個 `jump` 裡；有時 `b` 放大之後那一支才做得到，做完又超出 `b`。 */
 	const jumps = kind === 'none' && chance(0.3)
 	if (jumps) {
 		Object.assign(sys, { g: false, b: 0, c: 0 })
@@ -204,12 +205,24 @@ export function randomClaims({ pick, n: roll, chance }: Rng, count = 6): RandomS
 		const op = (key: string, done: readonly Change[], when?: Holds, params: readonly string[] = []): Op => ({ key, params, when, done, refused: [], creates: false, touches: false, fresh: false })
 		const [compare, least] = [pick(['gt', 'gte']), 3 + roll(2)]
 		const q: Amount = { json: n('q'), value: ({ given }) => given.q as number, mine: false }
-		ops.splice(roll(2), ops.length,
-			op('enter', [{ name: 'g', to: { json: lit('boolean', true), value: () => true, ...free } }]),
-			op('calm', [inc('a', 1)], { json: all(flagged.json, calm.json), value: scope => flagged.value(scope) && calm.value(scope), ...free }),
-			op('up', [inc('b', 1 + roll(2))]),
-			chance(0.6) ? op('put', [{ name: 'c', to: tripled(q) }], undefined, ['q']) : op('put', [inc('c', 2 + roll(3))]),
-			op('jump', [inc('a', 1), { name: 'b', to: tripled(read('c')) }], { json: all(not(flagged.json), cmp(compare, n('c'), int(least)), cmp('gte', n('b'), int(0))), value: scope => !flagged.value(scope) && COMPARE[compare]!(scope.world.sys.c as number, least) && (scope.world.sys.b as number) >= 0, ...free }))
+		const both = (left: Holds, right: Holds): Holds => ({ json: all(left.json, right.json), value: scope => left.value(scope) && right.value(scope), ...free })
+		const either = (left: Holds, right: Holds): Holds => ({ json: any(left.json, right.json), value: scope => left.value(scope) || right.value(scope), ...free })
+		const compared = (how: string, left: Amount, right: Amount): Holds => ({ json: cmp(how, left.json, right.json), value: scope => COMPARE[how]!(left.value(scope), right.value(scope)), ...free })
+		const enter = op('enter', [{ name: 'g', to: { json: lit('boolean', true), value: () => true, ...free } }])
+		const [safe, unsafe]: readonly [Holds, Holds] = [both(flagged, calm), { json: not(flagged.json), value: scope => !flagged.value(scope), ...free }]
+		const shape = roll(3)
+		if (shape === 2) {
+			const other = both(both(unsafe, compared('eq', read('c'), literal(1))), compared(pick(['eq', 'gte']), read('b'), tripled(read('c'))))
+			ops.splice(roll(2), ops.length, enter, op('up', [inc('b', 1)]), op('put', [inc('c', 1)], compared('lt', read('c'), literal(1))), op('jump', [inc('a', 1), inc('b', 1)], either(safe, other)))
+		}
+		else {
+			const other = both(both(unsafe, compared(compare, read('c'), literal(least))), compared('gte', read('b'), literal(0)))
+			ops.splice(roll(2), ops.length, enter,
+				...shape === 0 ? [op('calm', [inc('a', 1)], safe)] : [],
+				op('up', [inc('b', 1 + roll(2))]),
+				chance(0.6) ? op('put', [{ name: 'c', to: tripled(q) }], undefined, ['q']) : op('put', [inc('c', 2 + roll(3))]),
+				op('jump', [inc('a', 1), { name: 'b', to: tripled(read('c')) }], shape === 0 ? other : either(safe, other)))
+		}
 	}
 	if (kind !== 'none') {
 		const when = chance(0.5) ? condition(false) : undefined
