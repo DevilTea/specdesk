@@ -35,7 +35,7 @@ import { createSpecSourceReader, type SpecAt, type SpecSourceOptions } from './s
 export type ContentReader = Pick<ChangeSetReader, 'origin' | 'collection' | 'assets' | 'snapshot' | 'derivedIndex' | 'headIndex'>
 
 /**
- * 讀取的來源：字串是變更集 ID（HTTP 路徑上的變更集，和 MCP 舊的頂層 `changeSetId`），物件是 `at`。
+ * 讀取的來源：字串是變更集 ID（HTTP 路徑上的變更集），物件是 `at`（MCP）。
  */
 export type ContentAt = string | SpecAt
 

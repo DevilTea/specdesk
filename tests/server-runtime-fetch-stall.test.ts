@@ -41,7 +41,7 @@ const releases: (() => void)[] = []
 
 async function seed(workspace: string): Promise<void> {
 	for (const directory of ['features', 'rules', 'scenarios']) await mkdir(join(workspace, 'semantic', directory), { recursive: true })
-	await writeFile(join(workspace, 'semantic', 'features', `${FEATURE}.json`), resourceJsonBytes({ id: FEATURE, title: '收藏', summary: '收藏專案' }))
+	await writeFile(join(workspace, 'semantic', 'features', `${FEATURE}.json`), resourceJsonBytes({ id: FEATURE, title: '收藏', summary: '收藏專案', rank: 'a0' }))
 	await writeFile(join(workspace, 'semantic', 'rules', `${RULE}.json`), resourceJsonBytes({ id: RULE, parent: FEATURE, rank: 'a0', statement: [{ text: '收藏最多 50 個' }] }))
 	await writeFile(join(workspace, 'semantic', 'scenarios', `${SCENARIO}.json`), resourceJsonBytes({ id: SCENARIO, title: '收藏', given: [], when: [{ text: [{ text: '收藏' }] }], then: [{ text: [{ text: '看到' }] }], demonstrates: [RULE] }))
 }

@@ -9,7 +9,7 @@ import { normalizeFragments, stripOutputFields, type Fragment } from './fragment
 import { INITIAL_FIELD, normalizeInitial } from './noun-state'
 import { normalizeStoredNounType, type StoredNounType } from './noun-type'
 import { withDefaultLists, type OperationInput } from './operation'
-import { compareRules, rankBetween } from './rule-rank'
+import { compareRules, isRank, rankBetween } from './rule-rank'
 import {
 	mapFragmentSlots,
 	FEATURE_CHAPTER_FIELD,
@@ -39,10 +39,10 @@ import {
  *   排序前的位置。
  */
 
-/** 寫入的內容：和儲存的格式相同；Rule 不寫 `rank`、改寫時可以省略 `parent`，`uiNotNeeded`、`normalizationNotNeeded` 可以是 `false`。 */
+/** 寫入的內容：和儲存的格式相同；Rule 和 Feature 不寫 `rank`、Rule 改寫時可以省略 `parent`，`uiNotNeeded`、`normalizationNotNeeded` 可以是 `false`。 */
 export type SemanticInput = Readonly<{
 	story: SemanticData['story']
-	feature: SemanticData['feature']
+	feature: Omit<SemanticData['feature'], 'rank'> & Readonly<{ rank?: string }>
 	rule: Omit<SemanticData['rule'], 'parent' | 'rank' | 'uiNotNeeded' | 'normalizationNotNeeded'> & Readonly<{ parent?: string; rank?: string; uiNotNeeded?: boolean; normalizationNotNeeded?: boolean }>
 	scenario: Omit<SemanticData['scenario'], 'given'> & Readonly<{ given?: SemanticData['scenario']['given'] }>
 	noun: SemanticData['noun']
@@ -57,7 +57,8 @@ export type SemanticWriteResult<Kind extends SemanticResourceKind> =
 	| Extract<ResourceWriteResult, { ok: false }>
 
 /**
- * 建立一個語意節點；ID 由工具配發。Rule 加在同一個 Feature（`parent`）最後（不看已軟刪除的 Rule）。內容不合法時丟出
+ * 建立一個語意節點；ID 由工具配發。Rule 加在同一個 Feature（`parent`）最後、Feature 加在所有 Feature 最後（都不看
+ * 已軟刪除的），所以不論屬於哪一章都在那一組的最後（D460）。內容不合法時丟出
  * {@link SemanticValidationError}。
  */
 export async function createSemanticNode<Kind extends SemanticResourceKind>(engine: FileNativePersistence, kind: Kind, input: SemanticInput[Kind]): Promise<Readonly<{ id: string; revision: ResourceRevision; data: SemanticData[Kind] }>> {
@@ -65,8 +66,12 @@ export async function createSemanticNode<Kind extends SemanticResourceKind>(engi
 	const parent = isRecord(input) ? (input as Readonly<Record<string, unknown>>)[RULE_PARENT_FIELD] : undefined
 	if (kind === 'rule' && typeof parent === 'string') {
 		const siblings = await rulesOf(engine, parent)
-		rank = rankBetween(siblings.at(-1)?.data.rank, undefined)
+		rank = rankAfter(siblings.at(-1))
 		if (rank === undefined) throw new SemanticValidationError('The Rule cannot be appended without reassigning the order keys of its siblings.', [{ code: 'semantic.rank_exhausted', path: '', message: 'The order keys of this Feature\'s Rules need to be reassigned; add the Rule with the batch write (write_semantic_nodes), which does that (11 §2).' }])
+	}
+	if (kind === 'feature') {
+		rank = rankAfter((await readableNodes(engine, 'feature')).filter(item => !item.deleted).sort((a, b) => compareRules({ id: a.id, rank: a.data.rank }, { id: b.id, rank: b.data.rank })).at(-1))
+		if (rank === undefined) throw new SemanticValidationError('The Feature cannot be appended without reassigning the order keys of the others.', [{ code: 'semantic.rank_exhausted', path: '', message: 'The order keys of the Features need to be reassigned; add the Feature with the batch write (write_semantic_nodes), which does that (11 §6, D460).' }])
 	}
 	const prepared = prepare(kind, input, undefined, rank === undefined ? {} : { rank })
 	const created = await prepared.write(() => engine.collection(kind).create(prepared.data))
@@ -138,11 +143,21 @@ export async function rulesOf(source: SemanticSource, featureId: string, options
 }
 
 /** 所有讀得懂的 Rule（包括已軟刪除的），依 ID 排序；讀不懂的檔案略過。 */
-export async function readableRules(source: SemanticSource): Promise<readonly SemanticNodeRead<'rule'>[]> {
-	const result: SemanticNodeRead<'rule'>[] = []
-	for (const id of await source.collection('rule').ids()) {
-		let read: SemanticNodeRead<'rule'> | undefined
-		try { read = await readSemanticNode(source, 'rule', id) }
+export function readableRules(source: SemanticSource): Promise<readonly SemanticNodeRead<'rule'>[]> {
+	return readableNodes(source, 'rule')
+}
+
+/** 排在 `last` 後面的鍵；`last` 存在但沒有合法的鍵時是 undefined（要重新配發，交給批次寫入），不能當成沒有兄弟。 */
+function rankAfter(last: Readonly<{ data: Readonly<{ rank: unknown }> }> | undefined): string | undefined {
+	if (last === undefined) return rankBetween(undefined, undefined)
+	return isRank(last.data.rank) ? rankBetween(last.data.rank, undefined) : undefined
+}
+
+async function readableNodes<Kind extends SemanticResourceKind>(source: SemanticSource, kind: Kind): Promise<readonly SemanticNodeRead<Kind>[]> {
+	const result: SemanticNodeRead<Kind>[] = []
+	for (const id of await source.collection(kind).ids()) {
+		let read: SemanticNodeRead<Kind> | undefined
+		try { read = await readSemanticNode(source, kind, id) }
 		catch (error) {
 			if (error instanceof PersistenceError) continue
 			throw error

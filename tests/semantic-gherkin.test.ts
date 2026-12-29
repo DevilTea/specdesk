@@ -268,7 +268,7 @@ describe('Gherkin export from content changed outside specdesk', () => {
 	const scenario = (id: string, data: Record<string, unknown> = {}) => stored(id, { title: 'S', given: [], when: [{ text: [{ text: 'a' }] }], then: [{ text: [{ text: 'b' }] }], demonstrates: [featureId], ...data })
 	const unreadable = (id: string): Entry => ({ id, unreadable: true })
 	/** 一個假的資料來源：`ids` 照給的順序列出，讀到 `unreadable` 時丟出儲存引擎的錯誤。 */
-	const source = (scenarios: readonly Entry[], feature: StoredResource = stored(featureId, { title: 'F', summary: 'S' }), others: Readonly<Record<string, readonly Entry[]>> = {}): GherkinSource => {
+	const source = (scenarios: readonly Entry[], feature: StoredResource = stored(featureId, { title: 'F', summary: 'S', rank: 'a0' }), others: Readonly<Record<string, readonly Entry[]>> = {}): GherkinSource => {
 		const all: Record<string, readonly Entry[]> = { ...others, feature: [feature, ...(others.feature ?? [])], scenario: scenarios }
 		return {
 			collection: kind => ({
@@ -336,15 +336,15 @@ describe('Gherkin export from content changed outside specdesk', () => {
 	})
 
 	it('refuses the export when the scope itself is not valid or cannot be read, or a collection cannot be listed', async () => {
-		expect(await refusal(exportGherkin(source([], stored(featureId, { summary: 'S' })), { id: featureId }))).toMatchObject({ code: 'gherkin.invalid_source', diagnostics: [expect.objectContaining({ code: 'semantic.required', path: '/title' })] })
+		expect(await refusal(exportGherkin(source([], stored(featureId, { summary: 'S', rank: 'a0' })), { id: featureId }))).toMatchObject({ code: 'gherkin.invalid_source', diagnostics: [expect.objectContaining({ code: 'semantic.required', path: '/title' })] })
 		// 寫入時就拒絕多行的 title（D253）；繞過服務改成多行的檔案匯出時一樣不通過，Feature: 標頭不會斷成兩行。
 		for (const title of ['第一行\n第二行', 'A B']) {
-			expect(await refusal(exportGherkin(source([], stored(featureId, { title, summary: 'S' })), { id: featureId })), JSON.stringify(title))
+			expect(await refusal(exportGherkin(source([], stored(featureId, { title, summary: 'S', rank: 'a0' })), { id: featureId })), JSON.stringify(title))
 				.toMatchObject({ code: 'gherkin.invalid_source', diagnostics: [expect.objectContaining({ code: 'semantic.invalid_value', path: '/title' })] })
 		}
 		const ownerUnreadable: GherkinSource = { collection: () => ({ ids: async () => [], read: async () => { throw new PersistenceError('persistence.invalid_resource', 'not JSON') } }) }
 		expect(await refusal(exportGherkin(ownerUnreadable, { id: featureId }))).toMatchObject({ code: 'gherkin.invalid_source', diagnostics: [expect.objectContaining({ code: 'persistence.invalid_resource' })] })
-		const unlisted: GherkinSource = { collection: kind => ({ ids: async () => { throw new PersistenceError('persistence.invalid_resource', 'cannot list') }, read: async id => (kind === 'feature' && id === featureId ? stored(featureId, { title: 'F', summary: 'S' }) : undefined) }) }
+		const unlisted: GherkinSource = { collection: kind => ({ ids: async () => { throw new PersistenceError('persistence.invalid_resource', 'cannot list') }, read: async id => (kind === 'feature' && id === featureId ? stored(featureId, { title: 'F', summary: 'S', rank: 'a0' }) : undefined) }) }
 		expect(await refusal(exportGherkin(unlisted, { id: featureId }))).toMatchObject({ code: 'gherkin.invalid_source' })
 	})
 

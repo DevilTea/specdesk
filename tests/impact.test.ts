@@ -632,7 +632,7 @@ describe('details of node digests (18 §2.1, D281, D321, D152)', { timeout: HEAV
 		const [duplicate, deletedFeature, ruleOfDeleted] = [newId(), newId(), newId()]
 		await writeRaw(root, `semantic/rules/${duplicate}.json`, { id: duplicate, parent: written.aliases['tmp:f'], rank: 'a8', statement: [{ text: '一份' }] })
 		await writeRaw(root, `semantic/stories/${duplicate}.json`, { id: duplicate, title: 'S', actor: 'A', goal: 'G', value: 'V', motivates: [written.aliases['tmp:f']] })
-		await writeRaw(root, `semantic/features/${deletedFeature}.json`, { id: deletedFeature, title: 'H', summary: 's', deleted: true })
+		await writeRaw(root, `semantic/features/${deletedFeature}.json`, { id: deletedFeature, title: 'H', summary: 's', rank: 'a0', deleted: true })
 		await writeRaw(root, `semantic/rules/${ruleOfDeleted}.json`, { id: ruleOfDeleted, parent: deletedFeature, rank: 'a2', statement: [{ text: '跟著刪除' }] })
 		const index = await indexAt(repo, commit(repo, 'nodes of every kind'))
 		const pins = pinDigests(index, PRODUCT_IMPACT_POLICY)

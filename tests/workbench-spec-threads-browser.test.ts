@@ -277,7 +277,7 @@ describe('pins on the nodes under “What changed” on the change set page (D44
 		const created = await api('POST', `/api/projects/${slug}/change-sets`, { title: 'Door wording' })
 		expect(created.status, await created.clone().text()).toBe(201)
 		const changeSetId = (await created.json() as { changeSet: { id: string } }).changeSet.id
-		const read = await mcp('get_semantic_node', { changeSetId, id: ids.r1 })
+		const read = await mcp('get_semantic_node', { at: { changeSetId }, id: ids.r1 })
 		await mcp('write_semantic_nodes', { changeSetId, operations: [{ op: 'update', id: ids.r1, data: { ...read.node.data, statement: '只有住戶和房客能開門。' } }], expectedRevisions: { [ids.r1!]: read.resource.revision } })
 		// 三串：main 上的（不屬於這個變更集，不算）、這個變更集上錨定在 r1 的（算進 pin）、錨定在變更集上的（在右欄）。
 		const open = async (body: Record<string, unknown>) => {
@@ -490,7 +490,7 @@ describe('the kind of Decision when resolving a thread on a node (Issue #264; 11
 			await page.getByText('Some other check refused this.', { exact: true }).first().waitFor({ timeout: 15_000 })
 			expect(await item.locator('[data-thread-decision-refusal]').count()).toBe(0)
 			// 挑了之後，Agent 在這個變更集把那一列改對了：那個版本已經沒有這個矛盾。
-			const read = await mcp('get_semantic_node', { changeSetId, id: ids.s3 })
+			const read = await mcp('get_semantic_node', { at: { changeSetId }, id: ids.s3 })
 			const data = structuredClone(read.node.data) as { examples: { rows: { title: string; expect: Record<string, string> }[] } }
 			data.examples.rows.find(row => row.title === '訪客')!.expect['access.allowed'] = 'no'
 			await mcp('write_semantic_nodes', { changeSetId, operations: [{ op: 'update', id: ids.s3, data }], expectedRevisions: { [ids.s3!]: read.resource.revision } })

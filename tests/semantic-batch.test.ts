@@ -581,13 +581,13 @@ describe('focused reads (P1-03; 24 §1, D58)', () => {
 		const stored = (await readSemanticNode(engine, 'rule', g.a1))!
 		expect(rule).toEqual({ node: { kind: 'rule', id: g.a1, deleted: false, data: stored.data, statementText: 'A1' }, resource: { kind: 'rule', id: g.a1, revision: stored.revision, deleted: false, title: 'A1' }, diagnostics: [], unmarkedNumbers: [{ fragment: 0, numbers: [{ start: 1, text: '1' }] }] })
 		const feature = (await nodeById(engine, g.a.id))!
-		expect(feature.node.data).toEqual({ title: 'A', summary: 'a' })
+		expect(feature.node.data).toEqual({ title: 'A', summary: 'a', rank: g.a.data.rank })
 		expect(feature.rules).toEqual([{ id: g.a1, revision: stored.revision, rank: stored.data.rank, statement: 'A1' }])
 		expect((await readSemanticNodeById(engine, g.a.id, { includeDeletedRules: true })).view!.rules!.map(item => [item.id, item.deleted])).toEqual([[g.a1, undefined], [g.a2, true]])
 		expect(await nodeById(engine, missingId())).toBeUndefined()
 		const outline = await semanticOutline(engine)
 		expect(outline.entries.map(entry => entry.id)).toEqual([g.a.id])
-		expect(outline.entries[0]).toEqual({ kind: 'feature', id: g.a.id, revision: (await readSemanticNode(engine, 'feature', g.a.id))!.revision, title: 'A', rules: [{ id: g.a1, revision: stored.revision, rank: stored.data.rank, statement: 'A1' }] })
+		expect(outline.entries[0]).toEqual({ kind: 'feature', id: g.a.id, revision: (await readSemanticNode(engine, 'feature', g.a.id))!.revision, title: 'A', rank: g.a.data.rank, rules: [{ id: g.a1, revision: stored.revision, rank: stored.data.rank, statement: 'A1' }] })
 		const all = await semanticOutline(engine, { includeDeleted: true })
 		expect(all.entries.map(entry => entry.id)).toEqual([g.a.id, g.b.id])
 		expect(all.entries[0]!.rules!.map(item => [item.id, item.deleted])).toEqual([[g.a1, undefined], [g.a2, true]])

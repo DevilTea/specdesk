@@ -24,13 +24,13 @@ const id = z.string().min(1).max(100)
 
 /**
  * 來源 `at` 的形狀（D84：`{ branch }` 或 `{ changeSetId }`，二擇一、沒有預設值），交接、語意規格畫面和 MCP 讀內容的工具（Issue #265）共用；
- * 各自只換說明文字。
+ * 各自換說明文字；`missing` 是沒有給來源時的訊息。
  */
-export function specAtSchema(describe: Readonly<{ branch: string; changeSetId: string }>) {
+export function specAtSchema(describe: Readonly<{ branch: string; changeSetId: string }>, missing?: string) {
 	return z.union([
 		z.object({ branch: z.string().min(1).max(255).describe(describe.branch) }).strict(),
 		z.object({ changeSetId: id.describe(describe.changeSetId) }).strict(),
-	])
+	], { error: issue => issue.input === undefined ? missing : undefined })
 }
 
 export const handoffAtSchema = specAtSchema({
