@@ -241,13 +241,16 @@
 - **衝突自己解除**：衝突的兩邊後來變成一樣時，下一次同步就解除，核准不變。
 - **看不到專案的人**刪除專案或指派專案管理時，回「找不到專案」，和其他動作相同。
 
-**變嚴的地方**（已經存著的內容照樣打得開、改得了。用 `specdesk-spec` 的唯讀複本比過，都沒有不合的）
+**變嚴的地方**
+
+已經存著的內容照樣打得開，但是 `main` 上只要有一處不合，**整個專案的變更集都不能 merge**，包括無關的，要在同一個變更集全部修好。超過 16 層和代號只差大小寫的，要在同一次寫入就改掉：只改別的欄位會被拒絕，刪除節點也不能解除。升級後先開一個變更集跑一次檢查，看有沒有標 `preExisting` 的 error。用 `specdesk-spec` 的唯讀複本比過，都沒有不合的。
 
 | 會看到 | 原因和做法 |
 | --- | --- |
-| 資料超過 16 層 | 最外面的清單現在也算一層。直接寫超過時拒絕寫入，沿用別的名詞才超過的擋 merge |
+| `semantic.noun_type_invalid`、`noun.field_noun_limit` | 資料超過 16 層，最外面的清單現在也算一層。直接寫超過時拒絕寫入，已經存著的和沿用別的名詞才超過的擋 merge |
 | `expression.composition_invalid` | 兩份不同清單的識別值放在一起算。擋 merge；訊息寫了真的要當文字比時怎麼寫 |
-| `semantic.element_id_duplicate` | 操作結果的 ID 和別的元素重複，現在看整個 Workspace。拒絕寫入 |
+| `semantic.element_id_duplicate` | 操作結果的 ID 和別的元素重複。現在寫入時就看整個 Workspace，直接拒絕；以前到檢查才報 |
+| `semantic.expression_invalid`（訊息有 `NAME_INVALID`） | 巢狀的逐筆運算裡，兩層替每一筆取的代號（`as`）只差大小寫。拒絕寫入，已經存著的擋 merge；改成不同的名字 |
 | `operation.param_computed` | 由公式算出來的名詞不能當參數。擋 merge |
 | `anchor.operation_reads_triggered_state`、`anchor.operation_reads_created_state` 出現在決策表的欄 | 決定結果的決策表，讀了這個操作自己會改到的狀態。擋 merge。條件反過來放寬了：讀不會被這個操作改到的狀態，現在可以 |
 
@@ -262,24 +265,25 @@
 | 用到上面那種 `record` 比較的主張，結論改變 | 以前可能比錯。新造成的反例擋 merge |
 | `anchor.assume_vacuous`，Rule 變成沒有依據 | 不變量的前提永遠不成立，等於什麼都沒檢查，不再算依據。改前提，或補別的依據。設定了缺依據會擋交接的專案，交接會被擋 |
 | 決策表多報缺口 | 表讀的 Lifecycle 已經刪除時，改看它的全部狀態 |
-| 覆蓋的層級改變 | 只針對某一個矛盾的豁免，現在只涵蓋那一個，不會蓋掉整條 Rule 的依據；同時有固定算法、又由系統挑的名詞，靠它的「已證明」降成「例子一致」。豁免之後才加的決策表 guard 要重新豁免 |
+| 覆蓋的層級改變 | 只針對某一個矛盾的豁免，以前算覆蓋時不看，現在會算：每一個不成立的必要主張都有豁免時才算依據，所以可能從沒有依據變成有。同時有固定算法、又由系統挑的名詞，靠它的「已證明」降成「例子一致」。豁免之後才加的決策表 guard 要重新豁免 |
 | 證據多一句假設 | 系統挑的新編號，照型別算得出可能用完、當成用不完，或算不出來時，都會寫出來 |
 
 **新的寫法**
 
 - **例子列可以指定外部系統的結果**：填由環境決定的結果，後面的值照它比對。還沒比對的列標成新的狀態 `notCompared`。
-- 名詞的 `initial`、`per`、`outside`，Lifecycle 的 `per`，操作結果的 `whenExists`：都是選填。這一版**只檢查寫法**，不影響任何結論；用它們走狀態的檢查還沒做，所以主張的 `claims` 照舊拒絕寫入。
-- 補了這些欄位的資源要重新核准。
+- 名詞的 `initial`、`per`、`outside`，Lifecycle 的 `per`，操作結果的 `whenExists`：都是選填。這一版**只檢查寫法**，還不會用它們走狀態。寫錯會擋 merge；替既有的 Lifecycle 補 `per` 時，原本的建立操作也可能要跟著改。走狀態的檢查還沒做，所以主張的 `claims`、名詞的 `outside: "increasing"` 和錨點的 `mustRun` 都拒絕寫入（`semantic.not_supported_yet`）。
+- 系統挑新編號的 `fresh`，現在也可以用在 enum、boolean 和 `ref`。
 
 **工具和 API**
 
 | 變化 | 要改什麼 |
 | --- | --- |
-| MCP 多了 `cancel_merge_wait` | 取消「算完後 merge」。HTTP 的取消也收 token |
+| MCP 多了 `cancel_merge_wait` | 取消「算完後 merge」。HTTP 的取消也收 token；專案封存時不能取消 |
+| 讀不到目標分支時，`mergeBlocked` 照舊是 `null`，個別診斷可能帶 `blocksMerge: true` | 帶這個標記的一定會擋，不用等讀得到 |
 | 撤銷已經結束的 token 回 409 `token.not_active` | 把重複撤銷當成成功的腳本要改；CLI 的結束代碼是 1 |
 | 個人 token 撤回核准要有核准權限 | 沒有時回 403 `auth.scope_denied` |
 | 核准可以多帶 `headCommit` | 選填，建議帶。資料庫從備份還原之後，用舊畫面的核准會得到 `approval.stale` |
-| 讀連線設定，不是專案管理的人看不到 `credential` | 操作紀錄裡那一筆的種類和指紋也是空的 |
+| 讀連線設定，不是專案管理的人看不到 `credential` | 回應裡沒有這個欄位；操作紀錄裡設定認證那一筆的種類和指紋是空的 |
 | 看不到專案的人回 404 `project.not_found` | 以前刪除專案、指派專案管理是 403。成員但不是平台管理員的照舊是 403 |
 | 已關閉的變更集按 merge 回 `change_set.closed`；結果不明是 `merge.result_unknown`、`branch_merge.result_unknown` | 以前可能回「已停止」 |
 | 專案封存或認證失效時可以標記刪除 | 刪除訊息或 Decision 說明的 API 照樣可以用，一律是 `removal: "tombstone"`，不撤回；修改和新留言照舊拒絕。Workbench 還沒有這個按鈕 |
@@ -295,6 +299,10 @@
 
 **退回 0.2.2**：資料庫不用還原備份，但是
 
-- 用了上面「新的寫法」裡新欄位的規格，0.2.2 讀不了。條件讀了操作不會改到的狀態的，0.2.2 會報錯、擋 merge。退版前先拿掉，並 merge 到 `main`。
+- `main` 上有下面任何一種時，0.2.2 讀得到，但是會報錯，**整個專案的變更集都不能 merge**，包括無關的。退版前先拿掉，並 merge 到 `main`：
+  - 名詞的 `initial`、`per`、`outside`，Lifecycle 的 `per`，結果的 `whenExists`（`semantic.unknown_field`）；
+  - 條件讀了操作不會改到的狀態（`anchor.operation_reads_triggered_state`）；
+  - `fresh` 用在 enum、boolean 或 `ref`（`operation.fresh_type`）。
+- 例子列填了外部系統的結果不用拿掉，0.2.2 只提醒模型驗不了。已經退版才發現被擋的，升回 0.2.3 就能 merge。
 - skill 要換回 0.2.2 的，MCP 要重新連線。
 - 上面修好的錯都會回來。
