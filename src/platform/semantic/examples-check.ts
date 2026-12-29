@@ -1122,8 +1122,17 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		 * 扣的是 `outcomeTargetBudget`；命中的目標照記。
 		 */
 		let targetsOnly = false
-		/** `targetsOnly` 時求完值的定義（公式的值不進邊界覆蓋）。 */
-		const targetsOnlySettled = new Set<string>()
+		/**
+		 * 列填了由環境決定的結果時，合成只用來看模型算出的是不是它（D578 (3)）：不是時合成的結果沒有拿來比對，讀到的定義和表同樣不算求值到（證據層級）、不記比較，只記命中的目標。
+		 * 合成時先不記，留下忘掉每一次求值的方法；合成完就忘掉，之後預期欄、`effect` 或 invariant 讀到同一個定義時重新求一次、照舊記，和先後順序無關（{@link composeForGiven}）。
+		 */
+		let provisional: (() => void)[] | undefined
+		/** 不算數的合成讀到的定義（含依賴的）：`effect` 也讀到、操作後的值又有人讀時，要補算求值到（{@link countAfterComparisons}）。 */
+		const onlyComposed = new Set<string>()
+		/** 這一次求值算不算數。 */
+		const counted = () => !targetsOnly && provisional === undefined
+		/** 不算數的時候求完值的定義（公式的值不進邊界覆蓋）。 */
+		const uncountedSettled = new Set<string>()
 		/** 求完值的定義（收集時讀）。 */
 		const settled = new Map<string, DefinitionResult>()
 		/** 正在求值的定義和決策表（依賴繞回自己時不再往下算：循環是 B 級，由依賴圖報，D468）。 */
@@ -1200,6 +1209,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			if (!found) {
 				evaluating.add(key)
 				values.set(key, found = evaluateOnce(id, moment).finally(() => evaluating.delete(key)))
+				provisional?.push(() => values.delete(key))
 			}
 			return found
 		}
@@ -1300,11 +1310,9 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				else if (missing.length > 0) result = { missing: [...new Set(missing)] }
 				else {
 					// 真正求值時才算「列求值到這個定義」（證據層級，D265）：缺輸入、編譯不過時不算。
-					if (targetsOnly) outcomeTargetBudget.remaining -= EVALUATION_COST
-					else {
-						reach(id)
-						budget.remaining -= EVALUATION_COST
-					}
+					if (counted()) reach(id)
+					else if (provisional) for (const definition of closureOf(world, [id]).definitions) onlyComposed.add(definition)
+					;(targetsOnly ? outcomeTargetBudget : budget).remaining -= EVALUATION_COST
 					// 這個結果有筆數會變的改法時，只屬於這一次呼叫的參數的 ref 可能指到已經移除的筆，不檢查（{@link callOnly}）。
 					const changedBy = moment === AFTER && resizing.size > 0 ? (await actualOutcome()).id : undefined
 					const before = changedBy === undefined ? [] : callOnly(world, operation!, effectsOf.get(changedBy) ?? []).filter(noun => ready.nouns.has(noun))
@@ -1319,16 +1327,20 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 						traces.set(`${id}\u0000${moment}`, trace)
 						// 邊界覆蓋的定義和比較也只算讀到的（D328）：依賴的定義 bedrock 一律先算好，沒讀到的也有比較。
 						// 讀到的定義都有值，用不到 `attempted`，所以給空的閉包。
-						if (!targetsOnly) for (const definition of trace.definitions) noteRead(definition, traceFrom(definition, outcome, () => []).inputs.flatMap(item => item.kind === 'noun' ? [item.id] : []), noun => given[noun])
-						if (outcome.ok && !targetsOnly) for (const record of outcome.comparisons ?? []) if (trace.definitions.has(record.definition)) comparisons.push({ definition: record.definition, path: record.path, ...(record.item === undefined ? {} : { item: record.item }), left: record.left, right: record.right })
+						if (counted()) for (const definition of trace.definitions) noteRead(definition, traceFrom(definition, outcome, () => []).inputs.flatMap(item => item.kind === 'noun' ? [item.id] : []), noun => given[noun])
+						if (outcome.ok && counted()) for (const record of outcome.comparisons ?? []) if (trace.definitions.has(record.definition)) comparisons.push({ definition: record.definition, path: record.path, ...(record.item === undefined ? {} : { item: record.item }), left: record.left, right: record.right })
 						if (moment === AFTER) for (const read of trace.inputs) if (read.kind === 'noun') countAfterComparisons(read.id)
 						for (const definition of trace.definitions) hits.add(exampleTargetKey.definition(definition))
 						for (const key of trace.thresholds.keys()) hits.add(key)
 					}
 				}
 			}
-			if (moment === finalCount || !settled.has(id)) settled.set(id, result)
-			if (targetsOnly) targetsOnlySettled.add(id)
+			// 算數的蓋過不算數的，反過來不行：和先後順序無關。
+			if (!settled.has(id) || (counted() ? moment === finalCount || uncountedSettled.has(id) : uncountedSettled.has(id) && moment === finalCount)) {
+				settled.set(id, result)
+				if (counted()) uncountedSettled.delete(id)
+				else uncountedSettled.add(id)
+			}
 			return result
 		}
 		const nounNames = (ids: readonly string[]) => ids.map(id => world.keyOf(id) ?? id).join(', ')
@@ -1487,7 +1499,15 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		type OutcomeResult = Readonly<{ id?: string; reason?: string; incomplete?: true; unverifiable?: true; parts: readonly OutcomePart[]; replaced?: readonly string[]; given?: true }>
 		let composedMemo: Promise<OutcomeResult> | undefined
 		/** 模型合成的結果：合成之後照事件可不可用換掉（D493 (2)）；`replaced` 是被換掉的結果。 */
-		const composedOutcome = (): Promise<OutcomeResult> => composedMemo ??= composeOutcome().then(resolveEvents)
+		const composedOutcome = (): Promise<OutcomeResult> => composedMemo ??= typeof expectedOutcome === 'string' && givenElsewhere.has(expectedOutcome) ? composeForGiven(expectedOutcome) : composeOutcome().then(resolveEvents)
+		/** 列填了由環境決定的結果時的合成：模型算出的就是它時照一般的比對，再合成一次、照舊記；不是時合成的求值不算數（`provisional`）。 */
+		const composeForGiven = async (given: string): Promise<OutcomeResult> => {
+			const forget: (() => void)[] = provisional = []
+			const composed = resolveEvents(await composeOutcome())
+			provisional = undefined
+			for (const drop of forget) drop()
+			return composed.id === given ? resolveEvents(await composeOutcome()) : composed
+		}
 		let outcomeMemo: Promise<OutcomeResult> | undefined
 		/** 這一列的結果：模型合成的；列填了由環境決定的結果、合成的不是它時，是填的那一個照事件可不可用換過之後的（D578 (3)）。 */
 		const actualOutcome = (): Promise<OutcomeResult> => outcomeMemo ??= composedOutcome().then((composed) => {
@@ -1677,7 +1697,10 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		const countAfterComparisons = (nounId: string) => {
 			for (const read of afterComparisons.get(nounId) ?? []) {
 				// `effect` 的紀錄分不出是哪個定義讀的：讀到的名詞算給它讀到的每個定義；讀的是操作前的值。
-				for (const definition of read.definitions) noteRead(definition, read.nouns, noun => inputs.get(noun))
+				for (const definition of read.definitions) {
+					noteRead(definition, read.nouns, noun => inputs.get(noun))
+					if (onlyComposed.has(definition)) reach(definition)
+				}
 				comparisons.push(...read.comparisons)
 			}
 			afterComparisons.delete(nounId)
@@ -1847,6 +1870,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			if (!found) {
 				deciding.add(key)
 				decisions.set(key, found = match(table, moment).finally(() => deciding.delete(key)))
+				provisional?.push(() => decisions.delete(key))
 			}
 			return found
 		}
@@ -1972,12 +1996,9 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				literals[compiledName(column.id)] = input.literal
 			}
 			if (missing.length > 0) return { status: 'missing', reason: `the decision table ${table.key} reads ${missing.join(', ')}, which this row does not give`, inputs: missing }
-			if (collect && !targetsOnly && !tableValues.has(table.id)) tableValues.set(table.id, rawValues)
-			if (targetsOnly) outcomeTargetBudget.remaining -= EVALUATION_COST
-			else {
-				reachedRules.add(table.rule)
-				budget.remaining -= EVALUATION_COST
-			}
+			if (collect && counted() && !tableValues.has(table.id)) tableValues.set(table.id, rawValues)
+			if (counted()) reachedRules.add(table.rule)
+			;(targetsOnly ? outcomeTargetBudget : budget).remaining -= EVALUATION_COST
 			const matched = matchDecisionTable(check.compiled.handle, literals as never)
 			if (!matched.success) {
 				const infeasible = matched.diagnostics.flatMap(item => Array.isArray(item.details?.infeasible) ? item.details.infeasible as string[] : [])
@@ -2610,7 +2631,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		}
 		if (collect) {
 			const formulas = new Map<string, ExampleValue>()
-			for (const [id, result] of settled) if (!targetsOnlySettled.has(id) && result.value?.status === 'value' && world.definition(id)?.kind === 'formula') formulas.set(id, result.value.value)
+			for (const [id, result] of settled) if (!uncountedSettled.has(id) && result.value?.status === 'value' && world.definition(id)?.kind === 'formula') formulas.set(id, result.value.value)
 			rowFacts.push({ row: row.id, definitions: readDefinitions, comparisons, tables: tableValues, nouns: inputs, formulas, expected: expectedDefinitions, decided: decidedOutputs })
 			for (const pending of pendingChecks) checks.push({ result: checkResultOf(pending.shown.status), direct: pending.direct, upstream: pending.upstream, attempted: pending.attempted })
 			rowTargets.push({ row: row.id, hits: [...hits], checks, ...(uncheckedTargets.length > 0 ? { unchecked: [...new Set(uncheckedTargets)] } : {}) })

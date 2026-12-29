@@ -206,3 +206,90 @@ describe('invariants and focused validation', () => {
 		expect(await engine.withReadLock(() => validateResources(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX, [file]))).toEqual(full)
 	})
 })
+
+// 11 §6〔推得：D265、D312、D578 (3)〕：列填了環境決定的結果時，模型合成的結果沒有拿來比對。只有合成讀到的條件沒有被檢查過，它的 Rule 不算「例子求值一致」，邊界覆蓋也不記；
+// 同一個定義另外被預期欄、`effect` 或 invariant 讀到時照舊算，和誰先算無關。
+describe('what only the composition of such a row reads (D265, D578 (3))', () => {
+	const LIMIT = (op: string) => ({ op, args: [{ noun: 'size' }, int('5')] })
+	const sizes = ['0', '4', '5', '6', '9']
+	type Extra = Readonly<{ op?: string; table?: true; given?: string; expects?: readonly unknown[]; expected?: (size: string) => Readonly<Record<string, unknown>>; fetched?: Readonly<Record<string, unknown>>; effects?: readonly unknown[]; changes?: readonly string[]; rules?: readonly SemanticOperation[]; rows?: readonly Readonly<Record<string, unknown>>[] }>
+
+	async function measured(extra: Extra = {}) {
+		const { engine } = await expressionWorkspace(cleanup)
+		const { aliases: ids } = await write(engine, [
+			{ op: 'create', kind: 'noun', data: noun('size', { type: 'integer', min: '0', max: '9' }) },
+			{ op: 'create', kind: 'noun', data: noun('saved', { type: 'boolean' }) },
+			{ op: 'create', kind: 'noun', data: noun('fits', { type: 'boolean' }, { definedBy: { predicate: 'allowed' } }) },
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:job', data: JOB },
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '抓取', summary: '抓取更新。' } },
+			{ op: 'create', kind: 'operation', alias: 'tmp:op', data: { key: 'fetch', title: '抓取更新', outcomes: [outcome('fetched', 'success', extra.fetched), outcome('refused', 'failure'), outcome('offline', 'failure', { source: 'environment', ...(extra.changes ? { changes: extra.changes } : {}) })] } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:cond', data: { parent: 'tmp:f', statement: '太大的不抓取。', anchors: [{ operationId: 'fetch', kind: 'condition', outcome: 'refused', predicate: 'allowed' }], expression: { predicates: { allowed: { predicate: LIMIT(extra.op ?? 'lte') } } } } },
+			...(extra.effects ? [{ op: 'create' as const, kind: 'rule' as const, data: { parent: 'tmp:f', statement: '網路中斷時記下來。', anchors: [{ operationId: 'fetch', kind: 'effect', outcome: 'offline' }], expression: { effects: extra.effects } } as unknown as JsonObject }] : []),
+			...(extra.table ? [{ op: 'create' as const, kind: 'rule' as const, alias: 'tmp:table', data: { parent: 'tmp:f', statement: '照大小決定。', anchors: [{ operationId: 'fetch', kind: 'condition' }], decisionTable: { key: 'gate', inputs: ['size'], outputs: [{ key: 'gives', type: { outcome: true } }, { key: 'big', type: { type: 'boolean' } }], hitPolicy: 'unique', rules: [{ key: 'small', when: { size: { lte: '5' } }, then: { gives: 'fetched', big: false } }, { key: 'large', when: { size: { gt: '5' } }, then: { gives: 'refused', big: true } }] } } as unknown as JsonObject }] : []),
+			...extra.rules ?? [],
+			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '網路中斷', when: ['呼叫 {{ref:fetch}}'], then: ['結束'], demonstrates: ['tmp:cond', ...(extra.table ? ['tmp:table'] : [])], examples: {
+				inputs: ['size', 'saved', ...(extra.fetched ? [{ lifecycleId: 'tmp:job' }] : [])],
+				expects: extra.expects ?? [{ outcome: true }, { after: 'saved' }],
+				rows: extra.rows ?? sizes.map(size => ({ title: `大小 ${size}`, source: 'requirement', values: { size, saved: false, ...(extra.fetched ? { job: 'stopped' } : {}) }, expect: { outcome: 'offline', ...(extra.expected ?? (() => ({ 'after.saved': false })))(size) } })),
+			} } } as unknown as SemanticOperation,
+		])
+		const report = await computeCoverage(await indexOf(engine))
+		expect(examplesFindings(await validate(engine))).toEqual([])
+		const row = report.rows.find(item => item.nodeId === ids['tmp:cond'])!
+		const table = report.rows.find(item => item.nodeId === ids['tmp:table'])
+		return { tableEnds: table?.boundaries?.domainEnds, tableRows: table?.boundaries?.rows, table: table?.evidence.find(item => item.kind === 'scenario')?.level, level: row.strongestLevel, boundaries: row.boundaries, targets: row.exampleTargets.targets.map(target => [target.kind, target.result]) }
+	}
+	const covered = async (extra?: Extra) => {
+		const { boundaries } = await measured(extra)
+		return [boundaries?.thresholds, boundaries?.domainEnds]
+	}
+
+	it.each(['lte', 'gt'])('leaves the condition Rule at structure, whatever the condition says (%s)', async (op) => {
+		const { level, targets } = await measured({ op })
+		expect(level).toBe('structure')
+		// 命中照記，缺預期值。
+		expect(targets.map(item => item[1])).toEqual(targets.map(() => 'no_expected'))
+	})
+
+	it('does not count its values as boundary examples', async () => {
+		const [thresholds, ends] = await covered()
+		expect(thresholds).toMatchObject({ covered: 0 })
+		expect(ends).toMatchObject({ covered: 0 })
+	})
+
+	const at = (size: string) => Number(size) <= 5
+	it.each<readonly [name: string, extra: Extra]>([
+		['an expected column before the outcome', { expects: ['allowed', { outcome: true }, { after: 'saved' }], expected: size => ({ 'allowed': at(size), 'after.saved': false }) }],
+		['an expected column after the outcome', { expects: [{ outcome: true }, { after: 'saved' }, 'allowed'], expected: size => ({ 'after.saved': false, 'allowed': at(size) }) }],
+		['an after column computed from it', { expects: [{ outcome: true }, { after: 'fits' }], expected: size => ({ 'after.fits': at(size) }) }],
+		['an effect of the outcome', { changes: ['saved'], effects: [{ outcome: 'offline', set: { saved: { noun: 'fits' } } }], expected: size => ({ 'after.saved': at(size) }) }],
+		['an invariant of the outcome', { expects: [{ outcome: true }], expected: () => ({}), rules: [{ op: 'create', kind: 'rule', data: { parent: 'tmp:f', statement: '存著的大小合理。', anchors: [{ operationId: 'fetch', kind: 'invariant', outcome: 'offline', predicate: 'sane' }], expression: { predicates: { sane: { predicate: { op: 'any', args: [{ predicate: 'allowed' }, { op: 'gt', args: [{ noun: 'size' }, int('5')] }] } } } } } }] }],
+		['the model giving the same outcome', { fetched: { events: [{ lifecycleId: 'tmp:job', event: 'stop', whenUnavailable: 'offline' }] }, rows: ['0', '4', '5'].map(size => ({ title: `大小 ${size}`, source: 'requirement', values: { size, saved: false, job: 'stopped' }, expect: { 'outcome': 'offline', 'after.saved': false } })) }],
+	])('counts the condition when something else checks it: %s', async (_name, extra) => {
+		const { level, boundaries } = await measured(extra)
+		expect(level).toBe('examples')
+		expect(boundaries!.domainEnds.covered).toBeGreaterThan(0)
+	})
+
+	it('still counts a decision table the row gives every input of: the row claims that the combination happens (D379, D380)', async () => {
+		expect(await measured({ table: true })).toMatchObject({ level: 'structure', table: 'examples', tableRows: 5 })
+	})
+
+	it('counts the value of a formula only when something else reads it', async () => {
+		// 表讀的 `paused` 這張例子表沒有給，合成只算到 `same` 那一欄。
+		const partial: readonly SemanticOperation[] = [
+			{ op: 'create', kind: 'noun', data: noun('paused', { type: 'boolean' }) },
+			{ op: 'create', kind: 'rule', alias: 'tmp:table', data: { parent: 'tmp:f', statement: '暫停時不抓取。', anchors: [{ operationId: 'fetch', kind: 'condition' }], expression: { formulas: { same: { type: { type: 'integer', min: '0', max: '9' }, expression: { op: 'add', args: [{ noun: 'size' }, int('0')] } } } }, decisionTable: { key: 'gate', inputs: ['same', 'paused'], outputs: [{ key: 'gives', type: { outcome: true } }], hitPolicy: 'unique', rules: [{ key: 'on', when: { paused: false }, then: { gives: 'fetched' } }, { key: 'off', when: { paused: true, same: { gte: '0' } }, then: { gives: 'refused' } }] } } } as unknown as SemanticOperation,
+		]
+		expect((await measured({ rules: partial })).tableEnds).toMatchObject({ covered: 0 })
+		for (const expects of [['same', { outcome: true }], [{ outcome: true }, 'same']]) {
+			const { tableEnds } = await measured({ rules: partial, expects, expected: size => ({ same: size }) })
+			expect(tableEnds!.covered).toBe(tableEnds!.total)
+		}
+	})
+
+	it('does not count the condition for an invariant that does not read it', async () => {
+		const { level } = await measured({ expects: [{ outcome: true }], expected: () => ({}), rules: [{ op: 'create', kind: 'rule', data: { parent: 'tmp:f', statement: '沒有存下來。', anchors: [{ operationId: 'fetch', kind: 'invariant', outcome: 'offline', predicate: 'unsaved' }], expression: { predicates: { unsaved: { predicate: { op: 'eq', args: [{ noun: 'saved' }, bool(false)] } } } } } }] })
+		expect(level).toBe('structure')
+	})
+})
