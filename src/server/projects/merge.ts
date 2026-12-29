@@ -239,14 +239,14 @@ export type MergeService = Readonly<{
 	withTargetQueue<T>(projectId: string, branch: string, run: () => Promise<T>): Promise<T>
 	/**
 	 * 變更集和分支合併的 merge 用（D499）：`run` 因為影響到的主張還沒算完停下來時（`waitFor` 從錯誤取出是哪些），在鎖外面最多等 `graceMs` 再重做。封存中、服務關閉中時丟出
-	 * `stopped`，正在等的也馬上停。
+	 * `stopped`，正在等的也馬上停；`stopped` 要先看有沒有結果不明的 push（D544 (4)）。
 	 */
-	whenChecked<T>(projectId: string, stopped: () => Error, run: () => Promise<T>, waitFor: (error: unknown) => readonly string[], graceMs?: number): Promise<T>
+	whenChecked<T>(projectId: string, stopped: () => Error | Promise<Error>, run: () => Promise<T>, waitFor: (error: unknown) => readonly string[], graceMs?: number): Promise<T>
 	/**
 	 * 分支合併（P0-14）用：和 {@link withTargetQueue} 一樣在目的分支的佇列裡執行，另外照 merge 的規則拒絕（封存中、服務關閉中：
 	 * `stopped` 丟出的錯誤）並算進進行中的 merge（封存和關閉會等它結束，D185）。
 	 */
-	runTracked<T>(projectId: string, branch: string, stopped: () => Error, run: () => Promise<T>): Promise<T>
+	runTracked<T>(projectId: string, branch: string, stopped: () => Error | Promise<Error>, run: () => Promise<T>): Promise<T>
 }>
 
 /**
@@ -361,17 +361,17 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 	 * `run` 因為影響到的主張還沒算完停下來時（`waitFor` 給出是哪些），在鎖外面等一下，算完了再從頭做一次；總共等 `graceMs`，到了還沒算完就照原樣丟出去。等的時候不算進行中的
 	 * merge（封存和關機不等它），所以每次做之前都重新看還接不接受，停止時正在等的也馬上丟 `stop()`：封存、關機說「沒有 merge 在進行」之後不會再 push。
 	 */
-	async function whenChecked<T>(projectId: string, stop: () => Error, run: () => Promise<T>, waitFor: (error: unknown) => readonly string[], graceMs = CHECKS_GRACE_MS): Promise<T> {
+	async function whenChecked<T>(projectId: string, stop: () => Error | Promise<Error>, run: () => Promise<T>, waitFor: (error: unknown) => readonly string[], graceMs = CHECKS_GRACE_MS): Promise<T> {
 		let left = graceMs
 		for (;;) {
-			if (!accepts(projectId)) throw stop()
+			if (!accepts(projectId)) throw await stop()
 			try { return await run() }
 			catch (error) {
 				const keys = waitFor(error)
 				if (keys.length === 0 || left <= 0) throw error
 				const from = performance.now()
 				const outcome = await settledWithin(projectId, keys, left)
-				if (outcome === 'stopped') throw stop()
+				if (outcome === 'stopped') throw await stop()
 				left -= performance.now() - from
 				if (outcome === 'expired') throw error
 			}
@@ -444,10 +444,11 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 	// ---- merge ----
 
 	const shuttingDown = () => new MergeError('merge.stopped', 'The server is shutting down, so it accepts no new merges; merge again once it is back.')
+	const unknownWhileStopped = (why: string) => new MergeError('merge.result_unknown', `${why}, and an earlier push of this change set has an unknown result (D244); the change set cannot change until a fetch settles it, and merging again once merges are accepted again pushes the same commit.`)
 	/** 伺服器正在關閉時不往下做：呼叫的地方這一次都還沒記下要 push 的 commit。之前那次 push 的結果不明（紀錄還在）時照實說，紀錄留著（D244）。 */
 	function assertRunning(record?: ChangeSetRecord): void {
 		if (!closing) return
-		if (record?.mergePending) throw new MergeError('merge.result_unknown', 'The server is shutting down, and an earlier push of this change set has an unknown result (D244); the change set cannot change until a fetch settles it, and merging again once the server is back pushes the same commit.')
+		if (record?.mergePending) throw unknownWhileStopped('The server is shutting down')
 		throw shuttingDown()
 	}
 	/**
@@ -484,9 +485,12 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		await resolveMerger(projectId, actor)
 		await assertState(projectId, 'changeset.merge')
 		if (!isUuidV7(id)) throw new ChangeSetError('change_set.not_found', `No change set ${JSON.stringify(id)} in this project.`)
-		const stopError = () => closing
-			? shuttingDown()
-			: new MergeError('merge.stopped', 'The project is being archived, so it accepts no new merges (D185).')
+		// 之前那次 push 的結果還不明時照實說，不說「已經停止」（D544 (4)、D244、D580 (1)）。已經關閉的（放棄時可以留著那筆紀錄，D219）不會再推，和平常一樣回 `change_set.closed`。
+		const stopError = async () => {
+			const why = closing ? 'The server is shutting down' : 'The project is being archived'
+			if ((await requireOpen(projectId, id)).mergePending) return unknownWhileStopped(why)
+			return closing ? shuttingDown() : new MergeError('merge.stopped', `${why}, so it accepts no new merges (D185).`)
+		}
 		const changeSets = options.changeSetService()
 		return whenChecked(projectId, stopError, () => track(projectId, unknownWhenPending(projectId, id, () => changeSets.withChangeSetLock(projectId, id, async () => {
 			const record = await requireOpen(projectId, id)
@@ -1211,8 +1215,8 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		},
 		withTargetQueue: <T>(projectId: string, branch: string, run: () => Promise<T>) => queue.run(queueKey(projectId, branch), run),
 		whenChecked,
-		runTracked<T>(projectId: string, branch: string, stop: () => Error, run: () => Promise<T>): Promise<T> {
-			if ((stopped.get(projectId) ?? 0) > 0 || closing) return Promise.reject(stop())
+		async runTracked<T>(projectId: string, branch: string, stop: () => Error | Promise<Error>, run: () => Promise<T>): Promise<T> {
+			if (!accepts(projectId)) throw await stop()
 			return track(projectId, queue.run(queueKey(projectId, branch), run))
 		},
 	})

@@ -21,7 +21,7 @@ import type { TrailerIdentity, Via } from './trailers'
  * - `change_set.abandoned`（D132）；
  * - `change_set.restored`（從遠端備份還原，D87、D184：一律是草稿、沒有核准）；
  * - `change_set.recovered`（崩潰後補上的寫入：git 已經 commit、資料庫還沒記到，或交易日誌復原後補的 commit；
- *   有寫入查不出是誰寫的時 `details.unknownWriters` 是 true，D543；`details.unchanged` 是補齊之後和 base 相同）；
+ *   有寫入查不出是誰寫的，或寫入者對不到帳號時 `details.unknownWriters` 是 true，D543、D579 (9)，還原和重建時也一樣；`details.unchanged` 是補齊之後和 base 相同）；
  * - `change_set.content_lost`（資料目錄遺失而沒有遠端備份，內容回到目標分支的版本，D208；從來沒有寫入過的不記，D548）；
  * - `change_set.backup_diverged`（遠端的備份不是這次要推的 commit 的祖先，沒有覆蓋，23 §3 第 7 點）。
  *
@@ -334,7 +334,7 @@ export type NewChangeSet = Readonly<{
 	 * 還原（D184）：一律是草稿，寫入者來自備份 trailer；還沒解的衝突照備份重建（23 §3 第 7 點），`syncCount` 是重建的
 	 * 衝突 ref 用掉的編號；`ignoredPaths` 是備份改到、但不在 Workspace 資料夾裡而沒有採用的路徑（記進操作紀錄）。
 	 */
-	restored?: Readonly<{ authors: readonly TrailerIdentity[]; conflicts: readonly Omit<ChangeSetConflict, 'detectedAt'>[]; syncCount: number; ignoredPaths: readonly string[]; droppedConflicts: readonly string[]; creatorFallback: boolean; backupCommit: string; kept?: KeptGitData | null; sequence?: number | null }>
+	restored?: Readonly<{ authors: readonly TrailerIdentity[]; conflicts: readonly Omit<ChangeSetConflict, 'detectedAt'>[]; syncCount: number; ignoredPaths: readonly string[]; droppedConflicts: readonly string[]; creatorFallback: boolean; backupCommit: string; kept?: KeptGitData | null; sequence?: number | null; /** 有寫入者對不到帳號（D579 (9)）。 */ unknownWriters?: boolean }>
 	/**
 	 * 合併變更集（P0-14、23 §5.1）：來源分支、固定的來源 commit 和找到的外部 commit。不是還原時，`conflicts` 是以資源為單位合併
 	 * 時的衝突（`syncCount` 是用掉的衝突 ref 編號），`ready` 是 D222：沒有衝突、只因為外部 commit 而開的一開始就是「可以審查」。
@@ -488,7 +488,7 @@ export class ChangeSetStore {
 				targetBranch: record.targetBranch,
 				baseCommit: record.baseCommit,
 				...(input.merge ? { kind: 'merge-change-set', sourceBranch: input.merge.sourceBranch, sourceCommit: input.merge.sourceCommit, externalCommits: input.merge.externalCommits.map(item => item.commit), ...(input.restored ? {} : { conflicts: (input.merge.conflicts ?? []).map(conflict => conflict.path), ready }) } : {}),
-				...(input.restored ? { headCommit: record.headCommit, createdBy: record.createdBy.accountId, creatorFallback: input.restored.creatorFallback, conflicts: input.restored.conflicts.map(conflict => conflict.path), ignoredPaths: [...input.restored.ignoredPaths], droppedConflicts: [...input.restored.droppedConflicts], backupCommit: input.restored.backupCommit, } : {}),
+				...(input.restored ? { headCommit: record.headCommit, createdBy: record.createdBy.accountId, creatorFallback: input.restored.creatorFallback, conflicts: input.restored.conflicts.map(conflict => conflict.path), ignoredPaths: [...input.restored.ignoredPaths], droppedConflicts: [...input.restored.droppedConflicts], backupCommit: input.restored.backupCommit, ...(input.restored.unknownWriters ? { unknownWriters: true } : {}) } : {}),
 			}, now)
 			if (input.restored?.kept) await this.#audit(trx, record, { kind: 'system' }, 'change_set.worktree_kept', { reason: 'the restored change set had local Git data already', ...input.restored.kept }, now)
 			return record
@@ -645,12 +645,32 @@ export class ChangeSetStore {
 				targetBranch: after.targetBranch,
 				fromBase: before.baseCommit,
 				baseCommit: result.baseCommit,
+				fromHead: before.headCommit,
 				headCommit: result.headCommit,
 				conflicts: result.conflicts.map(conflict => conflict.path),
 				...(result.settled && result.settled.length > 0 ? { resolvedConflicts: [...result.settled] } : {}),
 			}, now)
 			return after
 		})
+	}
+
+	/**
+	 * `head` 是不是變更集在目前的寫入序號和目標世代裡有過的 head：現在的，或最後一次寫入（補齊、重建）之後、之後的同步之前的。只看這個資料庫的操作
+	 * 紀錄（不清理，D207），所以資料庫還原之前的另一份內容，序號一樣也不算（D182）。同步不加序號，之前的 head 照樣算（D133）。
+	 */
+	async hadHead(record: ChangeSetRecord, head: string): Promise<boolean> {
+		if (head === record.headCommit) return true
+		const events = await this.#db.selectFrom('audit_log').select(['action', 'details']).where('scope', '=', 'project').where('project_id', '=', record.projectId).where('target_kind', '=', 'change_set').where('target_id', '=', record.id)
+			.where('action', 'in', ['change_set.opened', 'change_set.written', 'change_set.recovered', 'change_set.restored', 'change_set.content_lost', 'change_set.retargeted', 'change_set.synced'] satisfies AuditAction[])
+			.orderBy('occurred_at', 'desc').orderBy('id', 'desc').execute()
+		for (const event of events) {
+			const details = JSON.parse(event.details ?? '{}') as Readonly<{ headCommit?: unknown; fromHead?: unknown; discarded?: unknown }>
+			// 丟掉沒有 commit 的變更：head 和序號都沒有變。
+			if (details.discarded === true) continue
+			if (details.headCommit === head || details.fromHead === head) return true
+			if (event.action !== 'change_set.synced') return false
+		}
+		return false
 	}
 
 	async setTitle(projectId: string, id: string, title: string, actor: AuditActor): Promise<ChangeSetRecord> {
@@ -768,6 +788,8 @@ export class ChangeSetStore {
 		rebuildId?: string
 		/** 保留的舊 worktree 裡沒有 commit 的變更被丟掉（寫入者不明或沒有權限，23 §5 第 5 點）。 */
 		salvageDiscarded?: Readonly<{ reason: string; paths: readonly string[] }> | null
+		/** 採用的備份裡有寫入者對不到帳號（D579 (9)）：在操作紀錄標明。 */
+		unknownWriters?: boolean
 	}>): Promise<ChangeSetRecord> {
 		const now = this.#now()
 		return this.#transaction(async (trx) => {
@@ -811,6 +833,7 @@ export class ChangeSetStore {
 				salvaged: input.salvaged,
 				unchanged: input.unchanged === true,
 				foreignBackup: input.foreignBackup,
+				...(input.unknownWriters ? { unknownWriters: true } : {}),
 				...(input.rebuildId !== undefined ? { rebuildId: input.rebuildId } : {}),
 				...(input.keptRefs && input.keptRefs.length > 0 ? { keptRefs: [...input.keptRefs] } : {}),
 				...(input.salvageDiscarded ? { salvageDiscardedReason: input.salvageDiscarded.reason, salvageDiscardedPaths: [...input.salvageDiscarded.paths] } : {}),

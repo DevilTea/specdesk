@@ -4,6 +4,7 @@ import {
 	ApprovalError,
 	ApprovalRulesError,
 	evaluateApprovals,
+	otherContent,
 	resolveApprovalRules,
 	roleCategories,
 	staleApproval,
@@ -20,6 +21,7 @@ import {
 } from '../../platform/change-sets/approvals'
 import { ChangeSetError, UNKNOWN_CATEGORY, type ChangeSetRecord, type ChangeSetStore } from '../../platform/change-sets/store'
 import type { Via } from '../../platform/change-sets/trailers'
+import { isCommitId } from '../../platform/git/change-sets'
 import { CONTENT_CATEGORIES, type ContentCategory } from '../../platform/projects/permissions'
 import type { ApprovalCondition as WorkspaceApprovalCondition } from '../../platform/workspace/settings'
 import type { WorkspaceSettingsRead, WorkspaceSettingsService } from './workspace-settings'
@@ -39,7 +41,8 @@ import type { ProjectWriteGate } from './write-gate'
  * `<分類>.approve`，D85）。不是成員的人一律得到 `project.not_found`。
  *
  * **核准**（{@link ApprovalService.approve}）帶審查人看到的寫入序號和目標世代，以及這次代表哪些職責（D177）。拒絕的情況：
- * - 變更集是草稿（D132、D145）或已經關閉；寫入序號或目標世代和目前的不同（`approval.stale`，D182）；
+ * - 變更集是草稿（D132、D145）或已經關閉；寫入序號或目標世代和目前的不同，或帶來的 `headCommit` 不是目前這個寫入序號有過的（資料庫從備份還原
+ *   之後序號會重複；`approval.stale`，D182）；
  * - 勾選的職責不是自己目前擁有的（`approval.role_not_held`）；
  * - 沒有任何變更集改到的分類的核准權限（`auth.scope_denied`）；變更集沒有改到任何分類（`approval.nothing_to_approve`）；
  * - 勾選的某個職責不會算進任何分類：設定成「核准人必須不是作者」而那些分類都是自己寫的（`approval.self_approval`，D23、
@@ -105,7 +108,8 @@ export type ApprovalServiceOptions = Readonly<{
 	rules: ApprovalRulesSource
 }>
 
-export type ApproveInput = Readonly<{ writeSequence: unknown; targetGeneration: unknown; roleIds: unknown }>
+/** `headCommit` 是審查人看到的變更集的 `headCommit`；沒給時只比寫入序號和目標世代。 */
+export type ApproveInput = Readonly<{ writeSequence: unknown; targetGeneration: unknown; roleIds: unknown; headCommit?: unknown }>
 
 export type ApprovalService = Readonly<{
 	/** 核准的狀況：改到的分類、每個分類的條件、每份核准算進哪些分類（所有成員和這個專案的 token 都能讀）。 */
@@ -290,6 +294,8 @@ export function createApprovalService(options: ApprovalServiceOptions): Approval
 		const writeSequence = nonNegativeInteger(input.writeSequence, 'writeSequence')
 		const targetGeneration = nonNegativeInteger(input.targetGeneration, 'targetGeneration')
 		const roleIds = normalizeRoleIds(input.roleIds)
+		const headCommit = input.headCommit
+		if (headCommit !== undefined && !isCommitId(headCommit)) throw new ApprovalError('approval.invalid_input', 'headCommit is the full commit ID shown with the change set you reviewed.')
 		return guarded(projectId, id, async () => {
 			const who = await resolveApprover(projectId, actor)
 			refuseAgentToken(who)
@@ -300,6 +306,8 @@ export function createApprovalService(options: ApprovalServiceOptions): Approval
 			// 比對一次（`ApprovalStore.approve`）。持有變更集的鎖，這裡算的分類和作者和這份紀錄是同一個版本。
 			if (record.draft) throw new ApprovalError('approval.draft', 'The change set is still a draft; it can be approved after it is marked ready for review (D132, D145).')
 			if (record.writeSequence !== writeSequence || record.targetGeneration !== targetGeneration) throw staleApproval(record.writeSequence, record.targetGeneration)
+			// 資料庫還原過時序號會重複：再比審查人看到的 head。
+			if (headCommit !== undefined && !await (await options.changeSets()).hadHead(record, headCommit)) throw otherContent(headCommit)
 			const context = await contextOf(projectId, record)
 			if ('unavailable' in context.rules) throw new ApprovalError('approval.rules_unavailable', `The approval rules on the target branch could not be read (${context.rules.unavailable}), so approvals are paused until they are fixed.`)
 			const roles = new Map(context.roles.map(role => [role.id, role]))

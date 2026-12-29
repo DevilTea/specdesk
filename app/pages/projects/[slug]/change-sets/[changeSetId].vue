@@ -507,7 +507,7 @@ async function approve(roleIds: string[]): Promise<void> {
 		feedback.notice(t('changeSet.approvals.reloaded'))
 		return
 	}
-	await act(() => $fetch(path('/approvals'), { method: 'POST', body: { writeSequence: shown.writeSequence, targetGeneration: shown.targetGeneration, roleIds } }), t('changeSet.approvals.failed'), t('changeSet.approvals.done'))
+	await act(() => $fetch(path('/approvals'), { method: 'POST', body: { writeSequence: shown.writeSequence, targetGeneration: shown.targetGeneration, headCommit: value.headCommit, roleIds } }), t('changeSet.approvals.failed'), t('changeSet.approvals.done'))
 }
 const withdraw = () => act(() => $fetch(path('/approvals'), { method: 'DELETE' }), t('changeSet.approvals.withdrawFailed'), t('changeSet.approvals.withdrawn'))
 

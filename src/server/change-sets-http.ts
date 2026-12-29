@@ -37,8 +37,8 @@ import { getServerRuntime } from './runtime'
  * 核准（P0-12，22 §2.1、D177、D182；規則見 `projects/approvals.ts`）。只接受 session 和個人 token（Agent token 一律拒絕；
  * MCP 不提供核准的工具，22 §2）：
  * - `GET /api/projects/:slug/change-sets/:changeSetId/approvals`：核准的狀況（改到的分類、每個分類的條件、每份核准算進的分類）。
- * - `POST /api/projects/:slug/change-sets/:changeSetId/approvals`：`{ writeSequence, targetGeneration, roleIds }` 核准，帶審查人
- *   看到的寫入序號和目標世代、代表哪些職責；同一個人再核准一次就取代原本的核准。
+ * - `POST /api/projects/:slug/change-sets/:changeSetId/approvals`：`{ writeSequence, targetGeneration, headCommit?, roleIds }` 核准，帶審查人
+ *   看到的寫入序號、目標世代和 `headCommit`、代表哪些職責；沒帶 `headCommit` 時只比前兩個，資料庫從備份還原之後序號可能重複；同一個人再核准一次就取代原本的核准。
  * - `DELETE /api/projects/:slug/change-sets/:changeSetId/approvals`：撤回自己的核准。
  *
  * merge（P0-13，23 §5、22 §3；流程見 `projects/merge.ts`）。只接受 session 和帶 `changeset.merge` 的個人 token（Agent token 一律
@@ -149,6 +149,7 @@ const approvalDefaults: HttpApprovalServices = { approvals: () => getServerRunti
 const approveSchema = z.object({
 	writeSequence: z.number().int().nonnegative(),
 	targetGeneration: z.number().int().nonnegative(),
+	headCommit: z.string().max(100).optional(),
 	roleIds: z.array(z.string().max(100)).min(1).max(APPROVAL_ROLES_MAX),
 }).strict()
 
