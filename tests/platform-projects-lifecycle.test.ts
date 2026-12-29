@@ -149,7 +149,7 @@ describe.each(TEST_DATABASE_KINDS)('archiving and deleting a project on the serv
 		// 不是平台管理員、名稱不符：都不排在寫入後面，馬上被拒絕。
 		const notAdmin = lifecycle.delete(project.slug, { confirmName: 'Lifecycle' }, user)
 		expect(await within(notAdmin)).toBe('settled')
-		await expect(notAdmin).rejects.toMatchObject({ code: 'platform.admin_required' })
+		await expect(notAdmin).rejects.toMatchObject({ code: 'project.not_found' })
 		const wrongName = lifecycle.delete(project.slug, { confirmName: 'nope' }, actor)
 		expect(await within(wrongName)).toBe('settled')
 		await expect(wrongName).rejects.toMatchObject({ code: 'project.name_mismatch' })

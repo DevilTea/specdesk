@@ -165,14 +165,14 @@ export const predicateReads = (world: ExpressionWorld, predicate: string, nouns:
 const FRESH_KINDS: ReadonlySet<string> = new Set(['text', 'integer', 'enum', 'boolean', 'ref'])
 const canBeFresh = (type: StoredNounType | undefined): boolean => type !== undefined && FRESH_KINDS.has(type.type) && !type.optional
 
-/** 有限但是超過這麼多個值的，當成用不完（D564 (4)）。 */
-const ENDLESS = 2n ** 64n
+/** 有限、但是至少有這麼多個值的，當成用不完（D564 (4)、D579 (11)；`choice-terms.ts` 的 `INEXHAUSTIBLE` 也是）。 */
+const ENDLESS = 2n ** 63n
 /** 沒有寫樣式的文字：一行裡的任何字元。 */
 const ANY_TEXT = '.*'
 
 /** 這個型別的值用不用得完（17 §1.1〔共識：D556、D564 (4)〕）；ref 看它指的識別欄位。
  *
- * - `runsOut`：enum、`boolean`、上下限都有寫的整數，和不超過 2 的 64 次方個值的文字（同時符合 `pattern` 和 `maxLength` 的有幾個）。
+ * - `runsOut`：enum、`boolean`、上下限都有寫的整數，和不到 2 的 63 次方個值的文字（同時符合 `pattern` 和 `maxLength` 的有幾個）。
  * - `treatedAsEndless`：值有限、但是更多的文字，例如 UUID，當成用不完，證據要列假設。
  * - `endless`：用不完的。
  * - `unknown`：樣式太複雜，算不出符合的有幾個。只看一次呼叫的檢查照用不完的做，證據要列假設。
@@ -193,7 +193,7 @@ function textSupply(pattern: string | undefined, maxLength: number | undefined):
 	const key = `${maxLength ?? ''}:${pattern ?? ''}`
 	const known = textSupplies.get(key)
 	if (known) return known
-	const count = countExpressionPatternTexts(pattern ?? ANY_TEXT, { ...(maxLength === undefined ? {} : { maxLength }), atMost: ENDLESS })
+	const count = countExpressionPatternTexts(pattern ?? ANY_TEXT, { ...(maxLength === undefined ? {} : { maxLength }), atMost: ENDLESS - 1n })
 	const supply = count === undefined ? 'unknown' : count === 'infinite' ? 'endless' : count === 'more' ? 'treatedAsEndless' : 'runsOut'
 	if (textSupplies.size >= TEXT_SUPPLY_LIMIT) textSupplies.clear()
 	textSupplies.set(key, supply)
@@ -268,6 +268,11 @@ export function unsourcedNouns(world: ExpressionWorld, operationId: string): Rea
 	if (!operation || operation.deleted || uses.choices.size === 0 || operation.outcomes.some(outcomeRepaired)) return new Set()
 	const listed = (noun: string) => uses.changes.has(noun) || (['params', 'returns', 'choices'] as const).some(field => uses[field].get(noun)?.includes(operationId) === true)
 	return new Set([...uses.choices.keys()].filter(noun => !listed(noun) && definedByOf(world.noun(noun)?.data) === undefined))
+}
+
+/** 有 `definedBy` 又被某個操作挑的名詞（`operation.choice_computed`，D523 (2)）：照定義算還是照挑的算不清楚，靠到它的證明不升覆蓋的層級（D577）。 */
+export function computedPicks(world: ExpressionWorld): ReadonlySet<string> {
+	return new Set([...nounUses(world).choices.keys()].filter(noun => definedByOf(world.noun(noun)?.data) !== undefined))
 }
 
 /** 錨在操作上的一筆錨點（`effect` 以外）讀到 `nouns` 裡的哪些，和經過哪些名詞讀到的：連到的 Predicate，或決定結果的決策表。 */

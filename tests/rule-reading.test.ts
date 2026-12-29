@@ -234,6 +234,25 @@ describe('one example for a Rule in reading mode (D435 (4), D439 (7))', () => {
 		] })
 	})
 
+	it('shows one kind of a Rule anchored on several kinds of things: operations, then Lifecycles, then nouns (D550 (9))', async () => {
+		const file = { type: 'record', fields: [{ key: 'title', title: '標題', type: { type: 'text' } }] }
+		const door = keyViewOf({ subject: { title: '門', summary: '開和關' }, model: { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed' } } } } } as never)
+		const { index, ids } = await workspace([
+			{ op: 'create', kind: 'operation', alias: 'tmp:submit', data: { key: 'submitOrder', title: '送出訂單', outcomes: [{ key: 'done', code: 'DONE', title: '完成', kind: 'success' }] } },
+			{ op: 'create', kind: 'noun', alias: 'tmp:file', data: { key: 'tableFile', title: '檔案', definition: '一個檔案。', type: file } },
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: door as unknown as JsonObject },
+			// 錨點的順序和顯示的順序相反。
+			{ op: 'create', kind: 'rule', alias: 'tmp:all', data: { parent: 'tmp:order', statement: '三種都有。', anchors: [{ nounId: 'tmp:file', kind: 'shape', fields: ['title'] }, { lifecycleId: 'tmp:door', event: 'open', kind: 'permission' }, { operationId: 'tmp:submit', kind: 'effect', outcome: 'done' }] } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:two', data: { parent: 'tmp:order', statement: '兩種。', anchors: [{ nounId: 'tmp:file', kind: 'shape', fields: ['title'] }, { lifecycleId: 'tmp:door', event: 'open', kind: 'permission' }, { lifecycleId: 'tmp:door', event: 'close', kind: 'permission' }] } },
+		])
+		const shown = async (id: string) => {
+			const read = await example(index, id)
+			return read.kind === 'anchor' ? read.fragments.map(fragment => fragment.at) : read.kind
+		}
+		expect(await shown(ids.all!)).toEqual(['operation'])
+		expect(await shown(ids.two!)).toEqual(['event', 'event'])
+	})
+
 	it('names the operation and the outcome of a Rule anchored only on operations, in the order of its anchors (D550 (9))', async () => {
 		const outcomes = [{ key: 'done', code: 'DONE', title: '完成', kind: 'success' }, { key: 'outOfStock', code: 'OUT_OF_STOCK', title: '庫存不足', kind: 'failure' }]
 		const { engine, index, ids } = await workspace([

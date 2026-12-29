@@ -94,7 +94,7 @@ describe('靠「挑得到」的 invariant 的假設', () => {
 		expect(level).toBe('proved')
 		expect(assumptions).toContain(OPERATION_INVARIANT_REUSED_PICKS_ASSUMPTION)
 	})
-	// D564 (4)：文字看同時符合 `pattern` 和 `maxLength` 的有幾個。沒有樣式時，3 個字元以內不超過 2 的 64 次方個。
+	// D564 (4)：文字看同時符合 `pattern` 和 `maxLength` 的有幾個。沒有樣式時，3 個字元以內不到 2 的 63 次方個。
 	const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'
 	/** 要記住最近 30 個字元才知道符不符合，算有幾個時走不完。 */
 	const COMPLEX = '[0-9]*1[0-9]{30}|1'
@@ -107,7 +107,10 @@ describe('靠「挑得到」的 invariant 的假設', () => {
 		['樣式只有 9 個值', { type: 'text', pattern: '[1-9]' }, [OPERATION_INVARIANT_REUSED_PICKS_ASSUMPTION]],
 		['樣式讓很長的 maxLength 也只有幾個值', { type: 'text', maxLength: 36, pattern: '[1-9][0-9]?' }, [OPERATION_INVARIANT_REUSED_PICKS_ASSUMPTION]],
 		['一直加長的樣式被 maxLength 截斷，值夠少', { type: 'text', maxLength: 10, pattern: '[0-9]+' }, [OPERATION_INVARIANT_REUSED_PICKS_ASSUMPTION]],
-		['一直加長的樣式被 maxLength 截斷，值超過 2 的 64 次方個', { type: 'text', maxLength: 36, pattern: '[0-9]+' }, [OPERATION_INVARIANT_ENDLESS_PICKS_ASSUMPTION]],
+		['一直加長的樣式被 maxLength 截斷，值超過 2 的 63 次方個', { type: 'text', maxLength: 36, pattern: '[0-9]+' }, [OPERATION_INVARIANT_ENDLESS_PICKS_ASSUMPTION]],
+		// 界線（D579 (11)）：2 + 4 + … + 2 的 62 次方是 2 的 63 次方減 2，再加另外寫的一個或兩個。
+		['比 2 的 63 次方少一個', { type: 'text', pattern: '[01]{1,62}|a' }, [OPERATION_INVARIANT_REUSED_PICKS_ASSUMPTION]],
+		['剛好 2 的 63 次方個', { type: 'text', pattern: '[01]{1,62}|a|b' }, [OPERATION_INVARIANT_ENDLESS_PICKS_ASSUMPTION]],
 		['UUID 的樣式', { type: 'text', pattern: `${UUID}|1` }, [OPERATION_INVARIANT_ENDLESS_PICKS_ASSUMPTION]],
 		['UUID 的樣式，另外有 maxLength', { type: 'text', maxLength: 36, pattern: `${UUID}|1` }, [OPERATION_INVARIANT_ENDLESS_PICKS_ASSUMPTION]],
 		['樣式太複雜，算不出來', { type: 'text', maxLength: 10_000, pattern: COMPLEX }, [OPERATION_INVARIANT_UNCOUNTED_PICKS_ASSUMPTION]],

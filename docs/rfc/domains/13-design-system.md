@@ -30,7 +30,7 @@
   - 每個 Design System 記錄自己目前使用的版本 hash，載入時驗證檔案內容和 hash 相符（D52）。
   - working tree 只保留目前被任何 Design System 引用的版本：切換版本的變更集同時刪掉不再被引用的舊檔，舊版本留在 Git 歷史裡。
   - 設定大小上限，超過就警告；第一版不用 Git LFS。
-  - 大小有兩個上限〔共識：D549〕：偏大的套件只警告；解壓縮之後超過解壓縮的上限就拒絕上傳，不會存進 Git。
+  - 大小有兩個上限〔共識：D549〕：偏大的套件只警告；解壓縮之後超過解壓縮的上限就拒絕上傳，不會存進 Git。檔案數超過上限時也拒絕〔共識：D579〕。
 
 ## 3. 套件的涵蓋範圍〔共識：D34、D35〕
 
@@ -110,7 +110,7 @@
 在 specdesk 之外建置 ──► 上傳到變更集 ──► 驗證 ──► 核准（D124）──► merge，成為目前使用的版本
 ```
 
-- **G1 條件**〔共識：D38、D52、D475〕：以 ~~Partition~~ 應用為單位（2026-12-19 由 D475 修訂）。正式 View 只能用所屬 ~~Partition~~ 應用的 Design System 的 widget；那個 Design System 的目前版本要通過 manifest 驗證，而且所有範例都能渲染。只在應用有正式 View 時檢查：還沒有任何正式 View 時，Design System 目前不能用也不擋 merge〔共識：D549〕。
+- **G1 條件**〔共識：D38、D52、D475〕：以 ~~Partition~~ 應用為單位（2026-12-19 由 D475 修訂）。正式 View 只能用所屬 ~~Partition~~ 應用的 Design System 的 widget；那個 Design System 的目前版本要通過 manifest 驗證，而且所有範例都能渲染。只在應用有正式 View 時檢查：還沒有任何正式 View 時，Design System 目前不能用也不擋 merge〔共識：D549〕。根節點的內建 `View` 不屬於任何 Design System，不受這個條件限制〔共識：D579〕。
 - **影響範圍**：切換某個 Design System 的版本，只影響指定它的 ~~Partition~~ 應用底下的 View（2026-12-19 由 D475 修訂：Partition 改成應用）。
 - **審查**：切換 Design System 版本是一次變更集的變更。specdesk 比對新舊兩個 hash 的 manifest，列出 tokens、widget、主題、viewport 和 DESIGN.md 的差異，讓核准人看得懂這次切換改了什麼。
 - **演進時的影響**〔共識：D161〕：套件是整包程式碼，從 manifest 看不出哪個 widget 的實作改了，所以不照 widget 逐一判斷：
