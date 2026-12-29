@@ -16,7 +16,7 @@ import { largest, minus as negated, order, over, plus, smallest, stepOf, whole, 
 import { FIXED_FROM, mapNames, nameOf, NO_NAMES, normalise, rename, sameGroup, textOf, type Names, type Renaming } from './names'
 import { othersMatter } from './others'
 import { distinctReasons, reasonOf, reasonText, type Reason } from './reasons'
-import { relevantTo, type Relevant } from './relevant'
+import { relevantTo, textsSpentUnseen, type Relevant } from './relevant'
 import { datedNames, stateSystem, type Asked, type Crowd, type Label, type State, type System, type What } from './system'
 import { createStepper } from './step'
 import { creatorsOf, identifies, lifecycleSubject, mayRunOut, operationTouches, ownerOf } from './subjects'
@@ -161,7 +161,7 @@ class Search {
 		this.maxTime = options.maxTime ?? MAX_TIME
 		this.maxStates = options.maxStates ?? MAX_STATES
 		this.lists = [...relevant.nouns.keys()].filter(noun => world.noun(noun)?.type?.type === 'list' && ownerOf(world, noun).kind !== 'none' && values.constant(noun) === undefined).sort()
-		this.others = othersMatter(world, relevant, on.claim)
+		this.others = othersMatter(world, { ...relevant, spent: values.spent }, on.claim)
 		this.crowd = { kinds: new Set(this.others), placed: false }
 		this.mostSubjects = Math.max(MOST_SUBJECTS, options.subjects ?? 0)
 		this.until = { time: this.maxTime, states: this.maxStates }
@@ -258,6 +258,8 @@ class Search {
 			limits.push({ kind: 'names_apart' })
 			bounds.push({ code: 'not_found_in_range', detail: 'names_apart' })
 		}
+		// 文字的編號被和主張無關的操作用掉，這裡看不到（D585 (6)）。少看到的只會讓路變少，所以不影響「沒有路」的反例。
+		else if (values.spent.has('text') && textsSpentUnseen(world, relevant)) limits.push({ kind: 'names_apart' })
 		return [limits, bounds]
 	}
 
@@ -287,7 +289,12 @@ class Search {
 		return placed.status === 'holds' && placed.vacuous === undefined ? { ...alone, vacuous: undefined } : alone
 	}
 
-	/** 只放一個時已經查出成立，沒有主體個數的限定；真的放好幾個只是要看前提，不用再找反例。 */
+	/**
+	 * 只放一個時已經查出成立，不確定的只有前提碰不碰得到。真的放好幾個那一次只回答前提：
+	 *
+	 * - 答的都是只放一個時的結論和限定，那一次不管得到什麼都不會改。所以不用再多放一個找反例。
+	 * - 前提是「有沒有碰到」，放 N 個時確定碰得到，再多放一個也照樣碰得到。
+	 */
 	private proven = false
 
 	/** 先放 N 筆；差幾筆就有答案的，一次把一份清單加一筆再試（17 §5.1「筆數怎麼選」〔共識：D555、D571 (4)、D576〕）。 */

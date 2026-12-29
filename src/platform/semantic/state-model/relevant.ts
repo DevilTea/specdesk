@@ -4,7 +4,7 @@ import { listChange, wholeFormula } from '../list-map'
 import { fieldValueType, refReferences, type StoredFieldType } from '../noun-type'
 import { alwaysFits } from './fits'
 import { flowsOf } from './flows'
-import { environmentEvents, guardReads, operationParts, type EnvironmentEvent, type OperationParts } from './parts'
+import { environmentEvents, guardReads, operationParts, type EnvironmentEvent, type OperationParts, type OutcomePart } from './parts'
 import { nounUses } from '../operation-returns'
 import { lifecycleTriggers } from '../operation-lifecycle'
 import type { Reads } from './reads'
@@ -84,16 +84,16 @@ export function relevantTo(world: ExpressionWorld, claim: RuleClaim): Relevant {
 				const referring = referringTo(world, noun)
 				for (const item of referring.length > 0 ? [noun, ...referring] : []) put(nouns, item, 6, id)
 			}
-			for (const { noun, fresh } of part.outcome.choices ?? []) if (fresh) ofFresh(noun)
+			for (const { noun, fresh } of part.outcome.choices ?? []) if (fresh) ofFresh(noun, limited(part, noun))
 		}
 	}
 	/**
-	 * 把同一組的值用掉的都相關：`fresh` 的值用得完（算不出有幾個值的也照用得完的）時，和主張是 `recoverability` 時（D585 (5)）。
+	 * 把同一組的值用掉的都相關：`fresh` 的值用得完（算不出有幾個值的也照用得完的）時，和主張是 `recoverability`、或挑的值有 `choices` 的限制時（D585 (5)）。
 	 * 用不完的只要避開識別值、挑過的和主體的名字（§1.1），所以組裡別的名詞存著什麼沒有關係。
 	 */
-	const ofFresh = (noun: string) => {
+	const ofFresh = (noun: string, narrowed: boolean) => {
 		const runsOut = mayRunOut(world, noun)
-		if (!runsOut && claim.claim.kind !== 'recoverability') return
+		if (!runsOut && !narrowed && claim.claim.kind !== 'recoverability') return
 		for (const place of flows.groupOf(noun)) {
 			const member = place.noun
 			if (ownerOf(world, member).kind !== 'none' && (runsOut || isIdentity(world, place))) put(nouns, member, 8, noun)
@@ -147,7 +147,29 @@ export function spentKind(world: ExpressionWorld, type: unknown): SpentKind | un
  * 其他的只問有沒有一種走法，永遠挑得到一個新的，少一個可以挑的不會多出走法。
  */
 function spentIn(world: ExpressionWorld, claim: RuleClaim, operations: readonly string[]): ReadonlySet<SpentKind> {
-	return new Set(operations.flatMap(id => operationParts(world, id)?.outcomes ?? []).flatMap(({ outcome, limits }) => (outcome.choices ?? []).flatMap(({ noun, fresh }) => fresh && (claim.claim.kind === 'recoverability' || limits.some(limit => limit.reads.given.has(noun))) ? spentKind(world, world.noun(noun)?.type) ?? [] : [])))
+	return new Set(operations.flatMap(id => operationParts(world, id)?.outcomes ?? []).flatMap(part => (part.outcome.choices ?? []).flatMap(({ noun, fresh }) => fresh && (claim.claim.kind === 'recoverability' || limited(part, noun)) ? spentKind(world, world.noun(noun)?.type) ?? [] : [])))
+}
+
+/** 挑這個名詞的值有 `choices` 的限制：合適的可能只有幾個。 */
+const limited = ({ limits }: OutcomePart, noun: string): boolean => limits.some(limit => limit.reads.given.has(noun))
+
+/**
+ * 有沒有和主張無關的操作會用掉一個文字的編號：用 `fresh` 挑、放進清單的識別欄位、當成建立的主體的名字。相關的操作挑的和建立的都記著，只有不相關的操作，和放進沒有放值的清單的，看不到（17 §5.3〔共識：D585 (6)〕）。
+ */
+export function textsSpentUnseen(world: ExpressionWorld, relevant: Relevant): boolean {
+	const isText = (noun: string | undefined) => noun !== undefined && spentKind(world, world.noun(noun)?.type) === 'text' && !mayRunOut(world, noun)
+	return world.resources.some(({ kind, id, deleted }) => kind === 'operation' && !deleted && operationParts(world, id)?.outcomes.some(({ outcome, changes }) => {
+		const seen = relevant.operations.has(id)
+		return [...changes].some(([noun, effects]) => (!seen || !relevant.nouns.has(noun)) && keepsIdentity(world, noun, 'text') && (effects.length === 0 || effects.some(({ entry }) => writesIdentity(world, entry, noun))))
+			|| (!seen && ((outcome.choices ?? []).some(({ noun, fresh }) => fresh && isText(noun)) || (outcome.creates !== undefined && isText(lifecycleSubject(world, outcome.creates)))))
+	}))
+}
+
+/** 這個改法可能存進新的識別值：新增、改識別欄位、整份換掉。只移除或改別的欄位的不會。 */
+function writesIdentity(world: ExpressionWorld, entry: unknown, noun: string): boolean {
+	const type = world.noun(noun)?.type
+	const change = listChange(entry)
+	return !change || wholeFormula(entry) !== undefined || change.add.length > 0 || (type?.type === 'list' && type.identity !== undefined && Object.hasOwn(change.change?.set ?? {}, type.identity))
 }
 
 /** 清單的識別欄位是這一種值的。 */

@@ -41,8 +41,10 @@ export type Facts = Readonly<{
 	/** 地方（`placeKey`）→ 存進去的每一個式子。 */
 	sources: ReadonlyMap<string, readonly Source[]>
 	places: ReadonlyMap<string, Place>
-	/** 每一段運算式（和讀得到的那一筆）；決策表的格子不在裡面。 */
-	bodies: readonly Readonly<{ value: unknown; items: Item | undefined; context: Context }>[]
+	/** 每一段運算式（和讀得到的那一筆）；決策表的格子不在裡面。`stored` 是 `effect` 存進去的值，其他的是拿來判斷、比較的，或公式。 */
+	bodies: readonly Readonly<{ value: unknown; items: Item | undefined; context: Context; stored: boolean }>[]
+	/** 決策表每一欄的來源，不分型別。 */
+	sourced: readonly Readonly<{ source: Readonly<Record<string, unknown>>; context: Context }>[]
 	/** 決策表的數字欄：來源和格子裡的每一個數。 */
 	columns: readonly Readonly<{ source: Readonly<Record<string, unknown>>; numbers: readonly string[]; context: Context }>[]
 	/** 決策表的輸出寫死的每一個數。 */
@@ -67,7 +69,8 @@ export function isSetting(world: ExpressionWorld, noun: string): boolean {
 export function factsOf(world: ExpressionWorld, relevant: Relevant, claim: RuleClaim): Facts {
 	const parts = [...relevant.operations.keys()].flatMap(id => operationParts(world, id) ?? [])
 	const comparisons: Comparison[] = []
-	const bodies: { value: unknown; items: Item | undefined; context: Context }[] = []
+	const bodies: { value: unknown; items: Item | undefined; context: Context; stored: boolean }[] = []
+	const sourced: { source: Readonly<Record<string, unknown>>; context: Context }[] = []
 	const columns: { source: Readonly<Record<string, unknown>>; numbers: readonly string[]; context: Context }[] = []
 	const outputs = new Set<string>()
 	const sources = new Map<string, Source[]>()
@@ -92,8 +95,8 @@ export function factsOf(world: ExpressionWorld, relevant: Relevant, claim: RuleC
 			walk(item, outside ? items : enter(world, value, items), outside ? scopes : [...scopes, value], context, from)
 		}
 	}
-	const body = (value: unknown, items: Item | undefined, context: Context, from?: ClaimCondition) => {
-		bodies.push({ value, items, context })
+	const body = (value: unknown, items: Item | undefined, context: Context, from?: ClaimCondition, stored = false) => {
+		bodies.push({ value, items, context, stored })
 		walk(value, items, [], context, from)
 	}
 	/** 一段規格讀到的公式、Predicate 和決策表，各自看一次。 */
@@ -104,6 +107,7 @@ export function factsOf(world: ExpressionWorld, relevant: Relevant, claim: RuleC
 			if (!table) continue
 			for (const row of (Array.isArray(table.table.rules) ? table.table.rules : []) as readonly { then?: Readonly<Record<string, unknown>> }[]) for (const value of Object.values(row.then ?? {})) if (isDecimalString(value)) outputs.add(value)
 			for (const { id: column, source } of tableColumns(table)) {
+				sourced.push({ source, context })
 				const rows = [...Array.isArray(table.table.rules) ? table.table.rules : [], ...Array.isArray(table.table.infeasible) ? table.table.infeasible : []] as readonly { when?: Readonly<Record<string, StoredCell>> }[]
 				const numbers = rows.flatMap(row => row.when?.[column] === undefined ? [] : cellConditions(row.when[column]).flatMap(condition => isRecord(condition) ? Object.values(condition) : [condition])).filter(isDecimalString)
 				// 每一格也是一個比較（D566「看哪些比較式」）；要比的只有數字，其他型別的值全部放得下。
@@ -151,13 +155,14 @@ export function factsOf(world: ExpressionWorld, relevant: Relevant, claim: RuleC
 					}
 					const change = listChange(entry)
 					if (!change) {
-						body(entry, undefined, context)
+						body(entry, undefined, context, undefined, true)
 						put(target, entry, undefined)
 						continue
 					}
 					const item = itemOf(world, noun, MAPPED_ITEM)
-					body([change.remove, change.change?.where, ...Object.values(change.change?.set ?? {})], item, context)
-					body(change.add, undefined, context)
+					body([change.remove, change.change?.where], item, context)
+					body(Object.values(change.change?.set ?? {}), item, context, undefined, true)
+					body(change.add, undefined, context, undefined, true)
 					const fields = (set: Readonly<Record<string, unknown>>, items?: Item) => {
 						for (const [field, value] of Object.entries(set)) put(placeField(world, target, { id: field, key: undefined }), value, items)
 					}
@@ -194,7 +199,7 @@ export function factsOf(world: ExpressionWorld, relevant: Relevant, claim: RuleC
 		if (own?.kind === 'formula' && value.follow === undefined) return seen.includes(own.target) ? [] : parents(bodyOf(world, own.target), undefined, context, arithmetic, [...seen, own.target])
 		return placesOf(value, items, context).map(place => ({ place, arithmetic }))
 	}
-	return { comparisons, sources, places, bodies, columns, outputs: [...outputs], parts, placesOf, parents }
+	return { comparisons, sources, places, bodies, sourced, columns, outputs: [...outputs], parts, placesOf, parents }
 }
 
 export type Reference = Readonly<{ kind: 'formula' | 'predicate' | 'output'; target: string }>

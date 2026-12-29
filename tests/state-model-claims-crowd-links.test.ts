@@ -183,6 +183,80 @@ describe('別人用 `fresh` 挑走的值，這一個就挑不到（D585 (4)(5)�
 		const spec = [noun('acc', TEXT), noun('z', NUMBER), noun('name', NUMBER, { ...ACCOUNT, initial: '77' }), flag('used', false, ACCOUNT), ...does('pick', { name: n('z'), used: TRUE }, { params: ['acc'], when: not(used), ...NEW }), predicated('choice', 'tmp:only', 'pick', 'done', cmp('eq', n('z'), int(5)))]
 		expect((await at(spec, { c: always(any(not(used), cmp('eq', n('name'), int(5)))) })).ask()).toMatch(/^undecided .*choice_impossible\(pick done z\)/u)
 	})
+
+	it('`choices` 只剩一個值時，和主張無關的操作先挑走也一樣（D585 (5)）', async () => {
+		for (const type of [TEXT, NUMBER]) {
+			const only = type === TEXT ? n('fixed') : int(5)
+			const spec = [noun('z', type), noun('fixed', type, { ...SYSTEM, outside: 'fixed' }), flag('used'), ...does('pick', { used: TRUE }, { when: not(used), ...NEW }), predicated('choice', 'tmp:only', 'pick', 'done', cmp('eq', n('z'), only))]
+			const burn = [noun('other', type, { ...SYSTEM, initial: type === TEXT ? 'zz' : '77' }), ...does('burn', { other: n('z') }, NEW)]
+			const claims = { c: always(not(all(used, not(used)))) }
+			expect((await at([...spec, ...burn], claims)).ask()).toMatch(/^undecided .*choice_impossible\(pick done z\)/u)
+		}
+	})
+
+	it('存進別的地方之後才比也算：清單的欄位、`definedBy`、決策表', async () => {
+		const waiting = cmp('eq', n('name'), lit('text', 'zz'))
+		const base = [noun('acc', TEXT), noun('q', TEXT), noun('z', TEXT), noun('fixed', TEXT, { ...SYSTEM, outside: 'fixed' }), noun('name', TEXT, { ...ACCOUNT, initial: 'zz' })]
+		const pick = (set: Json = {}) => does('pick', { name: n('z'), ...set }, { params: ['acc'], when: waiting, ...NEW })
+		const list = [...base, noun('kept', { type: 'list', fields: [field('code', TEXT)] }, { ...ACCOUNT, initial: [] }), ...pick({ kept: { edit: { add: [{ record: { code: n('z') } }] } } })]
+		expect((await at(list, { c: { ...back(any({ op: 'exists', list: 'kept', as: 'k', holds: cmp('eq', { field: 'code', of: 'k' }, n('q')) }, cmp('eq', n('q'), lit('text', 'zz'))), waiting), for: ['q'] } })).ask()).toMatch(/^undecided (?!budget)/u)
+		const shown = [...base, ...pick(), rule('tmp:copied', { expression: { formulas: { copied: { type: TEXT, expression: n('name') } } } }), noun('shown', TEXT, { definedBy: { formula: 'copied' } })]
+		expect((await at(shown, { c: { ...back(same('shown', 'q'), waiting), for: ['q'] } })).ask()).toMatch(/^undecided (?!budget)/u)
+		const table = [
+			...base, ...pick(), rule('tmp:isIt', { expression: { predicates: { isIt: { predicate: same('name', 'fixed') } } } }),
+			rule('tmp:sorted', { decisionTable: { key: 'sorted', inputs: ['isIt'], outputs: [{ key: 'o', type: { type: 'boolean' } }], hitPolicy: 'unique', rules: [{ key: 'on', when: { isIt: true }, then: { o: true } }, { key: 'off', when: { isIt: false }, then: { o: false } }] } }),
+		]
+		expect((await at(table, { c: back(yes({ output: 'sorted.o' }), waiting) })).ask()).toMatch(/^undecided (?!budget)/u)
+	})
+
+	it('沒有地方拿去比的不算：照樣成立，不用放好幾個主體', async () => {
+		const waiting = not(yes(n('merged')))
+		const spec = [
+			noun('acc', TEXT), noun('z', TEXT), flag('merged'), noun('approvals', { type: 'list', identity: 'id', fields: [field('id', TEXT), field('by', TEXT)] }, { ...SYSTEM, initial: [] }), flag('used', false, ACCOUNT),
+			...does('approve', { approvals: { edit: { add: [{ record: { id: n('z'), by: n('acc') } }] } }, used: TRUE }, { params: ['acc'], when: all(waiting, not(used)), ...NEW }),
+			...does('merge', { merged: TRUE }, { when: cmp('gte', { op: 'count', list: 'approvals' }, int(1)) }),
+		]
+		const space = await at(spec, { c: back(yes(n('merged')), waiting) })
+		expect(space.ask()).toBe('holds')
+		expect(space.limits()).not.toContain('names_apart')
+	})
+})
+
+describe('文字的編號被和主張無關的操作用掉，看不到時列出來（D585 (6)）', () => {
+	const NEW = (key: string) => ({ extra: { choices: [{ noun: key, fresh: true }] } })
+	const waiting = cmp('eq', n('last'), lit('text', 'zz'))
+	const base = [noun('q', TEXT), noun('z', TEXT), noun('last', TEXT, { ...SYSTEM, initial: 'zz' }), flag('ready'), ...does('pick', { last: n('z'), ready: TRUE }, { when: not(yes(n('ready'))), ...NEW('z') })]
+	const claims = { c: { ...back(cmp('eq', n('last'), n('q')), waiting), for: ['q'] }, loose: back(yes(n('ready')), not(yes(n('ready')))), always: always(any(not(yes(n('ready'))), yes(n('ready')))) }
+	const list = (initial: readonly Json[]) => noun('notes', { type: 'list', identity: 'id', fields: [field('id', TEXT), field('done', { type: 'boolean' })] }, { ...SYSTEM, initial })
+	const lost: Readonly<Record<string, readonly SemanticOperation[]>> = {
+		別的名詞用fresh挑: [noun('w', TEXT), noun('other', TEXT, { ...SYSTEM, initial: 'zz' }), ...does('burn', { other: n('w') }, NEW('w'))],
+		參數寫進清單的識別欄位: [noun('p', TEXT), list([]), ...does('note', { notes: { edit: { add: [{ record: { id: n('p'), done: TRUE } }] } } }, { params: ['p'] })],
+		參數當成建立的主體的名字: [noun('van', TEXT), lamp('truck', VAN), operation('buy', [failure('taken'), outcome('done', { creates: 'tmp:truck', whenExists: 'taken' })], ['van'])],
+	}
+
+	it.each(Object.entries(lost))('%s', async (_, extra) => {
+		const space = await at([...base, ...extra], claims)
+		expect(space.ask('c')).toBe('holds')
+		expect(space.limits('c')).toEqual(['names_apart'])
+		// 沒有拿編號去比的，和不是 `recoverability` 的不列。
+		for (const key of ['loose', 'always']) {
+			expect(space.ask(key)).toBe('holds')
+			expect(space.limits(key)).toEqual([])
+		}
+	})
+
+	it('沒有別的操作用得掉時不列：只移除或改別的欄位的、存進一般名詞的不算', async () => {
+		const harmless = [
+			list([{ id: 'a', done: false }]), noun('p', TEXT), noun('other', TEXT, { ...SYSTEM, initial: 'zz' }), ...does('keep', { other: n('p') }, { params: ['p'] }),
+			...does('drop', { notes: { edit: { remove: { as: 'r', where: yes({ field: 'done', of: 'r' }) } } } }), ...does('finish', { notes: { edit: { change: { set: { done: TRUE } } } } }),
+		]
+		for (const spec of [base, [...base, ...harmless]]) expect((await at(spec, claims)).limits('c')).toEqual([])
+	})
+
+	it('不影響「沒有路」的反例：少看到的只會讓路更少', async () => {
+		const once = [...base.slice(0, 4), flag('gone'), ...does('pick', { last: n('z') }, { when: all(waiting, not(yes(n('gone')))), ...NEW('z') }), ...does('leave', { gone: TRUE })]
+		expect((await at([...once, ...lost.別的名詞用fresh挑!], { c: claims.c })).ask()).toBe('fails leave:done')
+	})
 })
 
 describe('個數放得夠不夠', () => {

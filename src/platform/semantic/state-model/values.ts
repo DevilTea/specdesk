@@ -7,6 +7,7 @@ import { worldOutputs, type ExpressionWorld } from '../expression-world'
 import { INITIAL_FIELD, initialSchemaValue, OUTSIDE_FIELD } from '../noun-state'
 import { fieldValueType, mayLack, refReferences, setElementType, type StoredFieldType, type StoredNounType } from '../noun-type'
 import { valueSupply } from '../operation-choices'
+import { comparedPlaces } from './compared'
 import { ARITHMETIC_OPS, isSetting, readPlaces, referenceOf, visitThrough, type Comparison, type Facts, type Source } from './facts'
 import { boundsOf, difference, isNumeric, largest, linearOf, minus, numberOf, order, over, plus, smallest, spanOf, stepOf, times, whole, writeNumber, ZERO, type Linear, type NumericType, type Rational } from './numbers'
 import type { Relevant } from './relevant'
@@ -45,6 +46,8 @@ export type Values = Readonly<{
 	domain: (noun: string) => Domain
 	group: (place: Place | string) => NameGroup | undefined
 	groups: readonly NameGroup[]
+	/** 哪幾種值，被別人用掉就看得出來：`relevant.ts` 列的，而且挑的值有地方拿去比（{@link comparedPlaces}）。 */
+	spent: Relevant['spent']
 	/** 這個名詞裡放整數編號的地方；沒有的是 undefined。 */
 	numbered: (noun: string) => NamePlaces | undefined
 	/** 規格裡寫出來、合這個名詞的型別的名字。 */
@@ -328,7 +331,12 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 	for (const noun of [...given, ...relevant.nouns.keys(), ...relevant.claim.named, ...relevant.subjects.keys()]) for (const place of placesIn(nounPlace(world, noun))) touch(place)
 	const fresh = new Set(facts.parts.flatMap(({ outcomes }) => outcomes.flatMap(({ outcome }) => (outcome.choices ?? []).filter(choice => choice.fresh).map(choice => choice.noun))))
 	// 用不完的 `fresh` 不分哪一組，要避開的都一樣（17 §1.1）：看得出來有沒有被用掉時，會用掉文字的地方連在一起，才挑得到同一個。整數的編號不同種類之間當成不會重複，另外列成限定（D559）。
-	if (relevant.spent.has('text')) join([...known].filter(([, place]) => nameKind(place.type) === 'text' && (fresh.has(place.noun) || isIdentity(world, place) || creatorsOf(world, place.noun).length > 0)).map(([key]) => key))
+	const lookedAt = new Set(comparedPlaces(world, facts, known.values(), place => isIdentity(world, place)).flatMap(place => parentOf.has(placeKey(place)) ? root(placeKey(place)) : []))
+	const spent = new Set([...relevant.spent].filter(kind => [...fresh].some((noun) => {
+		const place = nounPlace(world, noun)
+		return nameKind(place.type) === kind && lookedAt.has(root(placeKey(place)))
+	})))
+	if (spent.has('text')) join([...known].filter(([, place]) => nameKind(place.type) === 'text' && (fresh.has(place.noun) || isIdentity(world, place) || creatorsOf(world, place.noun).length > 0)).map(([key]) => key))
 
 	const members = new Map<string, string[]>()
 	for (const key of parentOf.keys()) members.set(root(key), [...members.get(root(key)) ?? [], key])
@@ -516,7 +524,7 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 		const min = smallest([plus(smallest([ZERO, ...against, ...start])!, times(minusBy, whole(-2))), ...direct.map(item => plus(item, minus(minusBy)))])!
 		bounds.set(key, { min, max, up, down, place, type: boundsOf(place.type) })
 	}
-	return { domain, group, groups, numbered, written, constant, initial, bounds, linear, settled, unsupported: [...unsupported].sort() }
+	return { spent, domain, group, groups, numbered, written, constant, initial, bounds, linear, settled, unsupported: [...unsupported].sort() }
 }
 
 const isGiven = (source: Source, place: Place): boolean => source.context.given.has(place.noun) && place.fields.length === 0
