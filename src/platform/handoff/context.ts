@@ -422,10 +422,10 @@ export function coverageWithDecisions(input: Readonly<{
 	for (const thread of [...input.threads].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)) {
 		const binding = thread.decision?.binding
 		if (input.skipAnchors?.has(anchorId(thread.anchor))) continue
-		if (!binding || binding.finding || binding.binds.length !== 1 || binding.binds[0]!.row !== undefined || !countsInHandoff(thread, input.source)) continue
+		if (!binding || binding.binds.length !== 1 || binding.binds[0]!.row !== undefined || !countsInHandoff(thread, input.source)) continue
 		const bind = binding.binds[0]!
 		if (binding.kind === 'waive' && !input.lifecycles.has(bind.node)) continue
-		coverageDecisions.set(bind.node, [...(coverageDecisions.get(bind.node) ?? []), { id: thread.id, kind: binding.kind, digest: bind.digest }])
+		coverageDecisions.set(bind.node, [...(coverageDecisions.get(bind.node) ?? []), { id: thread.id, kind: binding.kind, digest: bind.digest, ...(binding.finding ? { finding: { code: binding.finding.code, path: binding.finding.path } } : {}) }])
 	}
 	if (input.rules !== undefined) return computeWith(input.index, input.policy, input.gapsBlock === true, coverageDecisions, { rules: input.rules, ...(input.gate ? { gate: input.gate } : {}) })
 	if (input.gate !== undefined) return coverageNow(input.index, input.policy, input.gapsBlock === true, coverageDecisions, input.gate)

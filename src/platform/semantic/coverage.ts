@@ -24,7 +24,7 @@ import { boundedText, sampledOn, checkAnchor, checkDefinition, SUGGESTION_SAMPLI
 import type { ExpressionWorld } from './expression-world'
 import type { GuardAbstraction } from './guard-abstraction'
 import { checkedScenarioCells, replayIn, indexExampleLifecycles, indexExamplesContext, indexGuardAbstraction, indexInvariantAnchors, indexLifecycleResolver, indexWorld } from './index-contributors'
-import { predicateReads, unsourcedNouns, valueSupply } from './operation-choices'
+import { predicateReads, unprovableNouns, valueSupply } from './operation-choices'
 import { checkOperationInvariant, invariantPremise, invariantSubject, outcomeEffects, type ConclusionVerdict, type PickPremise } from './operation-conclusions'
 import { lifecycleDigest } from './lifecycle'
 import { assertionKey, checkLifecycle, type LifecycleCheck } from './lifecycle-check'
@@ -75,7 +75,7 @@ import { LIFECYCLE_RESOURCE_KIND, ruleParentOf } from './schema'
  *   沒出現的是預算用完、沒有查完，照 D276 標成檢查沒有完成（`check_incomplete`），不是 `not_on_derived_path`。permission 錨點相同。
  * - 必要 assertion 的標示寫在 assertion 元素上（`necessary`，必填，D323），`true` 才算必要。
  * - 豁免（D278）是 Lifecycle 上的 Decision，種類是「豁免」，綁定行為投影的 digest（18 §2.1，D323、D339）：只改說明或 `key` 不會讓豁免失效。一份
- *   豁免涵蓋這個 digest 的全部必要 assertion FAIL；依據靠豁免成立時，主張寫出那個 Decision（D265）。
+ *   沒寫 `finding` 的豁免涵蓋這個 digest 的全部必要 assertion FAIL，寫了的只涵蓋那一個（11 §7.4）；依據靠豁免成立時，主張寫出那個 Decision（D265）。
  *
  * **通過檢查器**（11 §6 的檢查標示：「決策表通過檢查器，沒有缺口和矛盾」；W-03e 改用 `bedrock/decision` 的結果，D264、D326）：表格本身合法；
  * 欄的來源、輸出的名詞、Lifecycle、member、狀態都解析得到（有 error 時沒有分析結果），而且 Lifecycle 沒有軟刪除（11 §6：所在的 Lifecycle
@@ -425,7 +425,13 @@ export type CoverageReport = Readonly<{
 }>
 
 /** D278 的 Decision（綁定節點當時的 digest）：`accept_as_evidence` 是「接受為驗證依據」，`waive` 是「豁免」。 */
-export type CoverageDecision = Readonly<{ id: string; kind: 'accept_as_evidence' | 'waive'; digest: string }>
+export type CoverageDecision = Readonly<{
+	id: string
+	kind: 'accept_as_evidence' | 'waive'
+	digest: string
+	/** 豁免寫了 `finding` 時只涵蓋那一個已知矛盾（11 §7.4）；沒有時涵蓋這個 digest 的全部。 */
+	finding?: Readonly<{ code: string; path: string }>
+}>
 
 /** 一個節點（Rule 或 Lifecycle）上記錄的 Decision。呼叫端先載入，這裡同步查。 */
 export type CoverageDecisionSource = (nodeId: string) => readonly CoverageDecision[]
@@ -481,7 +487,10 @@ export type LifecycleView = Readonly<{
 	necessaryFailures: readonly string[]
 	/** 必要、在 guard 之下沒有查完的 assertion（D568；沒有時沒有這個欄位）。 */
 	necessaryUndecided?: readonly string[]
-	/** 綁定目前行為投影 digest 的豁免 Decision 的 ID（D278、D323）；沒有時是 `undefined`。一份豁免涵蓋這個 digest 的全部必要 assertion FAIL。 */
+	/**
+	 * 綁定目前行為投影 digest 的豁免 Decision 的 ID（D278、D323；好幾份時用逗號分開），全部的 `necessaryFailures` 都有豁免涵蓋時才有。沒寫 `finding` 的豁免涵蓋這個 digest 的全部必要
+	 * assertion FAIL，寫了的只涵蓋那一個（11 §7.4）。
+	 */
 	waiver?: string
 }>
 
@@ -533,11 +542,15 @@ export function lifecycleFacts(data: unknown, derivedOptions?: DerivedPathOption
  * {@link necessaryAssertionsUndecided}。
  */
 export function necessaryAssertionFailures(data: unknown, facts: LifecycleFacts, guards?: GuardAbstraction): readonly string[] {
+	return necessaryNames(data, failingAssertions(facts, guards))
+}
+
+/** FAIL 的 assertion（編譯結果裡的路徑），guard 之下有結論的照 guard 之下的。 */
+function failingAssertions(facts: LifecycleFacts, guards: GuardAbstraction | undefined): readonly (readonly string[])[] {
 	// guard 之下沒有結論的（巢狀 `defs`、沒有做完的）照原本的結果。
-	const failing = guards?.applied
+	return guards?.applied
 		? [...facts.failing.filter(path => !guards.assertions.has(path.join('/'))), ...[...guards.assertions].flatMap(([path, status]) => status === 'fail' ? [path.split('/')] : [])]
 		: facts.failing
-	return necessaryNames(data, failing)
 }
 
 /** 標成必要、在 guard 之下沒有查完的 assertion（排序，D568）：檢查沒有完成，不能說沒有必要的 assertion FAIL。 */
@@ -565,9 +578,26 @@ export function lifecycleView(resource: IndexedResource, decisions: CoverageDeci
 
 function viewWith(resource: IndexedResource, facts: LifecycleFacts, decisions: CoverageDecisionSource, guards?: GuardAbstraction): LifecycleView {
 	const model = lifecycleModelOf(resource.data)
-	const waiver = model && decisions(resource.id).find(decision => decision.kind === 'waive' && decision.digest === model.digest)
+	const waiver = model && waiversOf(model, failingAssertions(facts, guards), decisions(resource.id).filter(decision => decision.kind === 'waive' && decision.digest === model.digest))
 	const undecided = necessaryAssertionsUndecided(resource.data, guards)
-	return { deleted: resource.deleted, facts, ...(model ? { model } : {}), necessaryFailures: necessaryAssertionFailures(resource.data, facts, guards), ...(undecided.length > 0 ? { necessaryUndecided: undecided } : {}), ...(waiver ? { waiver: waiver.id } : {}) }
+	return { deleted: resource.deleted, facts, ...(model ? { model } : {}), necessaryFailures: necessaryAssertionFailures(resource.data, facts, guards), ...(undecided.length > 0 ? { necessaryUndecided: undecided } : {}), ...(waiver === undefined ? {} : { waiver }) }
+}
+
+/**
+ * 涵蓋全部必要 assertion FAIL 的豁免（`waives` 綁定的都是目前的 digest）；有一個沒有涵蓋到就是 undefined。一個 FAIL 有好幾份涵蓋時取第一份；沒有 FAIL 時是第一份沒寫 `finding` 的。`finding` 的位置和 `lifecycle.assertion_failed` 的
+ * 位置相同（元素 ID 的指標，D353）。
+ */
+function waiversOf(model: LifecycleModel, failing: readonly (readonly string[])[], waives: readonly CoverageDecision[]): string | undefined {
+	const marks = model.compiled.data.assertions ?? {}
+	const ids = new Set<string>()
+	for (const path of failing) {
+		if (!Object.hasOwn(marks, assertionKey(path))) continue
+		const { pointer } = model.compiled.locateConfigPath(path)
+		const covering = waives.find(({ finding }) => finding === undefined || (finding.code === 'lifecycle.assertion_failed' && finding.path === pointer))
+		if (!covering) return undefined
+		ids.add(covering.id)
+	}
+	return ids.size > 0 ? [...ids].join(', ') : waives.find(({ finding }) => finding === undefined)?.id
 }
 
 const INVARIANT_CLAIM = (target: string) => `The anchored ${target} is on a path derived from the Lifecycle model (11 §7.5), the Lifecycle check (the model check and the assertion check) finished, and no necessary assertion fails unless waived (D279). This is derived-path evidence: no assertion is linked to this Rule (D261) and no product test has run.`
@@ -935,8 +965,8 @@ async function workspaceExamples(index: DerivedIndex, { scenarios, all: analyses
 		await breathe()
 		const scope = invariants.get(anchor.key)!
 		const subject = invariantScopeSize(scope) === 0 ? undefined : invariantSubject(world, anchor.rule, anchor.index)
-		// 讀到在這個操作裡沒有來源的名詞（D528，validate 報 B 級）：證明不知道，會把它當成存著的資料，不採用。
-		if (!subject || predicateReads(world, subject.predicate, unsourcedNouns(world, subject.operation)).length > 0) continue
+		// 讀到在這個操作裡沒有來源的名詞，或有 `definedBy` 又被挑的名詞（D523 (2)、D528，validate 都報 B 級）：證明不知道值從哪裡來，不採用。
+		if (!subject || predicateReads(world, subject.predicate, unprovableNouns(world, subject.operation)).length > 0) continue
 		const checked = await within({ kind: 'invariant', rule: anchor.rule, index: anchor.index }, anchor.rule, `/anchors/${anchor.index}`, () => checkOperationInvariant(world, subject, lifecycles))
 		if (checked === undefined || typeof checked === 'string') {
 			invariants.set(anchor.key, { ...scope, ...undecidedOf([checked]) })

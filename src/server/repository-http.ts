@@ -14,7 +14,7 @@ import { getServerRuntime } from './runtime'
  * 的 cookie session（或那個專案的 Bearer token，存取守衛），權限和狀態由 `setup.ts` 判斷：讀取給成員和平台
  * 管理員，改變給有 `project.admin` 的成員，封存中一律拒絕（D197）。
  *
- * - `GET /api/projects/:slug/repository`：專案、G0 設定（沒有機密：公鑰、指紋、到期日）和最近一次 fetch 的結果。
+ * - `GET /api/projects/:slug/repository`：專案、G0 設定和最近一次 fetch 的結果。認證的公開資訊（種類、公鑰、指紋、到期日）只給專案管理，其他人的回應沒有 `credential`。
  * - `PUT /api/projects/:slug/repository`：`{ remoteUrl?, workspacePath?, knownHosts?, defaultBranchOverride?, fetchIntervalSeconds?, changeSetBackups?, botIdentity? }`
  *   （fetch 間隔是秒，60–86400，null 改回預設的 5 分鐘，D204；clone 之後也可以改；`botIdentity` 是 `{ name, email }`，merge commit
  *   的 author 和 committer，null 用服務內部的身分，23 §2 第 4 點）。

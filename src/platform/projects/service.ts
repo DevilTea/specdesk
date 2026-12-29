@@ -1017,8 +1017,8 @@ export class ProjectService {
 	 * 平台層級的 audit log（`project.admin_assigned`，`self` 標明是不是指派自己）。
 	 */
 	async assignProjectAdmin(idOrSlug: string, input: Readonly<{ accountId: string; roleId?: string }>, actor: ProjectActor): Promise<MemberView> {
-		// 先確認是平台管理員，才找專案（也不鎖那一列）：一般帳號不管 slug 存不存在都得到同樣的拒絕，不能探測。
-		await this.#requirePlatformAdmin(this.#db, actor)
+		// 先確認是平台管理員，才鎖專案那一列。看不到專案的人不管 slug 存不存在都得到 `project.not_found`，不能探測。
+		if (actorAccountId(actor) !== undefined) await this.#requirePlatformAdminOn(this.#db, idOrSlug, actor, 'Only a platform administrator can do this.')
 		return this.#mutate(idOrSlug, actor, { operation: 'project.admin', change: 'members', authorize: trx => this.#requirePlatformAdmin(trx, actor) }, async (trx, project, now) => {
 			const account = await this.#assertActiveAccount(trx, input.accountId)
 			const roles = await this.#roles(trx, project.id)
@@ -1105,15 +1105,15 @@ export class ProjectService {
 	 */
 	async beginDelete(idOrSlug: string, input: Readonly<{ confirmName: unknown }>, actor: ProjectActor): Promise<Readonly<{ id: string; slug: string; name: string }>> {
 		let projectId = ''
-		// 平台管理員的檢查在找專案、鎖那一列之前（不能探測 slug，也不能拿刪除去擋別人的寫入）。
-		await this.#requireDeleter(this.#db, actor)
+		// 平台管理員的檢查在鎖那一列之前（不能拿刪除去擋別人的寫入）。
+		await this.#requireDeleter(this.#db, idOrSlug, actor)
 		const outcome = await this.#transaction(async (trx) => {
 			const found = await this.#findRow(trx, idOrSlug)
 			if (!found) throw new ProjectError('project.not_found', `No project ${JSON.stringify(idOrSlug)}.`)
 			await trx.updateTable('projects').set(eb => ({ updated_at: eb.ref('updated_at') })).where('id', '=', found.id).execute()
 			const row = (await this.#findRow(trx, found.id))!
 			projectId = row.id
-			await this.#requireDeleter(trx, actor)
+			await this.#requireDeleter(trx, row.id, actor)
 			this.#assertDeletable(row, input)
 			if (row.deleting_at === null) {
 				const now = this.#now()
@@ -1128,8 +1128,18 @@ export class ProjectService {
 	}
 
 	/** 刪除只限平台管理員（29 §7）；CLI 也不行（刪除要伺服器的 runtime，`lifecycle.ts`）。 */
-	async #requireDeleter(executor: Executor, actor: ProjectActor): Promise<void> {
-		if (actor.kind !== 'account' || !await this.#actorIsPlatformAdmin(executor, actor)) throw new ProjectError('platform.admin_required', 'Only a platform administrator can delete a project.')
+	async #requireDeleter(executor: Executor, idOrSlug: string, actor: ProjectActor): Promise<void> {
+		const message = 'Only a platform administrator can delete a project.'
+		if (actor.kind !== 'account') throw new ProjectError('platform.admin_required', message)
+		await this.#requirePlatformAdminOn(executor, idOrSlug, actor, message)
+	}
+
+	/** 對一個專案做只限平台管理員的事：看不到這個專案的人（不是成員）得到 `project.not_found`，和專案不存在一樣；成員得到權限的拒絕。 */
+	async #requirePlatformAdminOn(executor: Executor, idOrSlug: string, actor: ProjectActor, message: string): Promise<void> {
+		if (await this.#actorIsPlatformAdmin(executor, actor)) return
+		const row = await this.#findRow(executor, idOrSlug)
+		if (!row || !await this.#actorMembership(executor, row.id, actor)) throw notFound()
+		throw new ProjectError('platform.admin_required', message)
 	}
 
 	/** 已封存（或已經在刪除中，重試），而且輸入的名稱相符。 */
@@ -1144,7 +1154,7 @@ export class ProjectService {
 	 * 或還沒封存的刪除請求不會排在寫入後面、也不會擋住寫入（`lifecycle.ts`）。回傳專案 ID。
 	 */
 	async checkDelete(idOrSlug: string, input: Readonly<{ confirmName: unknown }>, actor: ProjectActor): Promise<string> {
-		await this.#requireDeleter(this.#db, actor)
+		await this.#requireDeleter(this.#db, idOrSlug, actor)
 		const row = await this.#findRow(this.#db, idOrSlug)
 		if (!row) throw new ProjectError('project.not_found', `No project ${JSON.stringify(idOrSlug)}.`)
 		this.#assertDeletable(row, input)

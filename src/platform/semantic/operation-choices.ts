@@ -270,6 +270,14 @@ export function unsourcedNouns(world: ExpressionWorld, operationId: string): Rea
 	return new Set([...uses.choices.keys()].filter(noun => !listed(noun) && definedByOf(world.noun(noun)?.data) === undefined))
 }
 
+/**
+ * 證明說不準值從哪裡來的名詞，讀到它們的 invariant 的證明不升覆蓋的層級（11 §2；D523 (2)、D528）：{@link unsourcedNouns}，加上有 `definedBy` 又被某個操作挑的。後者照定義算還是照挑的算說不清楚
+ * （挑它的操作上報 `operation.choice_computed`），哪一個操作的 invariant 讀到都一樣。
+ */
+export function unprovableNouns(world: ExpressionWorld, operationId: string): ReadonlySet<string> {
+	return new Set([...unsourcedNouns(world, operationId), ...[...nounUses(world).choices.keys()].filter(noun => definedByOf(world.noun(noun)?.data) !== undefined)])
+}
+
 /** 錨在操作上的一筆錨點（`effect` 以外）讀到 `nouns` 裡的哪些，和經過哪些名詞讀到的：連到的 Predicate，或決定結果的決策表。 */
 export function nounsReadByAnchor(world: ExpressionWorld, rule: string, data: Readonly<JsonObject>, anchor: OperationAnchor, nouns: ReadonlySet<string>): ReadonlyMap<string, readonly string[]> {
 	if (anchor.kind !== 'invariant' && anchor.kind !== 'choice') return returnedReadByCondition(world, rule, data, anchor, nouns)

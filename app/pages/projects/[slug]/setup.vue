@@ -481,7 +481,7 @@ async function saveOperations(): Promise<void> {
           v-else
           class="text-sm text-muted"
         >
-          {{ t('g0.credential.none') }}
+          {{ t(repository.credential === undefined ? 'g0.credential.adminOnly' : 'g0.credential.none') }}
         </p>
 
         <UButton

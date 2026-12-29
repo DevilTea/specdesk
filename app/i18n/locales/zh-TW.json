@@ -1359,6 +1359,7 @@
     "credential": {
       "title": "3. 認證",
       "none": "還沒有設定認證。",
+      "adminOnly": "只有專案管理看得到認證的資料。",
       "kind": "種類",
       "kinds": {
         "ssh_generated": "specdesk 產生的 SSH 金鑰",

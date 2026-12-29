@@ -379,6 +379,29 @@ describe('what blocks the merge (5), (6)', () => {
 		})
 	})
 
+	it.each(['go', 'use'])('does not count a proof of the operation %s about a noun that is picked and also computed by a definition (D523 (2), D528)', async (reads) => {
+		const A = { literal: { type: 'text', value: 'a' } }
+		const fixed = rule('tmp:fixed', { expression: { formulas: { fixed: { type: TEXT, expression: A } } } })
+		const label = rule('tmp:shown', { expression: { formulas: { shown: { type: TEXT, expression: { noun: 'chosen' } } } } })
+		const levels = async (definedBy: Json, picks: boolean, read: string) => {
+			const row = scenario(['assigned'], [{ outcome: true }], [{ values: { assigned: 'z' }, expect: { outcome: 'ok' } }]) as unknown as { data: Json }
+			const space = await workspace([
+				noun('chosen', TEXT, definedBy), noun('label', TEXT, { definedBy: { formula: 'shown' } }), noun('own', TEXT), fixed, label, ASSIGNED, FEATURE,
+				operation('go', [outcome('ok', { changes: ['assigned'], ...(picks ? { choices: ['chosen'] } : {}) })]), operation('use', [outcome('ok', { changes: ['assigned'] })]),
+				rule('tmp:reader', { anchors: [{ operationId: reads, kind: 'invariant', outcome: 'ok', predicate: 'reader' }], expression: { predicates: { reader: { predicate: eq({ noun: read }, { noun: read }) } } } }),
+				{ ...row, data: { ...row.data, when: [`做 {{ref:${reads}}}`], demonstrates: ['tmp:reader'] } } as never,
+			])
+			const coverage = await computeCoverage(await indexOf(space.engine))
+			return coverage.rows.find(item => item.nodeId === space.ids['tmp:reader'])!.evidence.filter(item => item.kind === 'invariant_anchor').map(item => item.level)
+		}
+		const computed = { definedBy: { formula: 'fixed' } }
+		// 沒有操作挑它：照定義算，證明算數。
+		expect(await levels(computed, false, 'chosen')).toEqual(['proved'])
+		expect(await levels(computed, true, 'chosen')).toEqual(['examples'])
+		// 經過另一個名詞的定義讀到也一樣。
+		expect(await levels(computed, true, 'label')).toEqual(['examples'])
+	})
+
 	it('does not let another operation change it, or a definition compute it', async () => {
 		const other = await workspace([...go([limit]), operation('store', [outcome('ok', { changes: ['chosen'] })])])
 		expect((await found(other)).sort()).toEqual(['error operation.changes_chosen_noun /outcomes/0/changes/0', 'error operation.changes_chosen_noun /outcomes/1/choices/0/noun'])

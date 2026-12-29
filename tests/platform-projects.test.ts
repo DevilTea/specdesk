@@ -199,16 +199,23 @@ describe.each(TEST_DATABASE_KINDS)('projects, members and roles on %s', (kind) =
 		expect((await projects.findProject(project.slug))!.unmanaged).toBe(false)
 	})
 
-	it('refuses platform-administrator actions to everyone else before looking the project up, so slugs cannot be probed', async () => {
+	it('answers platform-administrator actions of someone who cannot see the project as if it did not exist, so slugs cannot be probed, and refuses a member', async () => {
 		const admin = await account({ admin: true })
 		const user = await account()
 		const { project } = await projects.createProject({ name: 'Probe', slug: slug() }, admin.actor)
 		await projects.archive(project.slug, admin.actor)
 		for (const target of [project.slug, 'no-such-project']) {
-			expect(await refusal(projects.assignProjectAdmin(target, { accountId: user.id }, user.actor)), target).toBe('platform.admin_required')
-			expect(await refusal(projects.beginDelete(target, { confirmName: 'Probe' }, user.actor)), target).toBe('platform.admin_required')
-			expect(await refusal(projects.checkDelete(target, { confirmName: 'Probe' }, user.actor)), target).toBe('platform.admin_required')
+			expect(await refusal(projects.assignProjectAdmin(target, { accountId: user.id }, user.actor)), target).toBe('project.not_found')
+			expect(await refusal(projects.beginDelete(target, { confirmName: 'Probe' }, user.actor)), target).toBe('project.not_found')
+			expect(await refusal(projects.checkDelete(target, { confirmName: 'Probe' }, user.actor)), target).toBe('project.not_found')
 		}
+		// 成員本來就看得到專案：得到權限的拒絕。
+		await projects.unarchive(project.slug, admin.actor)
+		await projects.addMember(project.slug, { accountId: user.id }, admin.actor)
+		await projects.archive(project.slug, admin.actor)
+		expect(await refusal(projects.assignProjectAdmin(project.slug, { accountId: user.id }, user.actor))).toBe('platform.admin_required')
+		expect(await refusal(projects.beginDelete(project.slug, { confirmName: 'Probe' }, user.actor))).toBe('platform.admin_required')
+		expect(await refusal(projects.checkDelete(project.slug, { confirmName: 'Probe' }, user.actor))).toBe('platform.admin_required')
 		// 權限的拒絕沒有碰到那一列（沒有開始刪除）。
 		expect(await projects.projectState(project.id)).toMatchObject({ archived: true, deleted: false })
 	})
@@ -228,8 +235,8 @@ describe.each(TEST_DATABASE_KINDS)('projects, members and roles on %s', (kind) =
 		expect(await refusal(projects.addMember(project.slug, { accountId: user.id }, user.actor))).toBe('project.not_found')
 		// 專案層級的紀錄只給成員：平台管理員把自己加進專案之後才看得到（29 §2）。
 		expect(await refusal(projects.projectAudit(project.slug, platformAdmin.actor))).toBe('project.not_found')
-		// 一般使用者不能指派專案管理。
-		expect(await refusal(projects.assignProjectAdmin(project.slug, { accountId: user.id }, user.actor))).toBe('platform.admin_required')
+		// 一般使用者不能指派專案管理；不是成員，看到的也是專案不存在。
+		expect(await refusal(projects.assignProjectAdmin(project.slug, { accountId: user.id }, user.actor))).toBe('project.not_found')
 		const assigned = await projects.assignProjectAdmin(project.slug, { accountId: platformAdmin.id }, platformAdmin.actor)
 		expect(assigned.permissions).toContain('project.admin')
 		// 專案的操作紀錄也記下成員的變更（22 §4），專案的成員看得到平台管理員加進了專案。

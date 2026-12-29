@@ -79,7 +79,7 @@ watch([inSetup, section, membership], ([setup, current, member]) => {
 	if (setup && member && !SETUP_SECTIONS.has(current)) void navigateTo(`${base.value}/setup`, { replace: true })
 })
 
-// D226：專案管理者才讀 Git 認證的到期日（連線設定的資料，成員都讀得到，但提醒只給專案管理者）。G0 頁更新認證之後重新讀同一份
+// D226：專案管理者才讀 Git 認證的到期日（連線設定的資料，伺服器也只給專案管理者）。G0 頁更新認證之後重新讀同一份
 // （`useProject().repository`），提醒跟著更新。
 const repository = context.repository
 const credential = computed(() => repository.data.value?.repository?.credential)

@@ -155,8 +155,23 @@ describe('the G0 routes (P0-09)', () => {
 		const member = await call('PUT', '/api/projects/guarded/repository', outsiderHeaders, { remoteUrl: remote.url })
 		expect(member.status).toBe(403)
 		expect(member.json).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['project.admin'] })
-		// 成員可以看 G0 的設定。
+		// 成員可以看 G0 的設定，看不到認證的公開資訊；專案管理和還沒設定認證時的 null 分得出來。
+		const read = async (headers: Record<string, string>) => (await call('GET', '/api/projects/guarded/repository', headers)).json as { repository: Record<string, unknown> | null }
 		expect((await call('GET', '/api/projects/guarded/repository', outsiderHeaders)).status).toBe(200)
+		expect((await call('PUT', '/api/projects/guarded/repository', adminHeaders, { remoteUrl: 'git@git.example.invalid:group/guarded.git' })).status).toBe(200)
+		expect((await read(adminHeaders)).repository).toHaveProperty('credential', null)
+		expect((await call('PUT', '/api/projects/guarded/repository/credential', adminHeaders, { kind: 'ssh_generate' })).status).toBe(200)
+		expect((await read(adminHeaders)).repository).toMatchObject({ credential: { kind: 'ssh_generated', publicKey: expect.stringContaining('ssh-ed25519') } })
+		const seen = (await read(outsiderHeaders)).repository
+		expect(seen).toMatchObject({ remoteUrl: 'git@git.example.invalid:group/guarded.git' })
+		expect(seen).not.toHaveProperty('credential')
+		expect(JSON.stringify(seen)).not.toContain('ssh-ed25519')
+		// 不是成員的平台管理員也看不到。
+		const rescuer = await createPasswordAccount({ accounts: await getAccountService(), admin: true })
+		const rescuerCookie = await signIn(origin, rescuer)
+		const rescued = (await read({ cookie: `${rescuerCookie.name}=${rescuerCookie.value}`, origin })).repository
+		expect(rescued).toMatchObject({ remoteUrl: 'git@git.example.invalid:group/guarded.git' })
+		expect(rescued).not.toHaveProperty('credential')
 	})
 
 	it('never send a token or a private key back, not even in a refusal of the request body', async () => {
