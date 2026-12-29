@@ -150,6 +150,12 @@ describe('an outcome an example row computes to is not left unsettled (D531)', (
 		expect(await limited([[HIT, { outcome: 'done' }], [{ left: '1', right: '1' }, { outcome: 'refused' }]])).toEqual([])
 	})
 
+	it('counts the outcome the model computes on a row that names one the environment decides (D578 (3))', async () => {
+		const base = [operation([outcome('jammed', 'failure', { source: 'environment' })]), FITS]
+		expect(open(await validate((await workspace([scenario([[HIT, { outcome: 'jammed' }]])], base)).engine))).toEqual([])
+		expect(open(await validate((await workspace([scenario([[{ left: '1', right: '1' }, { outcome: 'jammed' }]])], base)).engine))).toEqual([DONE])
+	})
+
 	it('still reports an outcome proved to be out of reach when a row says otherwise: one of the two checks is wrong', async () => {
 		const { engine, ids } = await workspace([], [operation(), condition('between', op('all', op('gte', { noun: 'left' }, int('5')), op('lte', { noun: 'left' }, int('3'))))])
 		const index = await indexOf(engine)

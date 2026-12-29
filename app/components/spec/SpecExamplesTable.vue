@@ -30,10 +30,10 @@ const layout = computed(() => exampleTableLayout(props.examples, props.columns ?
 const evaluated = computed(() => props.results?.rows !== undefined)
 const text = (value: unknown): string => transportValueText(value, t('spec.table.none'))
 const statusLabel = (status: string): string => te(`spec.examples.status.${status}`) ? t(`spec.examples.status.${status}`) : status
-/** 已表達、模型不可驗（D464）和算不出來一樣是中性：不是矛盾。 */
-const neutral = (status: string): boolean => status === 'incomplete' || status === 'notEvaluable' || status === 'unverifiable'
+/** 已表達、模型不可驗（D464）和算不出來一樣是中性：不是矛盾。由環境決定的結果不比（D578），也是中性。 */
+const neutral = (status: string): boolean => status === 'incomplete' || status === 'notEvaluable' || status === 'unverifiable' || status === 'notCompared'
 const statusColor = (status: string): 'success' | 'warning' | 'neutral' => status === 'consistent' ? 'success' : neutral(status) ? 'neutral' : 'warning'
-const statusIcon = (status: string): string => status === 'consistent' ? 'i-lucide-check' : neutral(status) ? 'i-lucide-circle-help' : 'i-lucide-triangle-alert'
+const statusIcon = (status: string): string => status === 'consistent' ? 'i-lucide-check' : status === 'notCompared' ? 'i-lucide-minus' : neutral(status) ? 'i-lucide-circle-help' : 'i-lucide-triangle-alert'
 /** 算出的值和預期不同、或不是一致時才另外寫出來。 */
 const showsActual = (cell: ExampleExpectCell): boolean => cell.actual !== undefined && cell.status !== 'consistent'
 const sourceLabel = (source: string): string => te(`spec.examples.source.${source}`) ? t(`spec.examples.source.${source}`) : source

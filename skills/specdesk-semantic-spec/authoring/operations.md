@@ -112,7 +112,8 @@ A Scenario tests an operation when one `when` step names it with `{{ref:<operati
 
 - `{ "outcome": true }` expects the outcome; the column is named `outcome`.
 - `{ "after": "tokens" }` expects a value after it; the column is named `after.tokens`.
-- Give every outcome a row, except those from the environment. `get_coverage` lists the outcomes without one under `operations`.
+- Give every outcome a row. `get_coverage` lists the outcomes without one under `operations`.
+- For an outcome with `source: "environment"`, the row says that the outside system gave it this time: write it under `outcome`, and give at least one `after`. The outcome itself is not compared, so without `after` the row tests nothing.
 - Give `after` in the failure rows too: a refusal changes nothing, unless an effect says so.
 
 ```json batch
@@ -128,7 +129,9 @@ A Scenario tests an operation when one `when` step names it with `{{ref:<operati
         { "title": "name in use", "source": "requirement", "values": { "callerRole": "ADMIN", "tokenName": "ci", "tokens": [{ "name": "ci", "used": true }] },
           "expect": { "outcome": "nameTaken" } },
         { "title": "project full", "source": "requirement", "values": { "callerRole": "ADMIN", "tokenName": "ci", "tokens": [{ "name": "a", "used": true }, { "name": "b", "used": false }] },
-          "expect": { "outcome": "limitReached" } } ] } } },
+          "expect": { "outcome": "limitReached" } },
+        { "title": "service down", "source": "requirement", "values": { "callerRole": "ADMIN", "tokenName": "ci", "tokens": [] },
+          "expect": { "outcome": "unavailable", "after.tokens": [] } } ] } } },
   { "op": "create", "kind": "scenario", "data": { "title": "Deleting a token", "demonstrates": ["tmp:name", "tmp:removes"],
     "when": ["the caller calls {{ref:deleteToken}}"], "then": ["the caller gets {{value:outcome}}"],
     "examples": { "inputs": ["tokenName", "tokens"], "expects": [{ "outcome": true }, { "after": "tokens" }],
@@ -154,7 +157,7 @@ The model is checked for every input that selects each outcome, not only for the
 | `effect.conflict` | Two effects of one outcome give different values to a noun. Fix the Rules |
 | `anchor.effect_breaks_invariant` | The outcome can make an invariant false. Decide what is missing: a condition or a part of the effect. When it is about the values of one call, the claim itself may be wrong |
 | `example.mismatch` | A row and the model disagree (examples.md) |
-| `example.model_unverifiable` | A row expects what the model cannot compute: a text-only condition or effect, or an outcome from the environment |
+| `example.model_unverifiable` | A row expects what the model cannot compute: a text-only condition or effect |
 
 The `effect.*` and `anchor.*` findings above give inputs that show the problem in `sampling.inputs`. Read those first.
 

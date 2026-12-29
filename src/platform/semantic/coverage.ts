@@ -341,13 +341,14 @@ export function operationOutcomeGaps(operations: readonly Pick<CoverageOperation
 		blocking,
 		path: target.path,
 		target: target.outcome,
-		message: `The outcome ${target.key} at ${target.path} of the operation ${operation.nodeId} has no example row that tests the operation and expects this outcome in a passing outcome column (result: ${target.result}; 11 §6, D491, D492).`,
+		message: `The outcome ${target.key} at ${target.path} of the operation ${operation.nodeId} has no example row that tests the operation and ${target.source === 'environment' ? 'gives this outcome with at least one after column, all of them passing' : 'expects this outcome in a passing outcome column'} (result: ${target.result}; 11 §6, D491, D492${target.source === 'environment' ? ', D578' : ''}).`,
 	})))
 }
 
 /**
  * 操作的一個結果目標（11 §6〔共識：D491 (2)〕）：`outcome` 是結果 ID，`path` 是它在操作檔案裡的位置。結果照 D455 分：沒命中（`not_hit`）、還沒檢查
  * （`unchecked`，求值預算跳過的列可能給它）、命中了但缺結果欄（`no_expected`）、求不出（`not_evaluable`）、不符（`mismatch`）、通過（`passed`）。
+ * 由環境決定的結果（`source: "environment"`）看列的 after 欄，缺的是 after 欄（D578 (3)）。
  * 缺口和 Rule 上的目標相同（D492 (1)）：結果在 {@link EXAMPLE_TARGET_GAP_RESULTS} 裡的都是，`gap` 是 `true`（{@link operationOutcomeGaps}；Workbench 照它標，不另外判斷）。
  * `scenarios` 是有關的 Scenario（照檔案順序），和 Rule 的目標同一個形狀。
  */
@@ -1011,8 +1012,10 @@ function examplesMark(analysis: ExamplesAnalysis | undefined, lifecycleDeleted: 
 	let guards = 0
 	let tables = 0
 	for (const row of analysis.rows) {
-		if (row.expects.some(item => item.status !== 'consistent') || row.guards.some(item => item.status !== 'consistent') || row.tables.some(item => item.status !== 'consistent')) return undefined
-		expects += row.expects.length
+		// 由環境決定的結果的結果欄不比（D578 (3)）：不擋標示，也不算比對了一個值。
+		const compared = row.expects.filter(item => item.status !== 'notCompared')
+		if (compared.some(item => item.status !== 'consistent') || row.guards.some(item => item.status !== 'consistent') || row.tables.some(item => item.status !== 'consistent')) return undefined
+		expects += compared.length
 		guards += row.guards.length
 		tables += row.tables.length
 	}

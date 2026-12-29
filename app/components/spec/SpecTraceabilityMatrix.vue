@@ -134,8 +134,13 @@ function targetScenarios(target: Pick<TraceabilityExampleTarget, 'scenarios'>): 
 		}),
 	}))
 }
-/** 操作的一個結果目標的結果：通過時寫實際檢查了什麼（列算出的結果和結果欄一致，D265），其他照結果。 */
-const outcomeResultLabel = (outcome: TraceabilityOperationRow['outcomes'][number]): string => outcome.result === 'passed' ? t('spec.matrix.operationOutcomePassed') : outcome.result === 'no_expected' ? t('spec.matrix.operationOutcomeNoExpected') : label('spec.targetResult', outcome.result)
+/** 操作的一個結果目標的結果：通過時寫實際檢查了什麼（列算出的結果和結果欄一致，D265；由環境決定的結果看操作後的值，D578），其他照結果。 */
+const outcomeResultLabel = (outcome: TraceabilityOperationRow['outcomes'][number]): string => {
+	const outside = outcome.source === 'environment'
+	if (outcome.result === 'passed') return t(outside ? 'spec.matrix.operationEnvironmentOutcomePassed' : 'spec.matrix.operationOutcomePassed')
+	if (outcome.result === 'no_expected') return t(outside ? 'spec.matrix.operationEnvironmentOutcomeNoExpected' : 'spec.matrix.operationOutcomeNoExpected')
+	return label('spec.targetResult', outcome.result)
+}
 /** 沒命中的門檻：同一條 Rule 的邊界覆蓋診斷裡建議的例子列數（目標只指向那一筆，不另外帶一份）。 */
 function targetSuggestions(row: TraceabilityRow, target: TraceabilityExampleTarget): number {
 	if (!target.boundaryFinding) return 0
