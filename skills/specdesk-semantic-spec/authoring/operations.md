@@ -71,7 +71,7 @@ It is its own node, not part of a Feature. The data it reads and changes are nou
 **About stored data, `invariant` means "stays true", not "becomes true".** The check assumes the Predicate holds before the operation and proves that it still holds after it. It does not check that the very first state satisfies it.
 
 - "A project has at most 2 tokens" is an invariant.
-- "After creating, a token with that name exists" is not: it is false before, so nothing is checked (`anchor.invariant_vacuous`). Write that as an `effect`, and show it in a row with `after`.
+- "After creating, a token with that name exists" is not: it is false before, so nothing is checked (`anchor.invariant_vacuous`) and the anchor is no evidence, even when every row agrees. Write that as an `effect`, and show it in a row with `after`.
 
 **About the values of one call, it must hold for every call.** A param that no outcome of the operation lists in `changes` belongs to one call, so nothing is assumed about it. This applies when the Predicate reads only such params, directly or through formulas, Predicates, `definedBy` nouns and tables.
 

@@ -415,8 +415,12 @@ const PROPERTY_ASSUME_NAME = 'propertyAssume'
 function assumeNeverHolds(stored: unknown, compile: TableOutputs['compile']): Readonly<{ method?: ExpressionProofMethod; cost: number }> | undefined {
 	if (!isRecord(stored) || stored.assume === undefined) return undefined
 	const compiled = compile({ predicates: { [PROPERTY_ASSUME_NAME]: stored.assume } })
-	if (!compiled.result.valid) return undefined
-	const proof = proveClaim(compiled.result.data, { kind: 'never', predicate: PROPERTY_ASSUME_NAME })
+	return compiled.result.valid ? provedNever(compiled.result.data, PROPERTY_ASSUME_NAME) : undefined
+}
+
+/** 一個 Predicate 是不是證明了永遠不成立：性質（{@link assumeNeverHolds}）和錨點（{@link sampleAnchor}）的 `assume` 用同一個證明。沒有證出來時沒有 `method`。 */
+function provedNever(handle: ValidatedExpressionDefinition, predicate: string): Readonly<{ method?: ExpressionProofMethod; cost: number }> {
+	const proof = proveClaim(handle, { kind: 'never', predicate })
 	return { ...(proof.status === 'proved' ? { method: proof.method } : {}), cost: 1 }
 }
 
@@ -905,15 +909,17 @@ function hasIf(value: unknown): boolean {
 // ---- invariant 錨點在 assume 下的抽樣（11 §6「抽樣和 `assume`」〔共識：D368〕）----
 
 /**
- * 一筆寫了 `assume` 的 invariant 錨點的抽樣結果：只在滿足 `assume` 的樣本上看連到的 Predicate。只抽樣，不證明：模型不含資料（D263），
- * `assume` 是作者對「在這個狀態下的資料」的假設，結果的層級最多是抽樣通過（D368）。
+ * 一筆寫了 `assume` 的 invariant 錨點的抽樣結果：只在滿足 `assume` 的樣本上看連到的 Predicate。Predicate 只抽樣，不證明：模型不含資料（D263），
+ * `assume` 是作者對「在這個狀態下的資料」的假設，結果的層級最多是抽樣通過（D368）。沒有樣本檢查到 Predicate 時，另外看 `assume` 是不是證明了永遠不成立（D579 (4)）。
  * - `passed`：滿足 `assume` 的樣本夠多（D526），Predicate 都成立；`counterexample`：有樣本滿足 `assume` 而 Predicate 不成立（已知矛盾）；
- * - `unmet`：沒有任何樣本滿足 `assume`（全部捨棄，層級維持例子一致，另外列一筆資訊）；
+ * - `vacuous`：證明了沒有合法的輸入滿足 `assume`（`method`），或合法的輸入不多、每一種都看過（沒有 `method`，和性質相同）：前提永遠不成立，是未完成，不算依據（D579 (4)）；
+ * - `unmet`：沒有任何樣本滿足 `assume`，但沒有證明（全部捨棄，層級維持例子一致，另外列一筆資訊）；
  * - `incomplete`：滿足 `assume` 的樣本太少、都求不出 Predicate，或超過求值的上限（檢查沒有完成）；原因在 `unfinished`。
  */
 export type AnchorSamplingVerdict =
 	| Readonly<{ status: 'passed'; counts: ExpressionSampleCounts; distinct?: number; exhausted?: true }>
 	| Readonly<{ status: 'counterexample'; inputs: SampledInputs; minimal: boolean; counts: ExpressionSampleCounts }>
+	| Readonly<{ status: 'vacuous'; method?: ExpressionProofMethod }>
 	| Readonly<{ status: 'unmet'; counts: ExpressionSampleCounts }>
 	| Readonly<{ status: 'incomplete'; unfinished: Unfinished }>
 	/** 讀到的決策表輸出在有的輸入上求不出，或找到的反例可能不是真的（D542）。 */
@@ -972,7 +978,10 @@ async function computeAnchor(world: ExpressionWorld, ruleId: string, index: numb
 	const result = sampleExpression(handle, { kind: 'always', predicate: lifecycleCompiledName(anchor.predicate), assume: ANCHOR_ASSUME_NAME }, { limits: activeProofLimits() })
 	let cost = 1 + ('counts' in result && result.counts ? result.counts.samples : 0)
 	const real = tables && result.status === 'counterexample' ? confirmed(world, tables, result) : undefined
-	const sampled: AnchorSamplingVerdict = result.status === 'passed'
+	// 有樣本檢查到 Predicate 時 `assume` 成立過，不必問。
+	const never = result.status === 'incomplete' && !(result.counts && result.counts.checked > 0) ? provedNever(handle, ANCHOR_ASSUME_NAME) : undefined
+	if (never) cost += never.cost
+	const sampled: AnchorSamplingVerdict = never?.method !== undefined ? { status: 'vacuous', method: never.method } : result.status === 'incomplete' && neverReached(result) ? { status: 'vacuous' } : result.status === 'passed'
 		? { status: 'passed', counts: result.counts, ...(result.distinct === undefined ? {} : { distinct: result.distinct }), ...(result.exhausted ? { exhausted: true } : {}) }
 		: result.status === 'counterexample'
 			? { status: 'counterexample', inputs: inputsBack(world, real && 'inputs' in real ? real.inputs : result.inputs), minimal: result.minimal && tables?.loose === undefined, counts: result.counts }
@@ -1003,7 +1012,7 @@ async function computeAnchor(world: ExpressionWorld, ruleId: string, index: numb
 }
 
 /**
- * 一筆錨點的抽樣結果的診斷（validate，建議性）：反例是已知矛盾；沒有樣本滿足 `assume` 是資訊；沒有檢查完是檢查沒有完成。抽樣通過不產生診斷（層級在覆蓋的
+ * 一筆錨點的抽樣結果的診斷（validate，建議性）：反例是已知矛盾；證明了 `assume` 永遠不成立是未完成（D579 (4)）；沒有樣本滿足 `assume`、但沒有證明是資訊；沒有檢查完是檢查沒有完成。抽樣通過不產生診斷（層級在覆蓋的
  * 結果裡）。`gate` 同 {@link ruleSamplingFindings}。
  */
 export async function anchorSamplingFindings(world: ExpressionWorld, ruleId: string, index: number, gate: ClaimGate = claimGate('wait')): Promise<readonly SamplingFinding[]> {
@@ -1052,6 +1061,8 @@ export async function anchorSamplingFindings(world: ExpressionWorld, ruleId: str
 			sampling: { claim: 'invariant', definition: predicate, inputs: verdict.inputs, minimal: verdict.minimal, found: 'sample', counts: verdict.counts, suggestion: suggestion(verdict.inputs, 'These inputs satisfy the assume of the anchor and make its Predicate false.') },
 		}]
 	}
+	if (verdict.status === 'vacuous')
+		return [...missing, { level: 'advisory', kind: 'unfinished', code: 'anchor.assume_vacuous', path: at, message: `The assume of this anchor never holds for a legal input (${neverBy(verdict.method)}), so its Predicate ${predicate} is checked for nothing, and the anchor is not verification evidence even when every example row agrees. Correct the assume (11 §6, D579).`, sampling: { claim: 'invariant', definition: predicate } }]
 	if (verdict.status === 'unmet')
 		return [...missing, { level: 'advisory', kind: 'information', code: 'anchor.assume_unmet', path: at, message: `None of the ${verdict.counts.samples} samples satisfies the assume of this anchor, so its Predicate ${predicate} was not sampled; the evidence stays at the examples level (11 §6, D368).`, sampling: { claim: 'invariant', definition: predicate, counts: verdict.counts } }]
 	if (verdict.status === 'incomplete')

@@ -26,7 +26,7 @@ import { softDelete } from './support/semantic'
 // 驗收依據（W-03g2，docs/plan/phase-1.md 的 W-03g2 列第 7 點；11 §6「抽樣和 `assume`」〔共識：D368〕和它底下的推得）：
 // - 寫了 `assume` 的 invariant 錨點只在滿足 `assume` 的樣本上抽樣，沒有反例時證據層級是抽樣通過；
 // - 在 `assume` 下找到的反例是已知矛盾；
-// - 不滿足 `assume` 的樣本捨棄並計數，全部捨棄時證據維持例子一致，另外列一筆資訊；
+// - 不滿足 `assume` 的樣本捨棄並計數，全部捨棄、但沒有證明時證據維持例子一致，另外列一筆資訊；證明了 `assume` 永遠不成立時是未完成，不算依據（D579 (4)）；
 // - 沒有 `assume` 的錨點不抽樣，證據最多是例子一致；
 // - seed 是編譯後定義的 digest，改 `key` 不改變結果（D328、D337）；
 // - `assume` 和 Predicate 組合起來的錯誤是 validate 的 error（D110）。
@@ -193,11 +193,48 @@ describe('sampling an invariant anchor under its assume (W-03g2 acceptance 7; 11
 		expect(row.evidence.filter(entry => entry.kind === 'invariant_anchor')).toEqual([])
 	})
 
-	it('keeps the evidence at examples level and lists an information when no sample meets the assume', async () => {
+	it('is unfinished and no evidence when the assume is proved never to hold, though every row agrees (D579 (4))', async () => {
 		const { engine, ids } = await workspace()
 		const rule = ids['tmp:invariant']!
-		// 折價券小於 0：折價券的範圍從 0 起，沒有樣本滿足。
+		// 折價券小於 0：折價券的範圍從 0 起，證得出永遠不成立。
 		await setAssume(engine, rule, { op: 'lt', args: [{ noun: ids['tmp:coupon'] }, money('0')] })
+		const found = await validate(engine)
+		expect(anchorFindings(found)).toEqual([['advisory', 'unfinished', 'anchor.assume_vacuous', '/anchors/0/assume']])
+		expect(blocksMerge(found)).toEqual([])
+		const finding = found.find(entry => entry.code === 'anchor.assume_vacuous')!
+		expect(finding.node).toBe(rule)
+		expect(finding.message).toMatch(/never holds for a legal input \(proved by .+\)/u)
+		expect(finding.message).toContain('not verification evidence')
+		const index = await indexOf(engine)
+		const row = await invariantRow(engine, rule)
+		expect(row.lifecycle[0]!.status).toBe('assume_vacuous')
+		expect(row.evidence.filter(entry => entry.kind === 'invariant_anchor')).toEqual([])
+		expect(row.status).toBe('gap')
+		expect((await computeCoverage(index)).gaps.map(gap => gap.nodeId)).toContain(rule)
+		// 改成會成立的假設之後，例子列又算依據。
+		await setAssume(engine, rule, { op: 'eq', args: [{ noun: ids['tmp:coupon'] }, money('0')] })
+		expect(anchorFindings(await validate(engine))).toEqual([])
+		expect((await invariantRow(engine, rule)).lifecycle[0]!.status).toBe('sampled_under_assume')
+	})
+
+	it('counts as never holding when every legal input was tried and none meets the assume, though no proof covers it (D579 (4))', async () => {
+		// 等級是 0 到 3，平方等於 2 的沒有：非線性證不出，但是四種都看過。
+		const level = { op: 'mul', args: [{ noun: 'level' }, { noun: 'level' }] }
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'noun', alias: 'tmp:level', data: { key: 'level', title: '等級', definition: '等級。', type: { type: 'integer', min: '0', max: '3' } } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:small', data: { parent: 'tmp:order', statement: '等級不大。', expression: { predicates: { levelSmall: { predicate: { op: 'lte', args: [{ noun: 'level' }, { literal: { type: 'integer', value: '3' } }] } } } }, anchors: [{ lifecycleId: 'tmp:payment', state: 'awaitingPayment', kind: 'invariant', predicate: 'levelSmall', assume: { op: 'eq', args: [level, { literal: { type: 'integer', value: '2' } }] } }] } },
+		])
+		const found = (await validate(engine)).filter(entry => entry.node === ids['tmp:small'])
+		expect(anchorFindings(found)).toEqual([['advisory', 'unfinished', 'anchor.assume_vacuous', '/anchors/0/assume']])
+		expect(found.find(entry => entry.code === 'anchor.assume_vacuous')!.message).toContain('every legal input was checked')
+	})
+
+	it('keeps the evidence at examples level and lists an information when no sample meets the assume but that is not proved', async () => {
+		const { engine, ids } = await workspace([{ op: 'create', kind: 'noun', alias: 'tmp:serial', data: { key: 'serial', title: '序號', definition: '序號。', type: { type: 'integer', min: '0', max: '1000000000' } } }])
+		const rule = ids['tmp:invariant']!
+		// 序號的平方是 123456789 的平方：只有一個序號成立，非線性證不出，抽樣也沒有碰到。
+		const serial = { noun: ids['tmp:serial'] }
+		await setAssume(engine, rule, { op: 'eq', args: [{ op: 'mul', args: [serial, serial] }, { literal: { type: 'integer', value: '15241578750190521' } }] })
 		const found = await validate(engine)
 		expect(anchorFindings(found)).toEqual([['advisory', 'information', 'anchor.assume_unmet', '/anchors/0/assume']])
 		expect(found.find(entry => entry.code === 'anchor.assume_unmet')!.sampling).toMatchObject({ claim: 'invariant', counts: { samples: 200, checked: 0, unmet: 200 } })

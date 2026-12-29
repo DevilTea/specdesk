@@ -453,6 +453,29 @@ describe('what blocks the merge (5), (6)', () => {
 		expect(await evidence(true)).toEqual([true, []])
 	})
 
+	it.each([false, true])('drops the evidence when the premise never holds beside such a noun that an effect reads, as validate reports (D579 (4), picked: %s)', async (picks) => {
+		const INTEGER = { type: 'integer' }
+		const int = (value: string) => ({ literal: { type: 'integer', value } })
+		// n 不到 5 才選得到 ok，所以操作前「n 至少 5」永遠不成立；從 4 開始的那一列之後是 5，列上成立。
+		const row = scenario(['n'], [{ outcome: true }], [{ values: { n: '4' }, expect: { outcome: 'ok' } }]) as unknown as { data: Json }
+		const space = await workspace([
+			noun('chosen', INTEGER, { definedBy: { formula: 'one' } }), noun('n', INTEGER), FEATURE,
+			rule('tmp:one', { expression: { formulas: { one: { type: INTEGER, expression: int('1') } } } }),
+			operation('go', [outcome('ok', { changes: ['n'], ...(picks ? { choices: ['chosen'] } : {}) }), outcome('no', { kind: 'failure' })]),
+			rule('tmp:when', { anchors: [{ operationId: 'go', kind: 'condition', outcome: 'no', predicate: 'when' }], expression: { predicates: { when: { predicate: cmp('lte', { noun: 'n' }, int('4')) } } } }),
+			rule('tmp:sets', { anchors: [{ operationId: 'go', kind: 'effect', outcome: 'ok' }], expression: { effects: [{ outcome: 'ok', set: { n: { op: 'add', args: [{ noun: 'n' }, { noun: 'chosen' }] } } }] } }),
+			rule('tmp:reader', { anchors: [{ operationId: 'go', kind: 'invariant', outcome: 'ok', predicate: 'reader' }], expression: { predicates: { reader: { predicate: cmp('gte', { noun: 'n' }, int('5')) } } } }),
+			{ ...row, data: { ...row.data, demonstrates: ['tmp:reader'] } } as never,
+		])
+		const index = await indexOf(space.engine)
+		const node = space.ids['tmp:reader']
+		expect((await validateDerivedIndex(index)).some(item => item.node === node && item.code === 'anchor.invariant_vacuous')).toBe(true)
+		const coverage = await computeCoverage(index)
+		// 有落在範圍裡的列，不是因為範圍是空的。
+		expect(coverage.findings.filter(item => item.nodeId === node).map(item => item.code)).not.toContain('anchor.invariant_examples_empty')
+		expect(coverage.rows.find(item => item.nodeId === node)!.evidence.filter(item => item.kind === 'invariant_anchor')).toEqual([])
+	})
+
 	it('does not let another operation change it, or a definition compute it', async () => {
 		const other = await workspace([...go([limit]), operation('store', [outcome('ok', { changes: ['chosen'] })])])
 		expect((await found(other)).sort()).toEqual(['error operation.changes_chosen_noun /outcomes/0/changes/0', 'error operation.changes_chosen_noun /outcomes/1/choices/0/noun'])

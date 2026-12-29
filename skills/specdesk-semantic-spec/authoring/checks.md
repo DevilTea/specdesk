@@ -68,7 +68,8 @@ Common ones that are not in the other files:
 | `noun.defined_by_type` | Write the definition's type as `{ "noun": "<this noun>" }` |
 | `anchor.invariant_examples_empty` | Only in `get_coverage`. No row reaches the anchored place. Add one |
 | `anchor.assume_counterexample` | With `assume` true, the Predicate can still be false. Fix one of them from the requirement |
-| `anchor.assume_unmet` | No sample satisfied `assume`: only the rows count |
+| `anchor.assume_vacuous` | `assume` is proved never to hold, so the anchor is no evidence even when every row agrees. Correct `assume` |
+| `anchor.assume_unmet` | No sample satisfied `assume`, without a proof that none can: only the rows count |
 | `anchor.field_missing` | A `shape` anchor names a field that is gone |
 
 ## 3. Before you hand over
