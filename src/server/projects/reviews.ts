@@ -14,7 +14,7 @@ import { gitTemporaryDirectory, withGitSession, type GitSession, type GitSession
 import { pinDigestOf, semanticDiff, type ImpactPolicy, type NodeChange } from '../../platform/impact/semantic-diff'
 import { CONTENT_CATEGORIES, PROJECT_ADMIN_KEY } from '../../platform/projects/permissions'
 import { ProjectError, type ProjectActor, type ProjectService } from '../../platform/projects/service'
-import { projectRefusal, ProjectStateError, type ProjectOperation } from '../../platform/projects/state'
+import { projectAllows, projectRefusal, ProjectStateError, type ProjectOperation } from '../../platform/projects/state'
 import type { TokenService } from '../../platform/projects/tokens'
 import { normalizeBranchName, type ProjectRepositoryStore } from '../../platform/repositories/store'
 import { ARCHIVE_THREAD_MAX_MESSAGES, type ArchivedAuthor, type ArchivedDecision, type ArchivedMessage, type ArchivedThread, type ArchivedTombstone } from '../../platform/reviews/archive-format'
@@ -107,7 +107,7 @@ import type { WorkspaceSettingsService } from './workspace-settings'
  * 這些工具，24 §1），即使它的權限裡不知為何有定案權限。
  *
  * **專案狀態**（29 §8、D197、D236）：讀 `content.read`；留言、標成 `ready`、改阻擋性 `content.comment`；resolve、dismiss
- * `thread.finalize`。未初始化、封存、認證失效時留言和定案都關閉；封存和認證失效時照樣可以讀。
+ * `thread.finalize`。未初始化、封存、認證失效時留言和定案都關閉；封存和認證失效時照樣可以讀，也可以標記刪除（`thread.mark_deleted`，D583）。
  *
  * **mention**（P1-12，27 §5、D150）：開留言串、回覆和改狀態、阻擋性時可以帶 `mentions`（`{ accountId }` 目前的成員、`{ roleId }`
  * 這個專案的職責，最多 50 個（`REVIEW_MENTION_MAX`），重複的只算一次），不從內容文字解析。和訊息在同一個交易記下、在送出的當下把
@@ -132,7 +132,8 @@ import type { WorkspaceSettingsService } from './workspace-settings'
  *   寫的）；Decision 只有記錄的人，而且現在還有定案權限（D125）。專案管理（`project.admin`，不是透過 Agent token）和平台管理員（在
  *   Workbench 登入操作）可以標記刪除任何訊息和 Decision，包括別人的、還在等待時間內的（D292、D298，例如誤貼機密），記進操作紀錄
  *   （`review.message_deleted`，誰刪的、原本是誰寫的）；管理者不能修改別人的內容。撤回之後能不能重新記錄 Decision，RFC 沒有寫，先不開放。
- * - 專案狀態：訊息照留言（`content.comment`），Decision 照定案（`thread.finalize`）。
+ * - 專案狀態：修改和撤回，訊息照留言（`content.comment`），Decision 照定案（`thread.finalize`）；標記刪除是 `thread.mark_deleted`，封存和
+ *   認證失效時也可以（D583）。這兩種狀態下，寫的人刪自己的訊息或 Decision 不論期限都是標記刪除，不是撤回：撤回 Decision 會拿掉它的效力。
  *
  * **已經歸檔的留言串**（P1-11；27 §4 第 3、8 點，D72、D83）：歸檔落地之後從資料庫刪掉，讀取時從歸檔分支讀（`review-archive-reader.ts`）。
  * {@link ReviewService.list} 合併資料庫和歸檔分支（依 ID 排序，同一個 ID 以資料庫為準），{@link ReviewService.get} 先找資料庫再找歸檔。
@@ -776,6 +777,12 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 		if (!state || state.deleted) throw notFound()
 		const refusal = projectRefusal(state, operation)
 		if (refusal) throw new ProjectStateError(refusal)
+	}
+
+	/** 專案現在的狀態開不開放這個介面（不丟錯誤）。 */
+	async function stateAllows(projectId: string, operation: ProjectOperation): Promise<boolean> {
+		const state = await (await options.projects()).projectState(projectId)
+		return state !== undefined && projectAllows(state, operation)
 	}
 
 	/** 操作的人現在在這個專案的身分和權限（每次讀資料庫；token 重新計算，22 §1.2）。不是成員、token 失效時當成找不到專案。 */
@@ -1627,7 +1634,8 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 		},
 
 		async removeMessage(idOrSlug: string, threadId: string, position: number, actor: ProjectActor) {
-			const { projectId, who } = await begin(idOrSlug, actor, 'content.comment')
+			const { projectId, who } = await begin(idOrSlug, actor, 'thread.mark_deleted')
+			const withdrawable = await stateAllows(projectId, 'content.comment')
 			requireTokenCanAct(who)
 			requirePosition(position)
 			const store = await options.reviews()
@@ -1635,7 +1643,7 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 			// 管理者移除別人的訊息一律是標記刪除（D292）：撤回只有寫的人能做，管理者不改別人的內容。
 			const ownedHere = thread ? (await store.messages(projectId, thread.id, { after: position - 1, limit: 1 })).find(item => item.position === position) : undefined
 			const adminOnOthers = ownedHere !== undefined && !isMessageAuthor(who, ownedHere.author) && await isMessageAdmin(who, actor)
-			if (thread && !adminOnOthers && !editWindowClosed(thread, now())) {
+			if (thread && withdrawable && !adminOnOthers && !editWindowClosed(thread, now())) {
 				// 歸檔前：撤回（D75），內容清掉。期限在交易裡（拿到留言串的鎖之後）再判斷一次。
 				const changed = await store.mutateMessage(projectId, thread.id, position, (current, message, now) => {
 					if (editWindowClosed(current, now)) throw new RetryAsTombstone()
@@ -1653,7 +1661,7 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 					return { thread: await dbThreadView(projectId, changed.thread), message: reviewMessageView(changed.message), removal: 'withdrawn' as const }
 				}
 			}
-			// 期限過了或已經歸檔：標記刪除（D75）。
+			// 期限過了或已經歸檔（D75），或專案狀態不能撤回（封存、認證失效，D583）：標記刪除。
 			const target = await tombstoneTarget(projectId, threadId)
 			const message = target.kind === 'db'
 				? (await store.messages(projectId, threadId, { after: position - 1, limit: 1 })).find(item => item.position === position)
@@ -1661,7 +1669,7 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 			if (!message) throw messageNotFound(threadId, position)
 			const byAdmin = !isMessageAuthor(who, message.author)
 			if (byAdmin && !await isMessageAdmin(who, actor)) requireMessageAuthor(who, message.author)
-			if (message.withdrawnAt !== null) throw new ReviewError('review.not_editable', 'The message was withdrawn before it was archived; there is nothing to mark deleted.')
+			if (message.withdrawnAt !== null) throw new ReviewError('review.not_editable', 'The message was already withdrawn; there is nothing to mark deleted.')
 			if (target.deletions.has(position)) throw new ReviewError('review.invalid_transition', 'The message is already marked deleted.')
 			const added = await addTombstone(projectId, {
 				threadId,
@@ -1697,7 +1705,8 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 		},
 
 		async removeDecision(idOrSlug: string, threadId: string, actor: ProjectActor) {
-			const { projectId, who } = await begin(idOrSlug, actor, 'thread.finalize')
+			const { projectId, who } = await begin(idOrSlug, actor, 'thread.mark_deleted')
+			const withdrawable = await stateAllows(projectId, 'thread.finalize')
 			requireTokenCanAct(who)
 			const store = await options.reviews()
 			const thread = isUuidV7(threadId) ? await store.get(projectId, threadId) : undefined
@@ -1706,7 +1715,7 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 			const recordedHere = thread ? await store.decision(projectId, thread.id) : undefined
 			const adminOnOthers = recordedHere !== undefined && recordedHere.author.accountId !== who.accountId && await isMessageAdmin(who, actor)
 			const recorderWithoutFinalize = thread !== undefined && recordedHere !== undefined && !who.agent && recordedHere.author.accountId === who.accountId && !await holdsFinalize(projectId, thread, who)
-			if (thread && !adminOnOthers && !recorderWithoutFinalize && !editWindowClosed(thread, now())) {
+			if (thread && withdrawable && !adminOnOthers && !recorderWithoutFinalize && !editWindowClosed(thread, now())) {
 				const decision = await store.decision(projectId, thread.id)
 				if (!decision) throw new ReviewError('review.invalid_transition', 'The thread has no Decision to withdraw.')
 				await requireDecisionAuthor(projectId, who, decision.author, thread, 'withdraw the Decision of')

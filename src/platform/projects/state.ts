@@ -69,6 +69,7 @@ export const PROJECT_OPERATIONS = Object.freeze([
 	'changeset.approve',
 	'changeset.merge',
 	'thread.finalize',
+	'thread.mark_deleted',
 	'branch.merge',
 	'branch.create',
 	'release.tag',
@@ -115,6 +116,9 @@ const READY: readonly ProjectPhase[] = ['ready']
  * 認證失效時，增加和縮減存取（`project.admin`、`project.access_reduce`：成員、職責、token）照常開放，因為只動資料庫；
  * 縮減照 D197（D246）。
  *
+ * 標記刪除訊息和 Decision 的說明（`thread.mark_deleted`）在封存和認證失效時也開放：只會讓內容少露出來，誤貼機密時不用等解除封存或換好認證
+ * （D583，修訂 D197、D236）。撤回、修改、新留言和定案照舊關閉。
+ *
  * 29 §8 標成〔推得：D119、D181〕的格子：認證失效時不做定期 fetch（`project.fetch`），認證更新後恢復。
  */
 export const PROJECT_OPERATION_RULES: Readonly<Record<ProjectOperation, ProjectOperationRule>> = Object.freeze({
@@ -129,6 +133,7 @@ export const PROJECT_OPERATION_RULES: Readonly<Record<ProjectOperation, ProjectO
 	'changeset.approve': { phases: AFTER_SETUP, archived: 'refuse', credentialsFailed: 'refuse' },
 	'changeset.merge': { phases: AFTER_SETUP, archived: 'refuse', credentialsFailed: 'refuse' },
 	'thread.finalize': { phases: READY, archived: 'refuse', credentialsFailed: 'refuse' },
+	'thread.mark_deleted': { phases: READY, archived: 'allow', credentialsFailed: 'allow' },
 	'branch.merge': { phases: READY, archived: 'refuse', credentialsFailed: 'refuse' },
 	'branch.create': { phases: READY, archived: 'refuse', credentialsFailed: 'refuse' },
 	'release.tag': { phases: READY, archived: 'refuse', credentialsFailed: 'refuse' },

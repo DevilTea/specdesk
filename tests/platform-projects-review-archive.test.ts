@@ -976,6 +976,86 @@ describe.each(TEST_DATABASE_KINDS)('review archive and Decisions on %s (P1-11)',
 		expect((await h.reviews.get(h.projectId, thread.id, writer)).thread.decision).toMatchObject({ body: '', deleted: { by: projectAdmin.accountId }, seen: { digest } })
 	})
 
+	/** D583 的兩種狀態：封存（只能讀）和認證失效（暫停寫入）。`restore` 讓專案回到正常。 */
+	const CLOSED_STATES = [
+		{ state: 'archived', code: 'project.archived', close: (id: string) => projects.archive(id, CLI), restore: (id: string) => projects.unarchive(id, CLI) },
+		{ state: 'credentials failed', code: 'project.credentials_invalid', close: (id: string) => projects.setCredentialsFailed(id, true, { kind: 'system' }), restore: (id: string) => projects.setCredentialsFailed(id, false, { kind: 'system' }) },
+	] as const
+
+	for (const closed of CLOSED_STATES) {
+		it(`only marks deleted, never withdraws, while the project is ${closed.state} (D583)`, async () => {
+			const h = await harness()
+			const pm = await h.member('pm')
+			const writer = await h.member('qa')
+			const other = await h.member('qa')
+			const projectAdmin = await h.member('project-admin')
+			// 還開著的留言串：平常寫的人刪自己的是撤回。
+			const open = (await h.reviews.open(h.projectId, { anchor: { node: R0 }, at: { branch: 'main' }, body: '貼錯的 token s3cr3t-a' }, writer)).thread
+			await h.reviews.reply(h.projectId, open.id, { body: '別人刪的 s3cr3t-b', at: { branch: 'main' } }, writer)
+			await h.reviews.reply(h.projectId, open.id, { body: '留著', at: { branch: 'main' } }, writer)
+			await closed.close(h.projectId)
+
+			// 修改、新留言、定案照舊拒絕（D197）。
+			expect(await refusal(h.reviews.editMessage(h.projectId, open.id, 0, { body: 'x' }, writer))).toMatchObject({ code: closed.code })
+			expect(await refusal(h.reviews.reply(h.projectId, open.id, { body: 'x', at: { branch: 'main' } }, writer))).toMatchObject({ code: closed.code })
+			expect(await refusal(h.reviews.open(h.projectId, { anchor: { node: R0 }, at: { branch: 'main' }, body: 'x' }, writer))).toMatchObject({ code: closed.code })
+			expect(await refusal(h.reviews.resolve(h.projectId, open.id, { at: { branch: 'main' } }, pm))).toMatchObject({ code: closed.code })
+			expect(await refusal(h.reviews.editDecision(h.projectId, open.id, { body: 'x' }, pm))).toMatchObject({ code: closed.code })
+
+			// 誰能刪不變：別的成員不行，寫的人和管理者可以；都是標記刪除，內容立刻清掉（D297）。
+			expect(await refusal(h.reviews.removeMessage(h.projectId, open.id, 0, other))).toMatchObject({ code: 'review.not_author' })
+			expect(await h.reviews.removeMessage(h.projectId, open.id, 0, writer)).toMatchObject({ removal: 'tombstone', contentInGitHistory: false, message: { body: '', deleted: { by: writer.accountId } } })
+			expect(await h.reviews.removeMessage(h.projectId, open.id, 1, projectAdmin)).toMatchObject({ removal: 'tombstone', message: { deleted: { by: projectAdmin.accountId } } })
+			expect(await h.reviewStore.messages(h.projectId, open.id)).toMatchObject([
+				{ body: '', redactedAt: expect.any(Number), withdrawnAt: null },
+				{ body: '', redactedAt: expect.any(Number), withdrawnAt: null },
+				{ body: '留著', redactedAt: null },
+			])
+			// 管理者刪別人的照舊記進操作紀錄（D292）。
+			expect((await h.auditOf()).filter(event => event.action === 'review.message_deleted')).toMatchObject([{ actor: { accountId: projectAdmin.accountId }, details: { position: 1, messageAuthor: writer.accountId } }])
+			expect(await refusal(h.reviews.removeMessage(h.projectId, open.id, 0, writer))).toMatchObject({ code: 'review.invalid_transition' })
+
+			// 回到正常之後，還在期限內刪自己的又是撤回。
+			await closed.restore(h.projectId)
+			expect(await h.reviews.removeMessage(h.projectId, open.id, 2, writer)).toMatchObject({ removal: 'withdrawn' })
+		})
+	}
+
+	it('keeps the Decision in effect when its recorder deletes it while credentials fail: only the explanation goes (D583, D298)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		const thread = await h.resolvedThread(writer, pm, { decision: '理由裡貼了密碼 hunter2' })
+		const digest = (await h.reviews.get(h.projectId, thread.id, writer)).thread.decision!.seen!.digest
+		await projects.setCredentialsFailed(h.projectId, true, { kind: 'system' })
+		// 還在等待時間內：平常是撤回，會拿掉 Decision 的效力。
+		expect(await h.reviews.removeDecision(h.projectId, thread.id, pm)).toMatchObject({ removal: 'tombstone', contentInGitHistory: false, thread: { decision: { body: '', deleted: { by: pm.accountId }, seen: { digest } } } })
+		expect(await h.reviewStore.decision(h.projectId, thread.id)).toMatchObject({ body: '', redactedAt: expect.any(Number), seen: { digest }, author: { accountId: pm.accountId } })
+	})
+
+	it('hides an archived thread at once while the project is archived and writes the marks to Git after it is unarchived (D583, D292)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		const thread = await h.resolvedThread(writer, pm, { decision: '維持 50 個' })
+		h.clock.now += 25 * HOUR
+		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'archived', archivedThreads: [thread.id] })
+		await projects.archive(h.projectId, CLI)
+		const before = h.remoteTip()
+		expect(await h.reviews.removeMessage(h.projectId, thread.id, 0, writer)).toMatchObject({ removal: 'tombstone', contentInGitHistory: true })
+		expect(await h.reviews.removeDecision(h.projectId, thread.id, pm)).toMatchObject({ removal: 'tombstone', contentInGitHistory: true })
+		// specdesk 立刻不顯示；封存中不寫 Git。
+		expect(await h.reviews.get(h.projectId, thread.id, writer)).toMatchObject({ messages: [{ body: '', deleted: { by: writer.accountId } }, {}], thread: { decision: { body: '', deleted: { by: pm.accountId } } } })
+		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'skipped', reason: 'project.archived' })
+		expect(h.remoteTip()).toBe(before)
+		// 解除封存之後，下一次歸檔補上。
+		await projects.unarchive(h.projectId, CLI)
+		const run = await h.archiver.runProject(h.projectId)
+		expect(run).toMatchObject({ kind: 'archived', archivedThreads: [] })
+		expect(run.archivedTombstones).toHaveLength(2)
+		expect(await h.reviewStore.tombstones(h.projectId)).toEqual([])
+	})
+
 	it('removes the content of a message marked deleted before the archive, by its author too (D297)', async () => {
 		const h = await harness()
 		const pm = await h.member('pm')
