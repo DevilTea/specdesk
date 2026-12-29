@@ -683,8 +683,8 @@ export const OPERATION_INVARIANT_PICKS_ASSUMPTION = 'The value the system picks 
  */
 export const OPERATION_INVARIANT_REUSED_PICKS_ASSUMPTION = 'The values of a fresh noun can run out (an enum, a boolean, an integer with min and max, or a text whose pattern and maxLength allow few values), and values picked before are not looked at: a value whose item was removed from the list since counts as one the system may pick again (D556).'
 
-/** 證明用到的 `fresh` 是值有限、但是超過 2 的 64 次方個的文字時多出來的假設（17 §5.3〔共識：D564 (4)〕）。只看一次呼叫時證據的層級不變。 */
-export const OPERATION_INVARIANT_ENDLESS_PICKS_ASSUMPTION = 'The values of a fresh text that its pattern or maxLength limits are limited in number, but there are more than 2^64 of them, so they are treated as never running out (D564).'
+/** 證明用到的 `fresh` 是值有限、但是至少有 2 的 63 次方個的文字時多出來的假設（17 §5.3〔共識：D564 (4)〕）。只看一次呼叫時證據的層級不變。 */
+export const OPERATION_INVARIANT_ENDLESS_PICKS_ASSUMPTION = 'The values of a fresh text that its pattern or maxLength limits are limited in number, but there are at least 2^63 of them, so they are treated as never running out (D564).'
 
 /** 證明用到的 `fresh` 是算不出有幾個值的文字（樣式太複雜）時多出來的假設（17 §1.1〔共識：D564 (4)〕）：只看一次呼叫時照用不完的做，層級不變。 */
 export const OPERATION_INVARIANT_UNCOUNTED_PICKS_ASSUMPTION = 'How many values the pattern of a fresh text allows could not be counted, because the pattern is too complex, so they are treated as never running out (D564).'

@@ -119,7 +119,7 @@ uiux 切換 Variant 時不重新載入 iframe：一份 iframe 文件就是一個
 
 ### 內建的根 widget（D107）
 
-- IR 的根節點固定是 specdesk 內建的 `View` widget，iframe 掛載的就是它。它負責：
+- IR 的根節點固定是 specdesk 內建的 `View` widget，iframe 掛載的就是它；它是內建的，不受 G1 限制〔共識：D579〕。它負責：
   - 接收渲染情境：viewport、主題、Locale、所屬 ~~Partition~~ 應用的字典（D102、D475）；
   - 套用 Variant 的狀態；
   - 把 widget 事件轉給 specdesk：導覽、Flow 轉場、Review 的釘選位置。
@@ -174,7 +174,7 @@ exploration（草圖）──(轉正，Agent 在變更集裡執行)──► for
 原本在 17 章，2026-11-19 併入本章（D32）；審查和決策紀錄移到 [27 審查](../cross-cutting/27-review.md)。
 
 1. **必須擷取的組合**〔共識：D170；修訂 #491 的「每個 View 只要求一組」〕：每個正式 View 的 `capture` 沒有關掉的 Variant（D108）× 所屬 ~~Partition~~ 應用選用的 viewport 集合 × 主題集合 × Locale 集合（2026-12-19 由 D475 修訂：Partition 改成應用）。
-   - ~~Locale 預設只有字典的預設 Locale，Partition 可以加選字典裡的其他 Locale；Partition 沒有指定字典時，只用一個不帶 Locale 的情境。~~ 2026-12-19 由 D475 修訂：Locale 預設只有字典的預設 Locale，應用可以加選字典裡的其他 Locale，照舊有效〔共識：D170、D549〕；一個應用用多份字典時哪一個是預設 Locale，第 2 階段 i18n 設計時定〔時機已定：D475〕；應用沒有用任何字典時，只用一個不帶 Locale 的情境〔推得：D170、D475〕。
+   - Locale 預設只有字典的預設 Locale，~~Partition~~ 應用可以加選字典裡的其他 Locale；~~Partition 沒有指定字典時，只用一個不帶 Locale 的情境。~~ 2026-12-19 由 D475 修訂：Partition 改成應用，前一句照舊有效〔共識：D170、D549〕；一個應用用多份字典時哪一個是預設 Locale，第 2 階段 i18n 設計時定〔時機已定：D475〕；應用沒有用任何字典時，只用一個不帶 Locale 的情境〔推得：D170、D475〕。
    - G2 的「正式證據是最新的」檢查的就是這個集合裡每一張都存在而且沒有過期（第 5 點）。
    - **擷取**：有 `ui.write` 的人或 Agent token，可以對變更集、長期分支或 tag 觸發擷取。擷取不算內容寫入，不進變更集。
    - **重用**：證據以渲染輸入的摘要（第 5 點）為鍵；merge 之後輸入沒有改變，就直接沿用變更集裡擷取的結果。
