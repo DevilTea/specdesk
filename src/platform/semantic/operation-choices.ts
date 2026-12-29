@@ -270,15 +270,7 @@ export function unsourcedNouns(world: ExpressionWorld, operationId: string): Rea
 	return new Set([...uses.choices.keys()].filter(noun => !listed(noun) && definedByOf(world.noun(noun)?.data) === undefined))
 }
 
-/**
- * 證明說不準值從哪裡來的名詞，讀到它們的 invariant 的證明不升覆蓋的層級（11 §2；D523 (2)、D528）：{@link unsourcedNouns}，加上有 `definedBy` 又被某個操作挑的。後者照定義算還是照挑的算說不清楚
- * （挑它的操作上報 `operation.choice_computed`），哪一個操作的 invariant 讀到都一樣。
- */
-export function unprovableNouns(world: ExpressionWorld, operationId: string): ReadonlySet<string> {
-	return new Set([...unsourcedNouns(world, operationId), ...computedPicks(world)])
-}
-
-/** 有 `definedBy` 又被某個操作挑的名詞（`operation.choice_computed`）。 */
+/** 有 `definedBy` 又被某個操作挑的名詞（`operation.choice_computed`，D523 (2)）：照定義算還是照挑的算不清楚，靠到它的證明不升覆蓋的層級（D577）。 */
 export function computedPicks(world: ExpressionWorld): ReadonlySet<string> {
 	return new Set([...nounUses(world).choices.keys()].filter(noun => definedByOf(world.noun(noun)?.data) !== undefined))
 }

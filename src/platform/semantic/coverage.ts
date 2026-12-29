@@ -24,7 +24,7 @@ import { boundedText, sampledOn, checkAnchor, checkDefinition, SUGGESTION_SAMPLI
 import type { ExpressionWorld } from './expression-world'
 import type { GuardAbstraction } from './guard-abstraction'
 import { checkedScenarioCells, replayIn, indexExampleLifecycles, indexExamplesContext, indexGuardAbstraction, indexInvariantAnchors, indexLifecycleResolver, indexWorld } from './index-contributors'
-import { computedPicks, predicateReads, unprovableNouns, valueSupply } from './operation-choices'
+import { computedPicks, predicateReads, unsourcedNouns, valueSupply } from './operation-choices'
 import { checkOperationInvariant, invariantPremise, invariantSubject, outcomeEffects, type ConclusionVerdict, type InvariantSubject, type PickPremise } from './operation-conclusions'
 import { outcomeReads } from './operation-returns'
 import { lifecycleDigest } from './lifecycle'
@@ -583,8 +583,11 @@ function viewWith(resource: IndexedResource, facts: LifecycleFacts, decisions: C
 	return { deleted: resource.deleted, facts, ...(model ? { model } : {}), necessaryFailures: necessaryAssertionFailures(resource.data, facts, guards), ...(undecided.length > 0 ? { necessaryUndecided: undecided } : {}), ...(waiver === undefined ? {} : { waiver }) }
 }
 
-/** 證明靠到有 `definedBy` 又被挑的名詞（經過這個結果的 `effect`，或選到它的條件，11 §7.4）：實際挑到的值可能和算的不同。 */
-const restsOnComputedPicks = (world: ExpressionWorld, subject: InvariantSubject): boolean => outcomeReads(world, subject.operation, subject.outcome, computedPicks(world))
+/** 證明靠到有 `definedBy` 又被挑的名詞（Predicate、這個結果的 `effect`，或選到它的條件讀到，11 §7.4）：實際挑到的值可能和算的不同。 */
+function restsOnComputedPicks(world: ExpressionWorld, subject: InvariantSubject): boolean {
+	const picks = computedPicks(world)
+	return predicateReads(world, subject.predicate, picks).length > 0 || outcomeReads(world, subject.operation, subject.outcome, picks)
+}
 
 /** 必要的 assertion 的位置，和 `lifecycle.assertion_failed` 的位置相同（元素 ID 的指標，D353）。 */
 export function necessaryAssertionPointers(data: unknown): readonly string[] {
@@ -973,8 +976,8 @@ async function workspaceExamples(index: DerivedIndex, { scenarios, all: analyses
 		await breathe()
 		const scope = invariants.get(anchor.key)!
 		const subject = invariantScopeSize(scope) === 0 ? undefined : invariantSubject(world, anchor.rule, anchor.index)
-		// 讀到在這個操作裡沒有來源的名詞，或有 `definedBy` 又被挑的名詞（D523 (2)、D528，validate 都報 B 級）：證明不知道值從哪裡來，不採用。
-		if (!subject || predicateReads(world, subject.predicate, unprovableNouns(world, subject.operation)).length > 0 || restsOnComputedPicks(world, subject)) continue
+		// 讀到在這個操作裡沒有來源的名詞（D528，validate 報 B 級）：證明不知道，會把它當成存著的資料，不採用。
+		if (!subject || predicateReads(world, subject.predicate, unsourcedNouns(world, subject.operation)).length > 0) continue
 		const checked = await within({ kind: 'invariant', rule: anchor.rule, index: anchor.index }, anchor.rule, `/anchors/${anchor.index}`, () => checkOperationInvariant(world, subject, lifecycles))
 		if (checked === undefined || typeof checked === 'string') {
 			invariants.set(anchor.key, { ...scope, ...undecidedOf([checked]) })
@@ -982,6 +985,8 @@ async function workspaceExamples(index: DerivedIndex, { scenarios, all: analyses
 		}
 		const proof: ConclusionVerdict = checked.verdict
 		const contradiction = proof.status === 'counterexample' || (proof.status === 'skipped' && proof.reason === 'conflict')
+		// 靠到有 `definedBy` 又被挑的名詞（D523 (2)、D577，validate 報 B 級）：證明不升層級；反例照樣算，有已知矛盾就不是依據（D355 (3)）。
+		if (!contradiction && restsOnComputedPicks(world, subject)) continue
 		invariants.set(anchor.key, { ...scope, ...(contradiction ? { contradictions: [...new Set([...scope.contradictions, anchor.predicate])].sort() } : {}), proof })
 	}
 	return { scenarios, invariants, facts: [...scenarios.values()].flatMap(analysis => analysis.facts), targets: indexExampleTargets(scenarios) }

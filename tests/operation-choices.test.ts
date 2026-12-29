@@ -427,6 +427,32 @@ describe('what blocks the merge (5), (6)', () => {
 		expect(await levels(true, 'otherOutcome')).toEqual(['proved'])
 	})
 
+	it.each(['effect', 'predicate'])('still drops the evidence when there is a counterexample beside such a noun, read by the %s (D355 (3), D577)', async (by) => {
+		const INTEGER = { type: 'integer' }
+		const int = (value: string) => ({ literal: { type: 'integer', value } })
+		const evidence = async (picks: boolean) => {
+			const read = by === 'effect' ? 'stored' : 'chosen'
+			const row = scenario(['stored', 'n', 'q'], [{ outcome: true }], [{ values: { stored: '1', n: '1', q: '1' }, expect: { outcome: 'ok' } }]) as unknown as { data: Json }
+			const space = await workspace([
+				noun('chosen', INTEGER, { definedBy: { formula: 'one' } }), noun('stored', INTEGER), noun('n', INTEGER), noun('q', INTEGER), FEATURE,
+				rule('tmp:one', { expression: { formulas: { one: { type: INTEGER, expression: int('1') } } } }),
+				operation('go', [outcome('ok', { changes: ['stored', 'n'], ...(picks ? { choices: ['chosen'] } : {}) })], ['q']),
+				rule('tmp:sets', { anchors: [{ operationId: 'go', kind: 'effect', outcome: 'ok' }], expression: { effects: [{ outcome: 'ok', set: { stored: by === 'effect' ? { noun: 'chosen' } : int('1'), n: { noun: 'q' } } }] } }),
+				rule('tmp:reader', { anchors: [{ operationId: 'go', kind: 'invariant', outcome: 'ok', predicate: 'reader' }], expression: { predicates: { reader: { predicate: all(eq({ noun: read }, int('1')), cmp('lte', { noun: 'n' }, int('5'))) } } } }),
+				{ ...row, data: { ...row.data, demonstrates: ['tmp:reader'] } } as never,
+			])
+			const index = await indexOf(space.engine)
+			const node = space.ids['tmp:reader']
+			return [
+				(await validateDerivedIndex(index)).some(item => item.node === node && item.code === 'anchor.effect_breaks_invariant'),
+				(await computeCoverage(index)).rows.find(item => item.nodeId === node)!.evidence.filter(item => item.kind === 'invariant_anchor').map(item => item.level),
+			]
+		}
+		// `q` 可以大於 5：有反例，挑不挑都不是依據。
+		expect(await evidence(false)).toEqual([true, []])
+		expect(await evidence(true)).toEqual([true, []])
+	})
+
 	it('does not let another operation change it, or a definition compute it', async () => {
 		const other = await workspace([...go([limit]), operation('store', [outcome('ok', { changes: ['chosen'] })])])
 		expect((await found(other)).sort()).toEqual(['error operation.changes_chosen_noun /outcomes/0/changes/0', 'error operation.changes_chosen_noun /outcomes/1/choices/0/noun'])
