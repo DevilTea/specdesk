@@ -1,0 +1,146 @@
+import { rm } from 'node:fs/promises'
+
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import type { SemanticOperation } from '../src/platform/semantic/batch'
+import type { ClaimCheckOptions } from '../src/platform/semantic/state-model/check-claim'
+import { all, any, claimSpace, does, FALSE, flag, n, not, number, NUMBER, plus, SYSTEM, TRUE } from './support/state-claim'
+import { cmp, field, int, type Json, lit, noun, TEXT, yes } from './support/state-model'
+
+// 檢查的範圍和型別自己的上下限（17 §5.1〔共識：D584〕）。答案照 17 章手推。
+
+vi.setConfig({ testTimeout: 120_000 })
+
+const cleanup: string[] = []
+afterEach(async () => { await Promise.all(cleanup.splice(0).map(path => rm(path, { recursive: true, force: true }))) })
+const at = (operations: readonly SemanticOperation[], assert: Json, kind = 'invariant') => claimSpace(cleanup, operations, { c: { kind, assert } })
+const ask = async (operations: readonly SemanticOperation[], assert: Json, kind?: string, options?: ClaimCheckOptions) => (await at(operations, assert, kind)).ask('c', options)
+
+const between = (min: number | undefined, max: number | undefined) => ({ type: 'integer', ...(min === undefined ? {} : { min: String(min) }), ...(max === undefined ? {} : { max: String(max) }) })
+const typed = (type: Json, initial = 0) => noun('n', type, { initial: String(initial), ...SYSTEM })
+const off = not(yes(n('g')))
+
+describe('型別有上下限的整數，走到型別的上下限（D584 (2)）', () => {
+	it.each<readonly [string, Json, number]>([['上限', between(0, 3), 1], ['比檢查的範圍大的上限', between(0, 40), 1], ['下限', between(-5, undefined), -1], ['一次加二', between(0, 11), 2]])('沒有條件的加減一定會超出：%s', async (_, type, by) => {
+		expect(await ask([typed(type), flag('g'), ...does('inc', { n: plus('n', by), g: FALSE })], off)).toBe('undecided value_out_of_type(inc done n)')
+		expect(await ask([typed(type), flag('g'), ...does('inc', { n: plus('n', by), g: FALSE })], off, 'recoverability')).toBe('undecided value_out_of_type(inc done n)')
+	})
+
+	it('有條件擋住的，走完就是證明；走不到的也確定', async () => {
+		const spec = [typed(between(0, 40)), ...does('inc', { n: plus('n', 1) }, { when: cmp('lt', n('n'), int(40)) }), ...does('dec', { n: plus('n', -1) }, { when: cmp('gt', n('n'), int(0)) })]
+		const space = await at(spec, cmp('lte', n('n'), int(40)))
+		expect([space.ask('c'), space.limits('c')]).toEqual(['holds', []])
+		// 上限寫在另一個數裡，不是和 `n` 直接比的常數。
+		const capped = [typed(between(0, 40)), number('m', 0), ...does('inc', { n: plus('n', 1), m: plus('m', 1) }, { when: cmp('lt', cmp('add', n('n'), n('m')), int(20)) }), ...does('dec', { n: plus('n', -1), m: plus('m', -1) }, { when: cmp('gt', n('n'), int(0)) })]
+		expect(await ask(capped, cmp('eq', n('n'), int(35)), 'reachability')).toBe('fails')
+	})
+
+	it('沒有上限的照舊封頂，寫成限定；只有下限的往上也是', async () => {
+		for (const type of [NUMBER, between(0, undefined)]) {
+			const space = await at([typed(type), flag('g'), ...does('inc', { n: plus('n', 1) }), ...does('look', { g: FALSE }, { when: cmp('gt', n('n'), int(1)) })], off)
+			expect([space.ask('c'), space.limits('c')]).toEqual(['holds', ['n capped']])
+		}
+	})
+
+	it('只有另一邊有寫、而且沒有被擋的，不影響', async () => {
+		const space = await at([typed(between(-1_000_000_000, undefined)), flag('g'), ...does('inc', { n: plus('n', 1) }), ...does('look', { g: FALSE }, { when: cmp('gt', n('n'), int(1)) })], off)
+		expect([space.ask('c'), space.limits('c')]).toEqual(['holds', ['n capped']])
+	})
+
+	it('太大走不完：不說成立，指到那個名詞；找得到的反例照樣算', async () => {
+		const wide = [typed(between(0, 1_000_000_000)), flag('g'), ...does('inc', { n: plus('n', 1), g: FALSE })]
+		expect(await ask(wide, off)).toBe('undecided threshold_not_reached(n)')
+		expect(await ask([typed(between(0, 5_000)), flag('g'), ...does('inc', { n: plus('n', 1), g: FALSE })], off, 'invariant', { maxStates: 100 })).toBe('undecided threshold_not_reached(n)')
+		expect(await ask(wide, cmp('lt', n('n'), int(3)))).toBe('fails inc:done inc:done inc:done')
+	})
+})
+
+describe('要存進去的名詞的上下限也試（D584 (3)）', () => {
+	const put = (value: Json, type: Json = NUMBER) => [typed(between(0, 100)), noun('q', type), flag('g'), ...does('put', { n: value, g: FALSE }, { params: ['q'] })]
+
+	it('剛好超出的那一個', async () => {
+		expect(await ask(put(n('q')), off)).toBe('undecided value_out_of_type(put done n)')
+		expect(await ask(put(n('q'), between(0, undefined)), off)).toBe('undecided value_out_of_type(put done n)')
+		expect(await ask(put(plus('q', 5), between(0, undefined)), off)).toBe('undecided value_out_of_type(put done n)')
+		// 減五之後才存的要試到 106。
+		expect(await ask([typed(between(0, 100)), noun('q', NUMBER), flag('g'), ...does('put', { n: cmp('sub', n('q'), int(5)), g: FALSE }, { params: ['q'], when: cmp('gte', n('q'), int(5)) })], off)).toBe('undecided value_out_of_type(put done n)')
+		// 95 以內加五不會超出。
+		expect(await ask(put(plus('q', 5), between(0, 95)), off)).toBe('holds')
+		expect(await ask(put(plus('q', 5), between(0, 96)), off)).toBe('undecided value_out_of_type(put done n)')
+	})
+
+	it('先存在別的名詞，再抄過去', async () => {
+		expect(await ask([typed(between(0, 100)), noun('m', between(0, undefined), { initial: '0', ...SYSTEM }), noun('q', between(0, undefined)), flag('g'), ...does('put', { m: n('q') }, { params: ['q'] }), ...does('copy', { n: n('m'), g: FALSE })], off)).toBe('undecided value_out_of_type(copy done n)')
+	})
+})
+
+const ROWS = (extra: Json = {}) => noun('rows', { type: 'list', fields: [field('id', TEXT)], identity: 'id', ...extra }, { initial: [], ...SYSTEM })
+const own = (id: string): Json => lit('text', id)
+const has = (id: string): Json => ({ op: 'exists', list: 'rows', as: 'r', holds: cmp('eq', { field: 'id', of: 'r' }, own(id)) })
+const adding = (...ids: readonly unknown[]): Json => ({ edit: { add: ids.map(id => ({ record: { id } })) } })
+
+describe('型別自己的 `maxItems`（D584 (4)）', () => {
+	const fill = (maxItems: number) => [noun('rid', TEXT), ROWS({ maxItems }), flag('g'), ...does('add', { rows: adding(n('rid')), g: FALSE }, { extra: { choices: [{ noun: 'rid', fresh: true }] } })]
+
+	it('再做一次就到得了的，看得到超出的那一步', async () => {
+		for (const most of [1, 2, 3]) expect(await ask(fill(most), off)).toBe('undecided value_out_of_type(add done rows)')
+	})
+
+	it('更大的只列限定（strictness 第 68 列）', async () => {
+		const space = await at(fill(9), off)
+		expect([space.ask('c'), space.limits('c')]).toEqual(['holds', ['rows<=2']])
+	})
+})
+
+describe('被擋的一步會翻面，但是同一個方向看過了（D584 (1)）', () => {
+	const steady = any(yes(n('safe')), cmp('lte', n('a'), int(5)))
+	const one = (id: string) => does(`add${id}`, { rows: adding(own(id)) }, { when: not(has(id)) })
+	const full = all(has('1'), has('2'), not(has('3')))
+	const enter = does('enter', { safe: TRUE })
+	const incSafe = does('incSafe', { a: plus('a', 1) }, { when: all(yes(n('safe')), cmp('lte', n('a'), int(5))) })
+	/** `inc` 要兩筆都在才做得到，順便放第三筆：只放 2 筆時被擋下來。 */
+	const inc = (when: Json) => does('inc', { a: plus('a', 1), rows: adding(own('3')) }, { when: all(full, when) })
+	const base = (safe = false) => [ROWS(), number('a', 5), flag('safe', safe), ...one('1'), ...one('2')]
+
+	it('清單：在別的地方看過不算，放大一次會找到反例', async () => {
+		expect(await ask([...base(), ...inc(not(yes(n('safe')))), ...enter, ...incSafe], steady)).toMatch(/^fails (add1:done add2|add2:done add1):done inc:done$/u)
+		// 做完翻面，整個主張仍然成立；再走一步才錯。
+		const later = [...base(true), flag('stuck'), ...inc(all(yes(n('safe')), cmp('lte', n('a'), int(5)))), ...does('incStuck', { a: plus('a', 1), stuck: TRUE }, { when: all(yes(n('safe')), cmp('lte', n('a'), int(5))) }), ...does('leave', { safe: FALSE }, { when: not(yes(n('stuck'))) })]
+		expect(await ask(later, steady)).toMatch(/^fails (add1:done add2|add2:done add1):done inc:done leave:done$/u)
+	})
+
+	it('清單：放大一次仍然沒有反例，說成立；沒看過同一個方向的照舊加筆數', async () => {
+		const space = await at([...base(), ...inc(all(yes(n('safe')), cmp('lte', n('a'), int(5)))), ...enter, ...incSafe], steady)
+		expect(space.ask('c')).toBe('holds')
+		expect(space.answer('c').states).toBeGreaterThan(space.answer('c', { rows: 3 }).states)
+		expect(await ask([...base(), ...inc(yes(n('safe'))), ...enter], steady)).toMatch(/^holds|^undecided/u)
+	})
+
+	it('同一個方向沒有看過的，照舊加筆數，加到的那一次再看一遍門檻', async () => {
+		// `inc` 要第三筆、`leave` 要第四筆；`leave` 在只放 2 筆時還看不到。
+		const spec = [...base(), number('b', 0), ...inc(cmp('lte', n('a'), int(5))), ...does('leave', { b: plus('b', 1), rows: adding(own('4')) }, { when: all(has('3'), not(has('4'))) })]
+		expect(await ask(spec, any(cmp('lte', n('a'), int(5)), cmp('lte', n('b'), int(0))))).toMatch(/^fails (add1:done add2|add2:done add1):done inc:done leave:done$/u)
+	})
+
+	it('同一步被兩個限定擋住時要一起放大：只放大其中一個還是被擋', async () => {
+		// 第三筆和 `m` 的 -3 同時超出範圍。
+		const both = (when: Json) => [
+			...base(), number('m', 0), ...does('down', { m: plus('m', -1) }), ...enter, ...incSafe,
+			number('z', 0), ...does('zed', { z: plus('z', 1) }, { when: cmp('lt', n('z'), int(1)) }),
+			...does('inc', { a: plus('a', 1), m: plus('m', -1), rows: adding(own('3')) }, { when: all(full, cmp('eq', n('z'), int(1)), cmp('eq', cmp('add', n('m'), cmp('add', n('z'), n('z'))), int(0)), when) }),
+		]
+		expect((await ask(both(not(yes(n('safe')))), steady)).split(' ').sort()).toEqual(['fails', 'add1:done', 'add2:done', 'down:done', 'down:done', 'inc:done', 'zed:done'].sort())
+	})
+
+	/** `m` 只看得到 -2：`inc` 在 `m` 是 -2 時才做得到，做完 -3 就被擋。 */
+	const counted = (when: Json) => [
+		number('a', 5), number('m', 0), number('z', 0), flag('safe'), ...enter, ...incSafe,
+		...does('zed', { z: plus('z', 1) }, { when: cmp('lt', n('z'), int(1)) }), ...does('down', { m: plus('m', -1) }),
+		...does('inc', { a: plus('a', 1), m: plus('m', -1) }, { when: all(cmp('eq', n('z'), int(1)), cmp('eq', cmp('add', n('m'), cmp('add', n('z'), n('z'))), int(0)), when) }),
+	]
+
+	it('數字的上下限：一樣放大一次', async () => {
+		expect((await ask(counted(not(yes(n('safe')))), steady)).split(' ').sort()).toEqual(['fails', 'down:done', 'down:done', 'inc:done', 'zed:done'].sort())
+		expect(await ask(counted(all(yes(n('safe')), cmp('lte', n('a'), int(5)))), steady)).toBe('holds')
+	})
+})

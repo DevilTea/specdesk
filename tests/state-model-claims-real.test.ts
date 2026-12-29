@@ -18,8 +18,6 @@ const OPEN: Readonly<Record<string, string>> = {
 	// 說到「另一把 token」「另一個變更集」：要放好幾個主體。
 	b2: 'subjects_too_few(token)',
 	e2: 'subjects_too_few(changeSetId)',
-	// 清單放再多，都有一步因為放滿被擋、做完會讓「核准數夠不夠」翻面（D571 (3)）。
-	f1: 'threshold_not_reached(categories approvals assert#1)',
 }
 
 describe('真實規格的主張', () => {
@@ -28,7 +26,7 @@ describe('真實規格的主張', () => {
 		const space = await claimSpace(cleanup, operations, claims)
 		expect(Object.keys(claims).length).toBeGreaterThan(2)
 		for (const key of Object.keys(claims)) {
-			const answer = space.ask(key, key === 'f1' ? { maxTime: 3_000 } : {})
+			const answer = space.ask(key)
 			if (OPEN[key]) expect([key, answer]).toEqual([key, `undecided ${OPEN[key]}`])
 			else expect([key, answer.split(' ')[0]]).toEqual([key, 'holds'])
 		}

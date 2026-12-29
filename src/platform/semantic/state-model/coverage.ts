@@ -2,11 +2,11 @@ import { UNKNOWN_VALUE, type ExpressionUncertainInputs } from 'bedrock/expressio
 
 import { isRecord } from '../../../domain/validation'
 import { compiledName } from '../decision-table-compile'
-import { definitionGraph } from '../definition-graph'
-import type { ExpressionWorld } from '../expression-world'
+import type { StoredValue } from '../decision-table'
+import { worldOutputs, type ExpressionWorld } from '../expression-world'
 import { fieldValueType, readsList, toBedrockType, type StoredFieldType, type StoredNounType } from '../noun-type'
-import { createEvaluator, type Evaluator } from './evaluate'
-import { COMPARISON_OPS, type Comparison, type Context, type Facts, type Source } from './facts'
+import { createEvaluator, inputOf, type Evaluator } from './evaluate'
+import { COMPARISON_OPS, referenceOf, type Comparison, type Context, type Facts, type Source } from './facts'
 import type { View } from './moment'
 import { textOf } from './names'
 import { isNumeric, numberOf, order } from './numbers'
@@ -34,7 +34,7 @@ export type Coverage = Readonly<{
 /** 一個比較最多搭配幾次。 */
 const MOST = 40_000
 
-type Slot = Readonly<{ name: string; place: Place | undefined; given: boolean; from?: Readonly<{ noun: string; operation: string | undefined }>; counted?: string }>
+type Slot = Readonly<{ name: string; place: Place | undefined; given: boolean; from?: Readonly<{ noun: string; operation: string | undefined }>; counted?: string; written?: readonly unknown[] }>
 
 export function coverageOf(world: ExpressionWorld, facts: Facts, values: Values, partial: PartialValues, evaluator: Evaluator): Coverage {
 	const checks = facts.comparisons.flatMap((comparison, index) => partial.reads(comparison).length > 0 && partial.decided(comparison) === undefined ? [{ comparison, index }] : [])
@@ -84,9 +84,16 @@ export function coverageOf(world: ExpressionWorld, facts: Facts, values: Values,
 				if (!counts.has(key)) failed = true
 				return slot(`count/${key}`, type, { place: undefined, given: false, counted: key })
 			}
-			const computed = typeof node.noun === 'string' && !context.given.has(node.noun) ? definitionGraph(world).computed(node.noun) : undefined
-			const formula = typeof node.formula === 'string' ? node.formula : computed?.kind === 'formula' ? computed.target : undefined
-			if (formula !== undefined && node.follow === undefined && !seen.includes(formula)) return change(bodyOf(world, formula), undefined, [...seen, formula])
+			const to = node.follow === undefined ? referenceOf(world, node, context.given) : undefined
+			if (to?.kind === 'output') {
+				const { type, table } = worldOutputs(world).get(to.target) ?? {}
+				const rows = Array.isArray(table?.table.rules) ? table.table.rules as readonly { then?: Readonly<Record<string, StoredValue>> }[] : []
+				return slot(`output/${to.target}`, type && toBedrockType(type, 'id', world.universe, { names: compiledName }), { place: undefined, given: false, written: [...new Set(rows.flatMap(row => row.then?.[to.target] ?? []))].map(inputOf) })
+			}
+			if (to && !seen.includes(to.target)) {
+				const body = change(bodyOf(world, to.target), undefined, [...seen, to.target])
+				return to.kind === 'predicate' && typeof node.noun === 'string' ? asValue(body) : body
+			}
 			if (typeof node.noun === 'string' || typeof node.field === 'string') {
 				const [place, ...others] = facts.placesOf(node, own, context)
 				if (!place || others.length > 0 || typeOf(place.type) === undefined || place.type?.type === 'list' || place.type?.type === 'record') {
@@ -181,7 +188,7 @@ export function coverageOf(world: ExpressionWorld, facts: Facts, values: Values,
 			tried.set(key, all)
 			return all
 		}
-		const slotValues = (slot: Slot): readonly unknown[] => slot.counted !== undefined ? [...counts.get(slot.counted)!.seen] : slot.from ? given(slot.from.noun) : attempts(slot.place!)
+		const slotValues = (slot: Slot): readonly unknown[] => slot.written ?? (slot.counted !== undefined ? [...counts.get(slot.counted)!.seen] : slot.from ? given(slot.from.noun) : attempts(slot.place!))
 		/** 從兩端開始搭配：比大小的多半一下就兩邊都看到。`done` 回 true 就停。 */
 		const combine = (slots: readonly Slot[], most: number, done: (holes: ReadonlyMap<string, unknown>) => boolean): void => {
 			const lists = slots.map(slot => sorted(slotValues(slot)))
@@ -225,6 +232,9 @@ export function coverageOf(world: ExpressionWorld, facts: Facts, values: Values,
 				return decided === undefined ? truthHole('unknown') : decided ? ALWAYS : { op: 'not', args: [ALWAYS] }
 			}
 		}
+		// 由 Predicate 算出的名詞，編譯時會換成原本的定義：先換成遮過的。
+		const to = typeof value.noun === 'string' ? referenceOf(world, value, context.given) : undefined
+		if (to?.kind === 'predicate' && !seen.includes(to.target)) return asValue(mask(bodyOf(world, to.target), undefined, context, [...seen, to.target]))
 		const listed = readsList(value)
 		return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, mask(item, listed && key !== 'list' && key !== 'limit' ? enter(world, value, items) : items, context, seen)]))
 	}
@@ -261,6 +271,8 @@ export function coverageOf(world: ExpressionWorld, facts: Facts, values: Values,
 	}
 }
 
+/** 判斷式寫成布林的值。 */
+const asValue = (condition: unknown): unknown => ({ op: 'if', condition, then: { literal: { type: 'boolean', value: true } }, else: { literal: { type: 'boolean', value: false } } })
 const ALWAYS = Object.freeze({ op: 'eq', args: [{ literal: { type: 'boolean', value: true } }, { literal: { type: 'boolean', value: true } }] })
 const mentions = (value: unknown, nouns: ReadonlySet<string>): boolean => Array.isArray(value) ? value.some(item => mentions(item, nouns)) : isRecord(value) && ((typeof value.noun === 'string' && nouns.has(value.noun)) || Object.values(value).some(item => mentions(item, nouns)))
 

@@ -66,8 +66,13 @@ export function createEvaluator(world: ExpressionWorld, tableView: (view: View) 
 		const value = answer.status === 'decided' ? answer.then[id] : undefined
 		return value === undefined ? UNKNOWN_VALUE : inputOf(value)
 	}
+	/** 公式和 Predicate 算出的，編譯時已經換成定義；指到決策表輸出的（D468）在這裡算。 */
+	const nounValue = (noun: string, view: View): unknown => {
+		const computed = view.given.has(noun) ? undefined : definitionGraph(world).computed(noun)
+		return computed?.kind === 'output' ? output(computed.target, view) : readNoun(world, view, noun)
+	}
 	const inputs = (closure: Closure, view: View): ExpressionUncertainInputs => Object.fromEntries([
-		...[...closure.nouns].filter(noun => !closure.typeOnly.has(noun)).map(noun => [compiledName(noun), readNoun(world, view, noun)]),
+		...[...closure.nouns].filter(noun => !closure.typeOnly.has(noun)).map(noun => [compiledName(noun), nounValue(noun, view)]),
 		...[...closure.outputs].map(id => [compiledName(id), output(id, view)]),
 		...[...closure.states.values()].map(state => [state.name, readState(world, view, state)]),
 	]) as ExpressionUncertainInputs
@@ -144,7 +149,7 @@ export function createEvaluator(world: ExpressionWorld, tableView: (view: View) 
 }
 
 /** 存放的值換成輸入的寫法：enum 的值和狀態用 ID 衍生的名稱。 */
-const inputOf = (value: StoredValue): unknown => typeof value === 'string' && isUuidV7(value) ? compiledName(value) : value
+export const inputOf = (value: StoredValue): unknown => typeof value === 'string' && isUuidV7(value) ? compiledName(value) : value
 
 const sameStored = (left: StoredValue, right: StoredValue | undefined): boolean => left === right || (isDecimalString(left) && isDecimalString(right) && compareDecimals(left, right) === 0)
 

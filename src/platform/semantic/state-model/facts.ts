@@ -45,6 +45,8 @@ export type Facts = Readonly<{
 	bodies: readonly Readonly<{ value: unknown; items: Item | undefined; context: Context }>[]
 	/** 決策表的數字欄：來源和格子裡的每一個數。 */
 	columns: readonly Readonly<{ source: Readonly<Record<string, unknown>>; numbers: readonly string[]; context: Context }>[]
+	/** 決策表的輸出寫死的每一個數。 */
+	outputs: readonly string[]
 	parts: readonly OperationParts[]
 	/** 一個讀值的節點讀到的地方；`given` 是這次給的。讀不出是哪裡的是空的。 */
 	placesOf: (node: unknown, items: Item | undefined, context: Context) => readonly Place[]
@@ -67,6 +69,7 @@ export function factsOf(world: ExpressionWorld, relevant: Relevant, claim: RuleC
 	const comparisons: Comparison[] = []
 	const bodies: { value: unknown; items: Item | undefined; context: Context }[] = []
 	const columns: { source: Readonly<Record<string, unknown>>; numbers: readonly string[]; context: Context }[] = []
+	const outputs = new Set<string>()
 	const sources = new Map<string, Source[]>()
 	const places = new Map<string, Place>()
 
@@ -99,6 +102,7 @@ export function factsOf(world: ExpressionWorld, relevant: Relevant, claim: RuleC
 		for (const id of tables) {
 			const table = world.decisionTable(id)
 			if (!table) continue
+			for (const row of (Array.isArray(table.table.rules) ? table.table.rules : []) as readonly { then?: Readonly<Record<string, unknown>> }[]) for (const value of Object.values(row.then ?? {})) if (isDecimalString(value)) outputs.add(value)
 			for (const { id: column, source } of tableColumns(table)) {
 				const rows = [...Array.isArray(table.table.rules) ? table.table.rules : [], ...Array.isArray(table.table.infeasible) ? table.table.infeasible : []] as readonly { when?: Readonly<Record<string, StoredCell>> }[]
 				const numbers = rows.flatMap(row => row.when?.[column] === undefined ? [] : cellConditions(row.when[column]).flatMap(condition => isRecord(condition) ? Object.values(condition) : [condition])).filter(isDecimalString)
@@ -163,7 +167,6 @@ export function factsOf(world: ExpressionWorld, relevant: Relevant, claim: RuleC
 	for (const field of claimConditions(claim.claim)) body(claim.claim[field], undefined, about, field)
 	follow(relevant.claim.reads, about, 'assert')
 
-	const graph = definitionGraph(world)
 	const placesOf = (node: unknown, items: Item | undefined, context: Context): readonly Place[] => {
 		if (!isRecord(node)) return []
 		if (typeof node.with === 'string') return [nounPlace(world, node.with)]
@@ -182,38 +185,61 @@ export function factsOf(world: ExpressionWorld, relevant: Relevant, claim: RuleC
 			const args = [...Array.isArray(value.args) ? value.args : [], ...value.arg === undefined ? [] : [value.arg]]
 			return args.flatMap(item => into(item, ARITHMETIC_OPS.has(value.op)))
 		}
-		const computed = typeof value.noun === 'string' && !context.given.has(value.noun) ? graph.computed(value.noun) : undefined
-		const formula = typeof value.formula === 'string' ? value.formula : computed?.kind === 'formula' ? computed.target : undefined
-		if (formula !== undefined && value.follow === undefined) return seen.includes(formula) ? [] : parents(bodyOf(world, formula), undefined, context, arithmetic, [...seen, formula])
+		const own = referenceOf(world, value, context.given)
+		if (own?.kind === 'formula' && value.follow === undefined) return seen.includes(own.target) ? [] : parents(bodyOf(world, own.target), undefined, context, arithmetic, [...seen, own.target])
 		return placesOf(value, items, context).map(place => ({ place, arithmetic }))
 	}
-	return { comparisons, sources, places, bodies, columns, parts, placesOf, parents }
+	return { comparisons, sources, places, bodies, columns, outputs: [...outputs], parts, placesOf, parents }
 }
 
-/** 一個式子裡（包括 `where`、條件和引用的公式）讀到的每一個不再有欄位的地方；`given` 裡的也算。 */
-export function readPlaces(world: ExpressionWorld, facts: Facts, value: unknown, items: Item | undefined, context: Context): readonly Place[] {
+export type Reference = Readonly<{ kind: 'formula' | 'predicate' | 'output'; target: string }>
+
+/** 一個節點的值照哪一個定義算：引用的公式、Predicate、決策表的輸出，或名詞的 `definedBy`。這次給的名詞蓋過它的定義。 */
+export function referenceOf(world: ExpressionWorld, node: Readonly<Record<string, unknown>>, given: ReadonlySet<string>): Reference | undefined {
+	for (const kind of ['formula', 'predicate', 'output'] as const) if (typeof node[kind] === 'string') return { kind, target: node[kind] }
+	const computed = typeof node.noun === 'string' && !given.has(node.noun) ? definitionGraph(world).computed(node.noun) : undefined
+	return computed && { kind: computed.kind, target: computed.target }
+}
+
+/** 走進引用時走多深：`value` 只走公式（值從那裡來），`all` 連 Predicate 和決策表的每一欄也走。 */
+export type Depth = 'value' | 'all'
+
+/**
+ * 看過一個式子裡的每一個節點，也走進它引用的定義（每一個只走一次）：同一題直接寫、寫在公式、`definedBy`、Predicate 或決策表裡，看到的要一樣。收集「讀到什麼」的地方都用這一個。
+ *
+ * Predicate 和決策表的格子裡的比較，{@link factsOf} 已經各自列成一個比較；所以要看「這個比較拿什麼去比」時用 `value`，不把別的比較讀到的也算進來。要看「什麼會讓它改變」時用 `all`。
+ */
+export function visitThrough(world: ExpressionWorld, value: unknown, items: Item | undefined, given: ReadonlySet<string>, depth: Depth, seen: (node: Readonly<Record<string, unknown>>, items: Item | undefined) => void): void {
+	const done = new Set<string>()
+	const look = (part: unknown, scope: Item | undefined): void => visit(world, part, scope, (node, own) => {
+		seen(node, own)
+		const to = referenceOf(world, node, given)
+		if (!to || done.has(to.target) || (depth === 'value' && to.kind !== 'formula')) return
+		done.add(to.target)
+		if (to.kind !== 'output') return look(bodyOf(world, to.target), undefined)
+		const table = worldOutputs(world).get(to.target)?.table
+		for (const { source } of table ? tableColumns(table) : []) look(source, undefined)
+	})
+	look(value, items)
+}
+
+/** 一個式子裡（包括 `where`、條件和引用的定義）讀到的每一個不再有欄位的地方；`given` 裡的也算。 */
+export function readPlaces(world: ExpressionWorld, facts: Facts, value: unknown, items: Item | undefined, context: Context, depth: Depth = 'value'): readonly Place[] {
 	const found = new Map<string, Place>()
-	const seen = new Set<string>()
 	const put = (place: Place) => {
 		for (const steps of leaves(place.type)) {
 			const inner = steps.reduce<Place | undefined>((at, step) => at && placeField(world, at, step), place)
 			if (inner) found.set(placeKey(inner), inner)
 		}
 	}
-	const look = (node: unknown, scope: Item | undefined): void => visit(world, node, scope, (inner, own) => {
+	visitThrough(world, value, items, context.given, depth, (inner, own) => {
 		if (typeof inner.with === 'string') return put(nounPlace(world, inner.with))
 		if (typeof inner.noun !== 'string' && typeof inner.field !== 'string' && typeof inner.formula !== 'string') {
 			if (typeof inner.list === 'string' && inner.op === 'collect' && inner.of === undefined) put(nounPlace(world, inner.list))
 			return
 		}
 		for (const place of facts.placesOf(inner, own, context)) put(place)
-		const computed = typeof inner.noun === 'string' && !context.given.has(inner.noun) ? definitionGraph(world).computed(inner.noun) : undefined
-		const formula = typeof inner.formula === 'string' ? inner.formula : computed?.kind === 'formula' ? computed.target : undefined
-		if (formula === undefined || seen.has(formula)) return
-		seen.add(formula)
-		look(bodyOf(world, formula), undefined)
 	})
-	look(value, items)
 	return [...found.values()]
 }
 

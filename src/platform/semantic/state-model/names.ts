@@ -16,7 +16,7 @@ export const FIXED_FROM = 500
 export type Renaming = ReadonlyMap<string, string>
 
 /** 一個狀態裡會放名字的部分。 */
-export type Named = Readonly<{ exists: ReadonlyMap<string, unknown>; nouns: ReadonlyMap<string, unknown> }>
+export type Named = Readonly<{ exists: ReadonlyMap<string, unknown>; nouns: ReadonlyMap<string, unknown>; picked: readonly string[] }>
 
 type Found = Readonly<{ group: NameGroup; index: number }> | undefined
 /** 每一步都要問同樣的幾個名字，記著。 */
@@ -46,8 +46,12 @@ export const rename = (value: unknown, names: Renaming): unknown => names.size =
 
 export const textOf = (value: unknown): string => JSON.stringify(value, (_, item: unknown) => item === UNKNOWN_VALUE ? '\u0000unknown' : item)
 
-/** 清單照內容排好（有宣告順序的除外），名字照出現的先後重新編號。`names` 是舊的名字 → 新的。 */
-export function normalise(world: ExpressionWorld, groups: readonly NameGroup[], { exists, nouns }: Named): Named & Readonly<{ names: Renaming }> {
+/**
+ * 清單照內容排好（有宣告順序的除外），名字照出現的先後重新編號。`names` 是舊的名字 → 新的。
+ *
+ * `picked` 跟著換。已經沒有地方存的名字不用記：之後給的都是全新的，能做的事只會更多。
+ */
+export function normalise(world: ExpressionWorld, groups: readonly NameGroup[], { exists, nouns, picked }: Named): Named & Readonly<{ names: Renaming }> {
 	const names = new Map<string, string>()
 	const next = new Map<NameGroup, number>()
 	const take = (item: unknown): unknown => {
@@ -96,5 +100,5 @@ export function normalise(world: ExpressionWorld, groups: readonly NameGroup[], 
 		const type = world.noun(noun)?.type
 		if (Array.isArray(value) && value.length > 1 && !(type?.type === 'list' && type.ordered)) changed.set(noun, value.map(item => [textOf(item), item] as const).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0).map(([, item]) => item))
 	}
-	return { exists: existing, nouns: changed, names }
+	return { exists: existing, nouns: changed, picked: [...new Set(picked.flatMap(name => names.get(name) ?? (indexIn(groups, name) ? [] : [name])))].sort(), names }
 }
