@@ -7,12 +7,12 @@ import type { Evaluator } from './evaluate'
 import { readPlaces, visitThrough, type Comparison, type Depth, type Facts } from './facts'
 import type { View } from './moment'
 import { textOf } from './names'
-import { numberOf, order, plus, whole, type Rational } from './numbers'
+import { numberOf, order, plus, type Rational } from './numbers'
 import { compilePatched, truthOf, type Patched } from './patched'
 import { mergeReads, type Reads } from './reads'
 import type { Reason } from './reasons'
 import type { Relevant } from './relevant'
-import type { Blocked, State, Taken } from './single'
+import type { Blocked, Crowd, State, Taken, What } from './system'
 import { creatorsOf, lifecycleSubject, operationTouches, ownerOf } from './subjects'
 import { placeKey } from './terms'
 import { valuesAt, type Bounds, type Values } from './values'
@@ -29,8 +29,6 @@ export type Thresholds = Readonly<{
 	missed: (starts: Starts) => readonly Missed[]
 	/** 放大重走之後（D584 (1)）：這幾個比較，有哪個操作的結果會讓它翻面，卻只在被放大過的限定擋住的一步看得到。 */
 	stuck: (starts: Starts, again: readonly Missed[], larger: ReadonlySet<string>) => readonly Missed[]
-	/** 被擋的一步：擋住它的限定，和做完之後各會是多少。 */
-	stopped: (step: Blocked) => Stopped
 	/** 起點是哪一組：`fixed` 和沒寫的起始值。 */
 	groupOf: (state: State) => string
 }>
@@ -42,9 +40,9 @@ export type Stopped = ReadonlyMap<string, readonly Rational[]>
 /**
  * `by` 是擋下來的限定。`again` 是同一個方向的翻面在沒被擋的一步看過：放大一次重走，沒有反例就算數（D584 (1)）。
  * `steps` 是每一步各被哪幾個限定擋住：同一步的要一起放大，而且要放得下做完的樣子，不然還是走不過去。
- * `wrong` 是那一步做完主張就不成立（`beyond.ts`）：重走不管看到什麼，都不說成立。
+ * `wrong` 是那一步做完主張就不成立（`beyond.ts`）：重走不管看到什麼，都不說成立；`doubts` 是那一步本來就只是可能做得到的原因。
  */
-export type Missed = Readonly<{ reason: Reason; by: readonly string[]; again: boolean; steps: readonly Stopped[]; index?: number; wrong?: true }>
+export type Missed = Readonly<{ reason: Reason; by: readonly string[]; again: boolean; steps: readonly Stopped[]; index?: number; wrong?: true; doubts?: readonly Reason[] }>
 
 type Probe = Readonly<{
 	comparison: Comparison
@@ -56,8 +54,9 @@ type Probe = Readonly<{
 	/** 每一組各自要碰到的：比較讀到的、直接存進去的值。`perRow` 是有清單的欄位。 */
 	direct: readonly string[]
 	perRow: boolean
-	/** 會改到它的操作（一路往上算）。 */
+	/** 會改到它的操作（一路往上算），和它們碰到的主體裡，真的放了好幾個的那幾種。 */
 	operations: ReadonlySet<string>
+	kinds: readonly string[]
 }>
 /**
  * 一個狀態裡一個比較的樣子：`hit` 是剛好相等又放得下，`yes`、`no` 是看到成立、不成立，`sure` 是兩個都知道。
@@ -66,11 +65,13 @@ type Probe = Readonly<{
 type Mark = Readonly<{ group: string; hit: boolean; yes: boolean; no: boolean; sure: boolean; blocked: readonly string[]; flips: readonly Readonly<{ turn: string | undefined; what: string; step: Stopped }>[]; set: boolean }>
 
 type Side = Readonly<{ yes: unknown; no: unknown }>
-const whatOf = ({ operation, outcome }: Readonly<{ operation: string; outcome: string }>): string => `${operation}/${outcome}`
+const whatOf = (what: What): string => 'operation' in what ? `${what.operation}/${what.outcome}` : `${what.lifecycle}/${what.event}`
+/** 環境事件不分會不會改到，都算。 */
+const isBy = (what: What, operations: ReadonlySet<string>): boolean => !('operation' in what) || operations.has(what.operation)
 /** 翻面的方向：做之前和做之後各是成立還是不成立。沒有翻面時是空的。 */
 const turn = (from: Side, to: Side): string => from.yes === to.yes && from.no === to.no ? '' : `${String(from.yes)}/${String(from.no)} ${String(to.yes)}/${String(to.no)}`
 
-export function thresholdsOf(world: ExpressionWorld, facts: Facts, relevant: Relevant, values: Values, evaluator: Evaluator, rows: ReadonlyMap<string, number>, bounds: Bounds, additions: ReadonlyMap<string, number>): Thresholds {
+export function thresholdsOf(world: ExpressionWorld, facts: Facts, relevant: Relevant, values: Values, evaluator: Evaluator, rows: ReadonlyMap<string, number>, bounds: Bounds, additions: ReadonlyMap<string, number>, crowd: Crowd): Thresholds {
 	const probes = facts.comparisons.flatMap((comparison, index): readonly Probe[] => {
 		if (comparison.claim === undefined || comparison.claim === 'assume' || comparison.claim === 'until') return []
 		const lists = new Set<string>()
@@ -89,7 +90,9 @@ export function thresholdsOf(world: ExpressionWorld, facts: Facts, relevant: Rel
 		const numbers = places.map(placeKey).filter(key => values.bounds.has(key))
 		// 只有另外有加減出來的整數時，直接存進去的才各自算一組。
 		const direct = numbers.length === 0 ? [] : places.filter(place => !values.bounds.has(placeKey(place)) && !values.group(place) && facts.sources.has(placeKey(place)))
-		return [{ comparison, index, compiled: compile(world, comparison), lists: [...lists], numbers, direct: direct.filter(place => place.fields.length === 0).map(placeKey), perRow: direct.some(place => place.fields.length > 0), operations: affecting(world, facts, relevant, new Set([...read('all').map(place => place.noun), ...lists])) }]
+		const operations = affecting(world, facts, relevant, new Set([...read('all').map(place => place.noun), ...lists]))
+		const kinds = crowd.placed ? [...crowd.kinds].filter(kind => [...operations].some(id => operationTouches(world, id).subjects.has(kind))) : []
+		return [{ comparison, index, compiled: compile(world, comparison), lists: [...lists], numbers, direct: direct.filter(place => place.fields.length === 0).map(placeKey), perRow: direct.some(place => place.fields.length > 0), operations, kinds }]
 	})
 	const free = [...relevant.nouns.keys()].filter(noun => world.noun(noun)?.data[OUTSIDE_FIELD] === 'free' && !values.group(noun)).sort()
 	const rigid = [...relevant.nouns.keys()].filter((noun) => {
@@ -103,8 +106,13 @@ export function thresholdsOf(world: ExpressionWorld, facts: Facts, relevant: Rel
 		const found = probe.compiled?.run(evaluator.inputs(probe.compiled.closure, view))
 		return found && { equal: found('equal') === true, yes: truthOf(found('yes')), no: truthOf(found('no')) }
 	}
-	/** 再加一次、再減一次都還在範圍裡。 */
-	const fits = ({ lists, numbers }: Probe, { moment }: View): boolean => lists.every((list) => {
+	/** 別的主體自己的，外面決定的和沒寫的起始值：和主張說的那一個一樣，分開看。 */
+	const ownOf = ({ others }: State): readonly string[] => [...others.values()].flat().flatMap(({ nouns }) => {
+		const own = [...free, ...rigid].filter(noun => nouns.has(noun)).map(noun => [noun, nouns.get(noun)])
+		return own.length > 0 ? [textOf(own)] : []
+	}).sort()
+	/** 再加一次、再減一次都還在範圍裡，也還放得下一個主體（少放一個時就剛好相等）。 */
+	const fits = ({ lists, numbers, kinds }: Probe, { moment }: View, { others }: State): boolean => kinds.every(kind => (others.get(kind)?.length ?? 0) + (relevant.claim.subjects.has(kind) ? 1 : 0) < (rows.get(kind) ?? Number.POSITIVE_INFINITY)) && lists.every((list) => {
 		const most = rows.get(list)
 		const value = moment.nouns.get(list)
 		return most === undefined || (Array.isArray(value) && value.length + (additions.get(list) ?? Number.POSITIVE_INFINITY) <= most)
@@ -115,10 +123,6 @@ export function thresholdsOf(world: ExpressionWorld, facts: Facts, relevant: Rel
 			return number !== undefined && up !== undefined && down !== undefined && order(plus(number, up), max) <= 0 && order(number, plus(min, down)) >= 0
 		})
 	})
-	const stopped = ({ by, after }: Blocked): Stopped => new Map(by.map((key) => {
-		const value = after.nouns.get(bounds.get(key)?.place.noun ?? key)
-		return [key, rows.has(key) && Array.isArray(value) ? [whole(value.length)] : valuesAt(value, bounds.get(key)?.place.fields ?? []).flatMap(item => numberOf(item) ?? [])]
-	}))
 	/** 每一組起點走得到的狀態。 */
 	const reachable = (starts: Starts): readonly ReadonlySet<string>[] => {
 		const groups = new Map<string, string[]>()
@@ -135,25 +139,24 @@ export function thresholdsOf(world: ExpressionWorld, facts: Facts, relevant: Rel
 	}
 	const reasonAt = (index: number, by: Iterable<string>): Reason => ({ code: 'threshold_not_reached', comparison: placeOf(facts, index), nouns: [...by].sort() })
 	return {
-		stopped,
 		groupOf: state => textOf(rigid.map(noun => state.nouns.get(noun))),
 		watch: (state, key, { to, made, blocked }, view) => {
 			if (probes.length === 0) return
 			const now = view(state)
 			marks.set(key, { to, made, marks: probes.map((probe): Mark => {
-				const own = blocked.filter(item => probe.operations.has(item.operation))
+				const own = blocked.filter(item => isBy(item.what, probe.operations))
 				const seen = look(probe, now)
 				const sure = (side: typeof seen): side is NonNullable<typeof seen> => side !== undefined && side.yes !== 'unknown' && side.no !== 'unknown'
 				const flips = own.flatMap((item) => {
 					const after = look(probe, view(item.after))
 					const found = sure(seen) && sure(after) ? turn(seen, after) : undefined
-					return found === '' ? [] : [{ turn: found, what: whatOf(item), step: stopped(item) }]
+					return found === '' ? [] : [{ turn: found, what: whatOf(item.what), step: item.reached }]
 				})
 				// 直接設成的數超出上限被擋掉：當成放不下。
-				const set = own.some(item => item.by.some(by => probe.numbers.includes(by) && facts.sources.get(by)!.some(source => source.context.operation === item.operation && source.context.outcome === item.outcome && source.by === 'value' && !facts.parents(source.value, source.items, source.context).some(from => placeKey(from.place) === by && !source.context.given.has(from.place.noun)))))
+				const set = own.some(({ what, by: stops }) => 'operation' in what && stops.some(by => probe.numbers.includes(by) && facts.sources.get(by)!.some(source => source.context.operation === what.operation && source.context.outcome === what.outcome && source.by === 'value' && !facts.parents(source.value, source.items, source.context).some(from => placeKey(from.place) === by && !source.context.given.has(from.place.noun)))))
 				return {
-					group: textOf([...free, ...probe.direct].map(noun => now.moment.nouns.get(noun))),
-					hit: seen?.equal === true && own.length === 0 && fits(probe, now),
+					group: textOf([[...free, ...probe.direct].map(noun => now.moment.nouns.get(noun)), ownOf(state)]),
+					hit: seen?.equal === true && own.length === 0 && fits(probe, now, state),
 					yes: seen?.yes === true,
 					no: seen?.no === true,
 					sure: sure(seen),

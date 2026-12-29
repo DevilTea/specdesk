@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
 import type { ClaimCheckOptions } from '../src/platform/semantic/state-model/check-claim'
 import { all, any, claimSpace, does, FALSE, flag, n, not, number, NUMBER, plus, SYSTEM, TRUE } from './support/state-claim'
-import { cmp, field, int, type Json, lit, noun, TEXT, yes } from './support/state-model'
+import { cmp, field, int, type Json, lit, noun, rule, TEXT, yes } from './support/state-model'
 
 // 檢查的範圍和型別自己的上下限（17 §5.1〔共識：D584〕）。答案照 17 章手推。
 
@@ -202,6 +202,22 @@ describe('被擋的一步會翻面，但是同一個方向看過了（D584 (1)�
 		// 主張沒有拿數字比較，沒有門檻可看；放大一次就找得到反例。
 		const plain = [number('m', 0), number('w', 0), flag('g'), ...does('minc', { m: plus('m', 1) }), ...does('winc', { w: plus('w', 1) }, { when: cmp('lt', n('w'), int(1)) }), ...does('bad', { g: TRUE, m: plus('m', 1) }, { when: all(cmp('eq', n('w'), int(1)), cmp('eq', n('m'), plus('w', n('w')))) })]
 		expect((await ask(plain, off)).split(' ').sort()).toEqual(['fails', 'bad:done', 'minc:done', 'minc:done', 'winc:done'].sort())
+	})
+
+	it('被擋的一步只是可能做得到：也不說成立，原因列出那條文字條件', async () => {
+		const { spec, right } = merged()
+		const words = rule('tmp:incWords', { anchors: [{ operationId: 'inc', kind: 'condition', outcome: 'refused' }] })
+		const answer = await ask([...spec, words], right)
+		expect(answer).toMatch(/^undecided /u)
+		expect(answer).toContain('threshold_not_reached(m')
+		expect(answer).toContain('outcome_undecided(inc)')
+	})
+
+	it('`recoverability`：做完就永遠回不去的那一步被擋住時看不到（strictness 第 55 列）', async () => {
+		// `bad` 要 `m` 是 `w` 的兩倍才做得到，做完 `m` 超出檢查的範圍，`lost` 再也不會變回來。
+		const stuck = [number('m', 0), number('w', 0), flag('lost'), ...does('minc', { m: plus('m', 1) }), ...does('winc', { w: plus('w', 1) }, { when: cmp('lt', n('w'), int(1)) }), ...does('bad', { lost: TRUE, m: plus('m', 1) }, { when: all(cmp('eq', n('w'), int(1)), cmp('eq', n('m'), plus('w', n('w')))) })]
+		expect(await ask(stuck, not(yes(n('lost'))), 'recoverability')).toBe('holds')
+		expect(await ask(stuck, not(yes(n('lost'))))).toMatch(/^fails /u)
 	})
 
 	it('`absence`：在看的時候，被擋的一步做完 `never` 就成立，也不說成立；沒有在看的不算', async () => {

@@ -61,6 +61,8 @@ export type Step =
 		lifecycles: ReadonlyMap<string, number | ExpressionUnknown>
 		/** 建立了哪一份 Lifecycle 的主體。 */
 		created?: string
+		/** 挑到的主體已經有了、照 `whenExists` 換掉時，換掉之前挑到的那一個。 */
+		taken?: unknown
 	}>
 	/** 不知道會變成什麼（17 §1.5）：做完之後什麼都不知道。`reasons` 只有 `value_out_of_type`、`doubts` 又是空的時，這一步確定不合型別；前面每一步也都確定做得到，才是 C 級。 */
 	| Readonly<{ kind: 'lost'; outcome?: string; doubts: readonly Reason[]; reasons: readonly Reason[]; picked: ReadonlyMap<string, unknown> }>
@@ -114,7 +116,7 @@ export function createStepper(world: ExpressionWorld, { nouns, evaluator = creat
 				const absent = value === UNKNOWN_VALUE && mayLack(world.noun(named!)?.type) ? [lost([{ code: 'subject_not_given', ...at, noun: named! }], unsure, picked)] : []
 				const taken = parts.operation.outcomes.find(item => item.id === outcome.whenExists)
 				const replaced = (): Finished => taken
-					? { step: { kind: 'done', outcome: taken.id, doubts: distinctReasons([...doubts, ...unsure]), picked: NOTHING, nouns: NOTHING, why: NOTHING, lifecycles: NOTHING }, selected: { outcome: taken, doubts: [...before, ...unsure] } }
+					? { step: { kind: 'done', outcome: taken.id, doubts: distinctReasons([...doubts, ...unsure]), picked: NOTHING, nouns: NOTHING, why: NOTHING, lifecycles: NOTHING, ...byPick ? { taken: value } : {} }, selected: { outcome: taken, doubts: [...before, ...unsure] } }
 					: lost([{ code: 'exists_unhandled', ...at }], unsure)
 				return [...absent, ...exists === false ? [] : [replaced()], ...exists === true ? [] : go(unsure).map(item => ({ ...item, selected: { outcome, doubts: [...before, ...unsure] } }))]
 			}

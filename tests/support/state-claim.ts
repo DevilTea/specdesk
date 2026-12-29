@@ -49,7 +49,7 @@ export async function claimSpace(cleanup: string[], operations: readonly Semanti
 			default: return '.'
 		}
 	}).join(' ')
-	const limit = (item: Limit) => item.kind === 'rows' ? `${name(item.noun)}<=${item.most}` : item.kind === 'number' ? `${place(item.place)} capped` : item.kind === 'names_apart' ? item.kind : `${item.kind} ${'operation' in item && item.operation ? `${name(item.operation)}.` : ''}${name(item.noun)}`
+	const limit = (item: Limit) => item.kind === 'rows' ? `${name(item.noun)}<=${item.most}` : item.kind === 'subjects' ? `${name(item.subject)}<=${item.most}` : item.kind === 'number' ? `${place(item.place)} capped` : item.kind === 'names_apart' ? item.kind : `${item.kind} ${'operation' in item && item.operation ? `${name(item.operation)}.` : ''}${name(item.noun)}`
 	return {
 		...space,
 		answer,

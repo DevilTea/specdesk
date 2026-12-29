@@ -6,7 +6,6 @@ import { type Chapter, chapterOperations } from './support/real-claims'
 import { claimSpace } from './support/state-claim'
 
 // 真實規格的六章裡，4a 要比的 31 條主張（docs/plan/state-model.md §3.3）。只比結論：照那裡寫的，成立 30、不成立 1（B2）。
-// 沒有查完的寫出原因；現在只放一個主體，B2 還看不到反例。
 
 vi.setConfig({ testTimeout: 120_000 })
 
@@ -14,11 +13,10 @@ const cleanup: string[] = []
 afterEach(async () => { await Promise.all(cleanup.splice(0).map(path => rm(path, { recursive: true, force: true }))) })
 const { chapters, build } = await import('../docs/research/2026-12-23-state-model-spike/product/owners.mjs') as { chapters: readonly Chapter[]; build: (chapter: Chapter) => readonly Readonly<{ kind: string; data: Record<string, unknown> }>[] }
 
-const OPEN: Readonly<Record<string, string>> = {
-	// 說到「另一把 token」「另一個變更集」：要放好幾個主體。
-	b2: 'subjects_too_few(token)',
-	e2: 'subjects_too_few(changeSetId)',
-}
+/** 不成立的那一條：另一把 token 太久、設定改短之後。 */
+const FAILS = 'b2'
+/** 說到別的變更集：真的放兩個才查得出來。 */
+const CROWDED: Readonly<Record<string, string>> = { e2: 'changeSetId<=2' }
 
 describe('真實規格的主張', () => {
 	it.each(chapters.slice(0, 6).map(chapter => [chapter.name, chapter] as const))('%s', async (_, chapter) => {
@@ -26,9 +24,8 @@ describe('真實規格的主張', () => {
 		const space = await claimSpace(cleanup, operations, claims)
 		expect(Object.keys(claims).length).toBeGreaterThan(2)
 		for (const key of Object.keys(claims)) {
-			const answer = space.ask(key)
-			if (OPEN[key]) expect([key, answer]).toEqual([key, `undecided ${OPEN[key]}`])
-			else expect([key, answer.split(' ')[0]]).toEqual([key, 'holds'])
+			expect([key, space.ask(key).split(' ')[0]]).toEqual([key, key === FAILS ? 'fails' : 'holds'])
+			if (CROWDED[key]) expect(space.limits(key)).toEqual([CROWDED[key]])
 		}
 	})
 })
