@@ -1189,6 +1189,9 @@ describe('waivers and accepted evidence (W-03h2; 11 §6, §7.4, 18 §2; D265, D2
 		const reminded = await context(workspace, ids.f!, { threads, settingsUnreadable: 'invalid' })
 		const reminder = reminded.readiness.advisory.filter(entry => entry.finding.code === 'handoff.settings_unreadable')
 		expect(reminder).toEqual([{ kind: 'checkIncomplete', finding: { code: 'handoff.settings_unreadable', file: 'workspace.json', path: '/handoff/blockingCoverageGaps' }, message: expect.stringContaining('(invalid)') }])
+		// 取用材料照舊只提醒，但要說清楚這個來源不能正式交付（D578 (1)），不能說成「沒有缺口會擋」。
+		expect(reminder[0]!.message).toContain('a formal handoff from this source is refused')
+		expect(reminder[0]!.message).not.toContain('no coverage gap blocks')
 		expect(reminded.readiness.blocking).toEqual(built.readiness.blocking)
 		expect(reminded.readiness.advisory.filter(entry => entry !== reminder[0])).toEqual(built.readiness.advisory)
 		// 來源是那個還開著的變更集時，它記的豁免算。

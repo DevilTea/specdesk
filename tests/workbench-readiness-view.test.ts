@@ -286,6 +286,14 @@ describe('summarising one scope\'s readiness (18 §2, 11 §7.4, D265)', () => {
 			expect(Object.keys(groupHint).sort(), locale).toEqual(['advisory', 'blocking'])
 		}
 	})
+
+	it('says in both locales that unreadable Workspace settings stop a formal handoff although they are advisory (D578 (1))', () => {
+		for (const [locale, refused] of [['en-US', /unless[^.]*Workspace settings cannot be read/u], ['zh-TW', /讀不到 Workspace 設定[^。]*例外/u]] as const) {
+			const catalog = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'app', 'i18n', 'locales', `${locale}.json`), 'utf8')) as { changeSet: { readiness: { groupHint: Record<string, string> } }; diagnostics: { handoff: Record<string, string> } }
+			expect(catalog.changeSet.readiness.groupHint.advisory, locale).toMatch(refused)
+			expect(catalog.diagnostics.handoff.settings_unreadable, locale).toMatch(locale === 'zh-TW' ? /不能正式交接/u : /formal handoff is refused/u)
+		}
+	})
 })
 
 // 18 §2、D483 (5)：readiness 的項目可以不屬於節點；面板顯示節點，沒有節點時顯示檔名。

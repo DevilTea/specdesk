@@ -91,7 +91,7 @@ export const EXPLORATORY_ASSERTION_CODE = 'lifecycle.assertion_failed'
 export type ReadinessFinding = Readonly<{ code: string; path: string; node?: string; file?: string }>
 
 /**
- * 交接來源上的 Workspace 設定讀不到或不合法，覆蓋缺口照預設處理的提醒（D483 (4)）。項目的 `kind` 是檢查沒有完成（照設定擋 G2 的檢查沒有做），列
+ * 交接來源上的 Workspace 設定讀不到或不合法，覆蓋缺口照預設處理的提醒（D483 (4)）。只有取用材料照這樣：正式交付（第 6 階段）遇到這一項要拒絕，不能因為 `blocking` 是空的就放行（D578 (1)）。項目的 `kind` 是檢查沒有完成（照設定擋 G2 的檢查沒有做），列
  * `advisory`；不屬於節點，`finding` 帶 `file: 'workspace.json'`、不帶 `node`（D483 (5)），`path` 是那個設定。
  */
 export const SETTINGS_UNREADABLE_CODE = 'handoff.settings_unreadable'
@@ -328,7 +328,7 @@ export type ReadinessInput = Readonly<{
 	/** `validateDerivedIndex` 的結果。 */
 	diagnostics: readonly ValidationDiagnostic[]
 	/**
-	 * 來源上的 Workspace 設定讀不到或不合法（D483 (4)）：覆蓋缺口照預設不擋 G2，`advisory` 多一項 {@link SETTINGS_UNREADABLE_CODE} 提醒；值是讀到的
+	 * 來源上的 Workspace 設定讀不到或不合法（D483 (4)）：覆蓋缺口照預設列 `advisory`，另外多一項 {@link SETTINGS_UNREADABLE_CODE} 提醒；值是讀到的
 	 * 狀態（`readAt` 的 `state`，例如 `invalid`）。設定不合法本身由 validate 在 merge 擋。
 	 */
 	settingsUnreadable?: string
@@ -359,7 +359,7 @@ export function computeHandoffReadiness(input: ReadinessInput): HandoffReadiness
 	const coverageBefore = base ? markPreExisting(coverageMatches(input.coverage), coverageMatches(base.coverage), coverageMatchKey) : []
 	const marked = (before: boolean | undefined) => before === true ? { preExisting: true as const } : {}
 	const danglingLinks: HandoffDanglingLink[] = []
-	if (input.settingsUnreadable !== undefined) advisory.push({ kind: 'checkIncomplete', finding: { code: SETTINGS_UNREADABLE_CODE, file: 'workspace.json', path: '/handoff/blockingCoverageGaps' }, message: `The Workspace settings of this source cannot be read (${input.settingsUnreadable}), so handoff.blockingCoverageGaps falls back to the default: no coverage gap blocks the handoff (20 §2, D483 (4)). Fix the settings through a change set; invalid settings also block the merge.` })
+	if (input.settingsUnreadable !== undefined) advisory.push({ kind: 'checkIncomplete', finding: { code: SETTINGS_UNREADABLE_CODE, file: 'workspace.json', path: '/handoff/blockingCoverageGaps' }, message: `The Workspace settings of this source cannot be read (${input.settingsUnreadable}), so which coverage gaps the team wants to block the handoff (handoff.blockingCoverageGaps) is not known: they are listed as advisory here, and a formal handoff from this source is refused until the settings are fixed (20 §2, D483 (4), D578). Fix them through a change set; invalid settings also block the merge.` })
 	const validation: HandoffValidationFinding[] = []
 	const seen = new Set<string>()
 	// 只合併完全一樣的（同一筆診斷從兩條路進來）：同一個位置上的兩筆不同發現（一張表的兩個缺口）訊息不同，各算一筆。

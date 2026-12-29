@@ -53,7 +53,7 @@ Read `mergeBlocked`, not `summary`: `summary` also counts findings with `uncommi
 - `testBasis`: a Rule without evidence (`coverage.no_evidence`).
 - `exampleTargets`: a formula, a Predicate, a threshold, a table rule, an outcome, an effect or another target that no row reaches with an expected value that passes (`coverage.example_target`), including the outcomes of the operations that the Rules in scope anchor on.
 
-So a change set can merge and still not be ready to hand over. Read the setting before you say that a gap does not matter, and close the gap with rows. Do not change the setting to get past it: what blocks is a decision of the people who own the Workspace.
+So a change set can merge and still not be ready to hand over. Read the setting before you say that a gap does not matter, and close the gap with rows. Do not change the setting to get past it: what blocks is a decision of the people who own the Workspace. When `readiness.advisory` has `handoff.settings_unreadable`, that decision cannot be read: an empty `blocking` does not mean ready until the settings are fixed.
 
 Common ones that are not in the other files:
 
