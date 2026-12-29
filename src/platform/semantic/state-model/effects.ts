@@ -35,6 +35,8 @@ export type Effects = Readonly<{
 	doubts: readonly Reason[]
 }>
 
+/** 問其他主體存的值時，要扣掉的是這個時刻裡的那一個，說不出名字（17 §1.5〔共識：D573 (2)〕）。 */
+export const IN_MOMENT = Symbol('the subject in the moment')
 /** 除了 `subject` 以外的每一個主體存的這個名詞，沒有全部放進來時是 undefined（`step.ts` 的 `Call`）。 */
 type Others = ((noun: string, subject: unknown) => readonly unknown[] | undefined) | undefined
 export type CompiledEffects = (view: View, others?: Others) => Effects
@@ -202,7 +204,8 @@ function integrityOf(world: ExpressionWorld, written: readonly WrittenNoun[], un
 			if (!unwritten.has(id) && (subject === undefined || values.has(id) || moment.nouns.has(id))) check(after(id), owner.kind !== 'subject' || owner.subject === subject)
 			if (subject === undefined || !shrinks.has(target)) continue
 			// 沒有改到這個名詞時，每一個都還是原本的，全部都看。改到了就要扣掉改的那一個；不知道是哪一個時，問不出其他的是誰。
-			const own = values.has(id) ? view.given.get(subject) ?? UNKNOWN_VALUE : null
+			// `per` 沒有寫名詞、或這次沒有給那個名詞時，改到的就是 `moment` 裡的那一個。
+			const own = !values.has(id) ? null : view.given.has(subject) ? view.given.get(subject) ?? UNKNOWN_VALUE : IN_MOMENT
 			const rest = own === UNKNOWN_VALUE ? undefined : others?.(id, own)
 			if (!rest) unclear(id, target)
 			else for (const value of rest) check(value, owner.kind !== 'subject')
