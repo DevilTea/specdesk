@@ -576,7 +576,7 @@
       "decision_table_ref_unresolved": "A name or value in the decision table does not match a column, output, definition, enum value or Lifecycle element. Check the spelling, or write its ID.",
       "decision_table_ref_ambiguous": "A name in the decision table matches more than one definition or event. Write its ID, or rename the duplicates.",
       "decision_table_guard_unanchored": "A guard in the decision table produces a condition event that this Rule has no condition anchor for.",
-      "invalid_place": "The place names something that is not a live Rule of the same Feature.",
+      "invalid_place": "The place names something outside the same Feature or chapter, or a neighbour whose content has to be fixed first.",
       "rank_assigned_by_tool": "The order of a Rule is assigned by specdesk from its place; leave rank out.",
       "rank_exhausted": "The order keys of this Feature's Rules need to be reassigned; add the Rule with a batch write.",
       "position_changed": "A Rule's Feature and order change only by moving it, not by an update.",

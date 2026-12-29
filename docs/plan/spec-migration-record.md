@@ -505,13 +505,13 @@ homelab 的工作階段在 `specdesk-spec` main（`8be5811`）的全部語意檔
 
 | 相容做法 | `specdesk-spec` 補了什麼 | 移除之後 | 來源 |
 | --- | --- | --- | --- |
-| 沒有 `rank` 的 Feature 照 ID 排在同組最前面，放置時只在必要時補 `rank` | 156 個 Feature 都有 `rank` | `rank` 必填，格式也照 Rule 檢查。建立 Feature 時照舊由工具配發，呼叫端不寫。存著的 Feature 沒有 `rank` 是 `semantic.required`（`/rank`），用 `move` 帶 `place` 補上；`update` 補不了，會被拒絕 | D460、D477 (1)、#283 |
+| 沒有 `rank` 的 Feature 照 ID 排在同組最前面，放置時只在必要時補 `rank` | 156 個 Feature 都有 `rank` | `rank` 必填，格式也照 Rule 檢查。建立 Feature 時照舊由工具配發，呼叫端不寫。存著的 Feature 沒有 `rank` 是 `semantic.required`（`/rank`），用 `update` 整份改寫時由工具配發，放在同一章最後，呼叫端照舊不能自己寫；也可以用 `move` 帶 `place`。旁邊有沒有 `rank` 的兄弟時，`create`、`move` 會替整組重新配發，內容不合法的不改寫、留在最後 | D460、D477 (1)、#283 |
 | Feature 舊的 `mainScenario` 讀成一項的 `keyScenarios`，寫入帶 `mainScenario` 時拒絕 | 沒有 Feature 帶 `mainScenario` | `mainScenario` 是不認得的欄位（`semantic.unknown_field`），讀取不轉換；`semantic.main_scenario_replaced` 拿掉。用 `update` 整份改寫、不帶它就修好 | D460 (2)、#283 |
 | 讀取工具的頂層 `changeSetId` 是 `at: { changeSetId }` 的別名 | homelab 的 Agent 都改用 `at` | 只收 `at`。帶了頂層 `changeSetId`（單獨給，或和 `at` 一起給）回 `malformed_payload`，訊息說改用 `at: { changeSetId }`。以變更集為對象的工具照舊收頂層的 `changeSetId`（D223） | Issue #265、#281 |
-| Workspace 設定頂層的 `partitions` 讀到時忽略、提醒，下一次寫設定時拿掉 | `workspace.json` 沒有 `partitions` | `partitions` 是不認得的欄位（`workspace.unknown_field`），整份設定不合法；`workspace.ignored_field` 拿掉。用變更集的 `replace` 換成不帶它的設定就修好 | D475 (8)、D481、#287 |
+| Workspace 設定頂層的 `partitions` 讀到時忽略、提醒，下一次寫設定時拿掉 | `workspace.json` 沒有 `partitions` | `partitions` 是不認得的欄位（`workspace.unknown_field`），整份設定不合法；`workspace.ignored_field` 拿掉。用變更集的 `replace`（只有 MCP 和 HTTP 有，Workbench 沒有）換成不帶它的設定就修好；沒有可用的最後一份有效設定時，變更集不能核准（`approval.rules_unavailable`）也不能 merge（`merge.target_unreadable`），只能直接在那個分支上改檔案、push | D475 (8)、D481、#287 |
 | 工具說明寫明被操作取代的舊寫法照舊可以寫：呼叫端造成的事件上的 `data` 文字 Rule（D451 (4)）、用 enum 名詞代表操作的權限矩陣（D262、D365） | 代表操作的 enum 名詞都改成操作 | 只拿掉 `write_semantic_nodes` 說明裡的句子，收什麼、檢查什麼都不變：沒有操作觸發的事件照樣用 `data`（D536），事件由操作觸發時照樣擋 merge（`anchor.event_triggered_by_operation`） | D463、D489 (4)、D536 |
 
-最後一份有效設定（D225）的紀錄：#287 起寫進去之前就先拿掉 `partitions`，所以移除之後紀錄照樣有效。例外是 #287 之前記下、之後那個分支一直沒有新 commit 的紀錄：裡面還有 `partitions`，重新驗證不過，當成沒有紀錄（擋下，不放寬規則）。那個分支上的設定本身也帶著 `partitions`，修好設定就會重新記下。
+最後一份有效設定（D225）的紀錄：#287 起寫進去之前就先拿掉 `partitions`，所以移除之後紀錄照樣有效。例外是 #287 之前記下、之後那個分支一直沒有新 commit 的紀錄：裡面還有 `partitions`，重新驗證不過，當成沒有紀錄（擋下，不放寬規則）。那個分支上的設定本身也帶著 `partitions`，這時變更集修不了，要直接在分支上改；改好就會重新記下。
 
 ## 5. 已定（D452 (5)、D456）
 

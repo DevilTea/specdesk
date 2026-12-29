@@ -9,7 +9,7 @@ import { normalizeFragments, stripOutputFields, type Fragment } from './fragment
 import { INITIAL_FIELD, normalizeInitial } from './noun-state'
 import { normalizeStoredNounType, type StoredNounType } from './noun-type'
 import { withDefaultLists, type OperationInput } from './operation'
-import { compareRules, rankBetween } from './rule-rank'
+import { compareRules, isRank, rankBetween } from './rule-rank'
 import {
 	mapFragmentSlots,
 	FEATURE_CHAPTER_FIELD,
@@ -66,11 +66,11 @@ export async function createSemanticNode<Kind extends SemanticResourceKind>(engi
 	const parent = isRecord(input) ? (input as Readonly<Record<string, unknown>>)[RULE_PARENT_FIELD] : undefined
 	if (kind === 'rule' && typeof parent === 'string') {
 		const siblings = await rulesOf(engine, parent)
-		rank = rankBetween(siblings.at(-1)?.data.rank, undefined)
+		rank = rankAfter(siblings.at(-1))
 		if (rank === undefined) throw new SemanticValidationError('The Rule cannot be appended without reassigning the order keys of its siblings.', [{ code: 'semantic.rank_exhausted', path: '', message: 'The order keys of this Feature\'s Rules need to be reassigned; add the Rule with the batch write (write_semantic_nodes), which does that (11 §2).' }])
 	}
 	if (kind === 'feature') {
-		rank = rankBetween((await readableNodes(engine, 'feature')).filter(item => !item.deleted).sort((a, b) => compareRules({ id: a.id, rank: a.data.rank }, { id: b.id, rank: b.data.rank })).at(-1)?.data.rank, undefined)
+		rank = rankAfter((await readableNodes(engine, 'feature')).filter(item => !item.deleted).sort((a, b) => compareRules({ id: a.id, rank: a.data.rank }, { id: b.id, rank: b.data.rank })).at(-1))
 		if (rank === undefined) throw new SemanticValidationError('The Feature cannot be appended without reassigning the order keys of the others.', [{ code: 'semantic.rank_exhausted', path: '', message: 'The order keys of the Features need to be reassigned; add the Feature with the batch write (write_semantic_nodes), which does that (11 §6, D460).' }])
 	}
 	const prepared = prepare(kind, input, undefined, rank === undefined ? {} : { rank })
@@ -145,6 +145,12 @@ export async function rulesOf(source: SemanticSource, featureId: string, options
 /** 所有讀得懂的 Rule（包括已軟刪除的），依 ID 排序；讀不懂的檔案略過。 */
 export function readableRules(source: SemanticSource): Promise<readonly SemanticNodeRead<'rule'>[]> {
 	return readableNodes(source, 'rule')
+}
+
+/** 排在 `last` 後面的鍵；`last` 存在但沒有合法的鍵時是 undefined（要重新配發，交給批次寫入），不能當成沒有兄弟。 */
+function rankAfter(last: Readonly<{ data: Readonly<{ rank: unknown }> }> | undefined): string | undefined {
+	if (last === undefined) return rankBetween(undefined, undefined)
+	return isRank(last.data.rank) ? rankBetween(last.data.rank, undefined) : undefined
 }
 
 async function readableNodes<Kind extends SemanticResourceKind>(source: SemanticSource, kind: Kind): Promise<readonly SemanticNodeRead<Kind>[]> {

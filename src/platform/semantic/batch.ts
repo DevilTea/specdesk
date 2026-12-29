@@ -33,7 +33,7 @@ import { OPERATION_RESOURCE_KIND, OUTCOME_ELEMENT_KIND, operationFromKeyView, op
 import { tableDecidesOutcome } from './operation-table'
 import { operationUnderTest, whenRefs } from './operation-under-test'
 import { fieldKeysOf, mapLoosen, mapOnlyIfValues, nounTypeElements, nounTypeFromKeyView, resolveLoosenField, resolveOnlyIfValues, typeFieldsDeep, typeReferences, validateNounType, type StoredNounType } from './noun-type'
-import { compareRules, evenRanks, rankBetween, ranksBetween } from './rule-rank'
+import { compareRules, evenRanks, isRank, rankBetween, ranksBetween } from './rule-rank'
 import { CHAPTERS_RESOURCE_KIND, chaptersOf, chapterTitleIssues, validateChaptersData } from './chapters'
 import {
 	DERIVED_FROM_FIELD,
@@ -68,6 +68,7 @@ import {
  *   最後），工具算出 `rank`（11 §2、24 §1）。Feature 的 `data` 不帶 Rule：要一次建立 Feature 和它的 Rule，就在同一批裡分別建立，用
  *   暫時代號連起來。
  * - `update`：整份內容取代（ID 不變）。Rule 的 `parent`、`rank` 是位置：省略就沿用，寫了要和目前的值相同（`nodes.ts`），改位置用 `move`。
+ *   Feature 的 `chapter`、`rank` 也一樣；存著的 Feature 沒有合法的 `rank`（D460 之前寫的）時由工具配發，放在同一組最後。
  * - `delete`、`restore`：照 D58 軟刪除、復原（Rule 也是自己的資源，D321）。
  * - `move`：Rule 換 `parent`（搬到另一個 Feature）、換位置（`place`），或兩者都換；ID 不變，只寫這條 Rule 的檔案（11 §2〔推得：D321、
  *   D67〕）。換 `parent` 沒有給 `place` 時放在最後；只給 `parent` 而且就是目前的 Feature 時不動。
@@ -75,7 +76,8 @@ import {
  *   P1-09）加上或拿掉目標；加上已經有的目標、拿掉沒有的目標都拒絕。選填的 `constrains`、`derivedFrom` 拿掉最後一個目標時整個欄位拿掉。
  * - **位置**：`before`、`after` 要是同一個 Feature 底下沒有帶刪除標記的 Rule（搬移時是目的地的 Feature），不能是要搬的 Rule 本身；
  *   位置只看沒有帶刪除標記的 Rule。鄰居同值（兩個變更集並行插入之後）時，工具在同一個交易裡只重新配發那一段同值的 Rule（插入點
- *   前面或後面比較少的那一邊）；排序鍵用完時才把那個 Feature 底下沒有帶刪除標記的 Rule 全部重新配發（`rule-rank.ts`）。這只改
+ *   前面或後面比較少的那一邊）；排序鍵用完、或鄰居沒有合法的鍵時才把那個 Feature 底下沒有帶刪除標記的 Rule 全部重新配發（`rule-rank.ts`；
+ *   內容不合法的不改寫，見 {@link reassignAround}）。這只改
  *   `rank`，不算修改（D254、D321），呼叫端不需要帶它們的 revision。要改寫的 Rule 衝突中時整批拒絕（`semantic.rank_conflicted`，帶不帶
  *   revision 都一樣：工具不代替人解決衝突〔推得：D230、D286〕）；要改寫的 Rule 在同一批裡被刪除或復原時也整批拒絕。
  * - `parent` 是結構性引用，照 D110 不在寫入時檢查（11 §2〔推得：D110、D321〕）：不存在或不是 Feature 時寫入成功，validate 報 error 擋
@@ -707,6 +709,36 @@ function tieReassignment(siblings: readonly Readonly<{ id: string; rank: string 
 }
 
 /**
+ * 整組重新配發等距的鍵，新的（或搬的）放在 `position`。`fixed` 是內容不合法、不能改寫的兄弟（都有合法的鍵）：留著原本的鍵，其他的夾在它們
+ * 之間配發；只改新的那一個所在的一段，和有兄弟沒有鍵的那一段（最後），其他段的順序本來就對。夾不進去（前後兩個不能改寫的同值）時是
+ * undefined；放在最後一定做得到，所以內容不合法的鄰居不會讓別的 Feature 建不了、修不好。
+ */
+function reassignAround(siblings: readonly Readonly<{ id: string; rank: string | undefined }>[], position: number, avoid: string | undefined, fixed: ReadonlySet<string>): Readonly<{ rank: string; changes: readonly Readonly<{ id: string; from: string | undefined; to: string }>[] }> | undefined {
+	type Entry = Readonly<{ id: string; rank: string | undefined }> | undefined
+	const line: Entry[] = [...siblings.slice(0, position), undefined, ...siblings.slice(position)]
+	const changes: { id: string; from: string | undefined; to: string }[] = []
+	let rank: string | undefined
+	let low: string | undefined
+	for (let start = 0; start <= line.length;) {
+		const next = line.findIndex((entry, order) => order >= start && entry !== undefined && fixed.has(entry.id))
+		const end = next < 0 ? line.length : next
+		const high = line[end]?.rank
+		const run = line.slice(start, end)
+		if (run.some(entry => !entry || !isRank(entry.rank))) {
+			const ranks = avoiding(run.includes(undefined) ? avoid : undefined, extra => low === undefined && high === undefined ? evenRanks(run.length + extra) : ranksBetween(low, high, run.length + extra))
+			if (!ranks) return undefined
+			for (const [order, entry] of run.entries()) {
+				if (entry) changes.push({ id: entry.id, from: entry.rank, to: ranks[order]! })
+				else rank = ranks[order]!
+			}
+		}
+		low = high
+		start = end + 1
+	}
+	return rank === undefined ? undefined : { rank, changes }
+}
+
+/**
  * 重新配發的鍵不要用到 `avoid`（搬移的那條 Rule 原本的鍵）：搬過去的 Rule 拿回自己原本的鍵時，diff 看不出它動了，反而把被改寫的鄰居推定成
  * 重排（`semantic-diff.ts` 的 `reordered`）。多要一個鍵、去掉和 `avoid` 相同的那一個。
  */
@@ -810,7 +842,8 @@ class Batch {
 			case 'update': {
 				const working = this.editable(await this.resolve(operation.id, `${at}/id`), index)
 				const data = this.keyViews(index, working.kind, working.id, operation.data, working)
-				const prepared = this.prepare(index, working.kind, data, working, this.pendingTableOptions(working.kind, operation.data), path => `${at}/data${path}`)
+				const options = { ...this.pendingTableOptions(working.kind, operation.data), ...await this.missingFeatureRank(index, working, operation.data) }
+				const prepared = this.prepare(index, working.kind, data, working, options, path => `${at}/data${path}`)
 				this.commit(working, index, prepared.data, { index, mapPath: prepared.mapPath })
 				return { index, op: 'update', kind: working.kind, id: working.id }
 			}
@@ -2147,9 +2180,20 @@ class Batch {
 		return this.placeAmong(index, { kind: 'feature', group: chapter, siblings: await this.featureSiblings(chapter, moving) }, place, moving, path)
 	}
 
+	/**
+	 * `update` 改寫存著的 Feature 時，它沒有合法的 `rank`（D460 之前寫的，或繞過服務的檔案）就配發一個，放在同一組最後：這種 Feature 可能同時有
+	 * 別的要改（例如舊的 `mainScenario`），`move` 會先被內容檢查擋下，只有整份改寫修得好。呼叫端照舊不能自己給：寫了和存著的不同的 `rank` 時
+	 * 不配發，由 `nodes.ts` 拒絕（`semantic.position_changed`）。
+	 */
+	private async missingFeatureRank(index: number, working: Working, input: Readonly<Record<string, unknown>>): Promise<SemanticPrepareOptions> {
+		if (working.kind !== 'feature' || isRank(working.data.rank) || (Object.hasOwn(input, 'rank') && input.rank !== working.data.rank)) return {}
+		const chapter = working.data[FEATURE_CHAPTER_FIELD]
+		return { rank: await this.featureRankAt(index, typeof chapter === 'string' ? chapter : undefined, { last: true }, working.id, `/operations/${index}`) }
+	}
+
 	/** {@link rankAt}、{@link featureRankAt} 共用：`place` 在這一組兄弟之間的位置和 `rank`，必要時重新配發兄弟的鍵。 */
 	private async placeAmong(index: number, group: Readonly<{ kind: 'rule' | 'feature'; group: string | undefined; siblings: readonly Readonly<{ id: string; rank: string | undefined }>[] }>, place: RulePlace, moving: string, path: string): Promise<string> {
-		const siblings = group.siblings
+		let siblings = group.siblings
 		const parent = group.group ?? 'Ungrouped'
 		const noun = group.kind === 'rule' ? 'Rule' : 'Feature'
 		const container = group.kind === 'rule' ? `the Feature ${parent}` : group.group === undefined ? 'Ungrouped' : `the chapter ${parent}`
@@ -2172,16 +2216,27 @@ class Batch {
 		// 搬移時那條 Rule 原本的鍵（建立時沒有）：重新配發不要讓它拿回同一個鍵。
 		const current = this.resources.get(moving)?.data.rank
 		const avoid = typeof current === 'string' ? current : undefined
-		/** 整組重新配發：兄弟的鍵全部換成等距的鍵，新的放在 `position`。 */
-		const evenly = () => {
-			const ranks = avoiding(avoid, extra => evenRanks(siblings.length + 1 + extra))!
-			return { rank: ranks[position]!, changes: siblings.map((sibling, order) => ({ id: sibling.id, from: sibling.rank, to: ranks[order < position ? order : order + 1]! })) }
+		const blocked = (ids: readonly string[]) => invalid(`This ${noun} cannot be placed there until ${ids.join(', ')} is valid.`, [{ code: 'semantic.invalid_place', path, message: `Placing this ${noun} there needs a new order key for ${ids.join(', ')}, whose stored content is not valid, so specdesk does not rewrite it. Fix that ${noun} first with an update (validate_change_set lists what is wrong), or place this one last.` }])
+		const keyless = (sibling: Readonly<{ rank: string | undefined }> | undefined) => sibling !== undefined && !isRank(sibling.rank)
+		// 鄰居存在但沒有合法的鍵，和沒有鄰居不同：`rankBetween` 分不出來，會配到整組最前面的鍵。這時整組重新配發。沒有鍵、內容也不合法的兄弟
+		// 不能改寫，還是沒有鍵，讀取時排在最後（{@link compareRules}），等人修好內容時再配發：放在最後是排在所有有鍵的後面；指名要放在它後面時拒絕。
+		if (keyless(siblings[position - 1]) || keyless(siblings[position])) {
+			const stuck = await this.unwritable(index, group.kind, siblings.filter(keyless))
+			const passed = siblings.slice(0, position).filter(sibling => stuck.has(sibling.id))
+			if (passed.length > 0 && !('last' in place)) throw blocked(passed.map(sibling => sibling.id))
+			siblings = siblings.filter(sibling => !stuck.has(sibling.id))
+			position -= passed.length
 		}
-		const rank = rankBetween(siblings[position - 1]?.rank, siblings[position]?.rank)
+		const rank = keyless(siblings[position - 1]) || keyless(siblings[position]) ? undefined : rankBetween(siblings[position - 1]?.rank, siblings[position]?.rank)
 		if (rank !== undefined) return rank
-		// 重新配發：鄰居同值（並行插入之後）時只改那一段同值的 Rule（最少的檔案，減少和其他變更集的假衝突）；鍵用完或鄰居的鍵不合法時
-		// 整個 Feature 重新配發（11 §2；設計提案 §1.5）。
-		const plan = tieReassignment(siblings, position, avoid, avoid === undefined ? undefined : { id: moving, rank: avoid }) ?? evenly()
+		// 重新配發：鄰居同值（並行插入之後）時只改那一段同值的 Rule（最少的檔案，減少和其他變更集的假衝突）；鍵用完、鄰居沒有合法的鍵，或
+		// 那一段裡有內容不合法、不能改寫的時，整組重新配發（11 §2；設計提案 §1.5）。
+		let plan = tieReassignment(siblings, position, avoid, avoid === undefined ? undefined : { id: moving, rank: avoid })
+		if (plan === undefined || (await this.unwritable(index, group.kind, plan.changes)).size > 0) {
+			const fixed = await this.unwritable(index, group.kind, siblings)
+			plan = reassignAround(siblings, position, avoid, fixed)
+			if (plan === undefined) throw blocked([...fixed])
+		}
 		const rewrites: { working: Working; rank: string }[] = []
 		for (const change of plan.changes) {
 			if (change.to === change.from) continue
@@ -2198,6 +2253,21 @@ class Batch {
 		for (const { working, rank: next } of rewrites)
 			this.commit(working, index, this.prepare(index, group.kind, working.data, working, { rank: next }, () => `/operations/${index}`).data, undefined, true)
 		return plan.rank
+	}
+
+	/** 這些兄弟裡，除了 `rank` 以外內容也不合法、所以工具不能機械地改寫的（改寫會寫出不合法的內容）。 */
+	private async unwritable(index: number, kind: 'rule' | 'feature', siblings: readonly Readonly<{ id: string }>[]): Promise<ReadonlySet<string>> {
+		const found = new Set<string>()
+		for (const { id } of siblings) {
+			const working = this.resources.get(id) ?? await this.loadResource(id)
+			if (!working) continue
+			try { this.prepare(index, kind, working.data, working, { rank: rankBetween(undefined, undefined)! }, () => '') }
+			catch (error) {
+				if (!(error instanceof SemanticBatchError)) throw error
+				found.add(id)
+			}
+		}
+		return found
 	}
 
 	/**

@@ -302,7 +302,7 @@ function validateDecisionTableExample(issues: Issues, data: Record<string, unkno
 
 /** 工具配發的排序鍵（`rule-rank.ts`）：Rule 和 Feature 都必填。`source` 是訊息裡寫的出處。 */
 function rank(issues: Issues, data: Record<string, unknown>, source: string): void {
-	if (data.rank === undefined) issues.add('semantic.required', '/rank', `rank is required; the tool assigns it from the position (${source}).`)
+	if (data.rank === undefined) issues.add('semantic.required', '/rank', `rank is required; the tool assigns it: leave it out, and place this node with a move, or write a Feature again with an update (it then goes last) (${source}).`)
 	else if (!isRank(data.rank)) issues.add('semantic.invalid_value', '/rank', `rank is an order key of 1 to ${MAX_RANK_LENGTH} characters of 0-9, A-Z and a-z (an integer part, then a fraction not ending in 0); the tool assigns it (${source}).`)
 }
 

@@ -313,7 +313,7 @@
 
 | 還有這個的 | 升級後會看到 | 怎麼改 |
 | --- | --- | --- |
-| Feature 沒有 `rank` | `semantic.required`（`/rank`），擋 merge | `move` 帶 `place`，由工具配發。升級前後都能做 |
-| Feature 有 `mainScenario` | `semantic.unknown_field`，擋 merge | `update` 改寫成 `keyScenarios`。升級前後都能做 |
-| `workspace.json` 有 `partitions` | `workspace.unknown_field`，整份設定不合法：核准規則改用最後一份有效設定，沒有的話不能核准和 merge | 升級前在每個長期分支改一次設定就會清掉。升級後用變更集的 `replace` |
+| Feature 沒有 `rank` | `semantic.required`（`/rank`），擋 merge | 升級後用 `update` 整份改寫，不寫 `rank`，由工具配發，放在同一章最後；要指定位置用 `move` 帶 `place`。升級前只有 `move` 會配發 |
+| Feature 有 `mainScenario` | `semantic.unknown_field`，擋 merge | `update` 改寫成 `keyScenarios`。升級前後都能做；同時沒有 `rank` 的，升級後同一次 `update` 就一起修好（`move` 會先被 `mainScenario` 擋下） |
+| `workspace.json` 有 `partitions` | `workspace.unknown_field`，整份設定不合法：核准規則改用最後一份有效設定，沒有的話不能核准和 merge | 最好在升級前處理：在每個長期分支改一次設定就會清掉。升級後用變更集的 `replace`（只有 MCP 和 HTTP 有，Workbench 沒有）；沒有可用的最後一份有效設定時，變更集不能核准（`approval.rules_unavailable`）也不能 merge（`merge.target_unreadable`），只能直接在那個分支上改檔案、push |
 | 讀取工具帶頂層的 `changeSetId` | `malformed_payload`，訊息說改用 `at: { changeSetId }` | 改用 `at`，並重裝 skill。寫入、validate 這些以變更集為對象的工具照舊用 `changeSetId` |
