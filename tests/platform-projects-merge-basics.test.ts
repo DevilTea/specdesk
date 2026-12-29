@@ -207,7 +207,7 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 			await mkdir(join(workTree, '.specdesk/semantic/scenarios'), { recursive: true })
 			await mkdir(join(workTree, '.specdesk/semantic/features'), { recursive: true })
 			await writeFile(join(workTree, `.specdesk/semantic/scenarios/${scenarioId}.json`), resourceJsonBytes(scenarioFile(missing)))
-			await writeFile(join(workTree, `.specdesk/semantic/features/${featureId}.json`), resourceJsonBytes({ id: featureId, deleted: true, title: '舊的', summary: '已刪除' }))
+			await writeFile(join(workTree, `.specdesk/semantic/features/${featureId}.json`), resourceJsonBytes({ id: featureId, deleted: true, title: '舊的', summary: '已刪除', rank: 'a0' }))
 		} })
 		const before = remoteHead(h.remote)
 		const changeSet = await approvedChangeSet(h)

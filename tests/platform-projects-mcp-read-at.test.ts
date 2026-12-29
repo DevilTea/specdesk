@@ -37,13 +37,12 @@ import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
 import { createCurrentWorkspace } from './support/workspace-layout'
 
 // 驗收依據：Issue #265（owner 2026-12-17 選定的 B3 a'，原文：「讀內容的工具統一收 `at: { changeSetId } | { branch }`，讀 main 就不用先開變更集。
-// 以變更集為對象的工具（validate、`get_changes`、`get_impact`、寫入等）維持頂層 `changeSetId`，照 D223。……舊的頂層 `changeSetId` 在讀取工具上
-// 暫時當成 `at` 的別名」）；24 §1（D165：工具的名稱和參數在實作時決定）；D84（來源由呼叫端指定、沒有預設值，長期分支或變更集）；D223。
+// 以變更集為對象的工具（validate、`get_changes`、`get_impact`、寫入等）維持頂層 `changeSetId`，照 D223。……」；舊的頂層 `changeSetId` 在讀取工具上
+// 暫時當成別名，2026-12-29 拿掉，D477 (4)、spec-migration-record §4.8）；24 §1（D165：工具的名稱和參數在實作時決定）；D84（來源由呼叫端指定、沒有預設值，長期分支或變更集）；D223。
 // (1) 每個讀內容的工具用 `at: { branch: 'main' }` 讀得到 main 的內容，不用開變更集。
-// (2) `at: { changeSetId }` 和舊的頂層 `changeSetId` 是同一件事：兩種寫法的回應完全相同；同步在 main 上、沒有寫入的變更集讀到的和 main 也
-//     完全相同，包括 revision，所以在分支上讀到的 revision 可以當成那個變更集的 expectedRevision。
+// (2) 同步在 main 上、沒有寫入的變更集用 `at: { changeSetId }` 讀到的和 main 完全相同，包括 revision，所以在分支上讀到的 revision 可以當成那個變更集的 expectedRevision。
 // (3) 長期分支照 D84 的規則：別的長期分支讀到自己的內容；不是長期分支的拒絕（和 `get_coverage` 同一個代碼）。
-// (4) 什麼都不給、或 `at` 和頂層 `changeSetId` 都給（即使相同）時拒絕：和既有的二擇一參數相同。
+// (4) 什麼都不給時拒絕；給了頂層 `changeSetId`（單獨給，或和 `at` 一起給）也拒絕，訊息說改用 `at: { changeSetId }`，不會忽略它、改讀別的來源。
 // (5) 以變更集為對象的工具維持頂層 `changeSetId`，不收 `at`（D223）。
 // (6) 在分支上讀，誰能讀、專案狀態照交接和 `get_coverage` 的規則（spec-source.ts：成員、token 重新檢查、`content.read`，29 §8、D122）：
 //     未初始化的專案用 `at: { branch }` 讀和 `get_coverage` 一樣被拒絕（`project.uninitialized`），用 `at: { changeSetId }` 照舊讀得到初始化
@@ -239,22 +238,19 @@ describe.each(TEST_DATABASE_KINDS)('MCP read tools take at on %s (Issue #265, B3
 		expect((await ok('list_change_sets', { state: 'all' })).changeSets).toEqual([])
 	})
 
-	it('treats the top-level changeSetId as at: { changeSetId }, and a change set synced to main reads exactly like main, revisions included', async () => {
+	it('reads a change set synced to main exactly like main, revisions included', async () => {
 		const opened = await call('POST', `/api/projects/${spec.slug}/change-sets`, adminHeaders, { title: '只讀' })
 		expect(opened.status, JSON.stringify(opened.body)).toBe(201)
 		const changeSetId = opened.body.changeSet.id as string
 		for (const [name, args] of reads()) {
-			const legacy = await ok(name, { changeSetId, ...args })
-			expect(await ok(name, { at: { changeSetId }, ...args }), name).toEqual(legacy)
-			expect(await ok(name, { at: { branch: 'main' }, ...args }), name).toEqual(legacy)
+			expect(await ok(name, { at: { changeSetId }, ...args }), name).toEqual(await ok(name, { at: { branch: 'main' }, ...args }))
 		}
 		// 在 main 上讀到的 revision 直接寫得進同步在 main 上的變更集（D230）。
 		const topic = (await ok('get_topic', { at: { branch: 'main' }, topicId: ids.topic })).topic
 		expect((await ok('update_topic', { changeSetId, topicId: ids.topic, expectedRevision: topic.revision, title: '門禁的想法（改）' })).topic.title).toBe('門禁的想法（改）')
 		const rule = await ok('get_semantic_node', { at: { branch: 'main' }, id: ids.r1 })
 		expect((await ok('write_semantic_nodes', { changeSetId, operations: [{ op: 'update', id: ids.r1, data: { ...rule.node.data, statement: '只有住戶和管理員能開門。' } }], expectedRevisions: { [ids.r1!]: rule.resource.revision } })).written).toBe(true)
-		// 寫入之後兩種寫法照樣相同，main 不變。
-		expect(await ok('get_semantic_node', { at: { changeSetId }, id: ids.r1 })).toEqual(await ok('get_semantic_node', { changeSetId, id: ids.r1 }))
+		// 寫入之後變更集讀到新的內容，main 不變。
 		expect((await ok('get_semantic_node', { at: { changeSetId }, id: ids.r1 })).node.statementText).toBe('只有住戶和管理員能開門。')
 		expect((await ok('get_semantic_node', { at: { branch: 'main' }, id: ids.r1 })).node.statementText).toBe('只有住戶能開門。')
 		expect((await ok('get_topic', { at: { branch: 'main' }, topicId: ids.topic })).topic.title).toBe('門禁的想法')
@@ -272,21 +268,20 @@ describe.each(TEST_DATABASE_KINDS)('MCP read tools take at on %s (Issue #265, B3
 			for (const [name, args] of reads()) expect(await tool(name, { at: { branch }, ...args }), `${name} ${branch}`).toMatchObject({ isError: true, body: { code: 'semantic.source_not_found' } })
 			expect(await tool('get_coverage', { at: { branch } })).toMatchObject({ isError: true, body: { code: 'semantic.source_not_found' } })
 		}
-		// 沒有這個變更集：讀內容的工具照變更集服務回 change_set.not_found（別名和 at 相同），get_coverage 照來源回 semantic.source_not_found。
+		// 沒有這個變更集：讀內容的工具照變更集服務回 change_set.not_found，get_coverage 照來源回 semantic.source_not_found。
 		// 兩邊的代碼不同是現有的行為（PR #281 的 review），skill 寫明。
 		for (const [name, args] of reads()) {
 			expect(await tool(name, { at: { changeSetId: 'nope' }, ...args }), name).toMatchObject({ isError: true, body: { code: 'change_set.not_found' } })
-			expect(await tool(name, { changeSetId: 'nope', ...args }), name).toMatchObject({ isError: true, body: { code: 'change_set.not_found' } })
 		}
 		expect(await tool('get_coverage', { at: { changeSetId: 'nope' } })).toMatchObject({ isError: true, body: { code: 'semantic.source_not_found' } })
 	})
 
-	it('needs exactly one source: neither, or at with the top-level changeSetId (even the same one), is refused (D84)', async () => {
+	it('needs at: without it, or with the old top-level changeSetId (alone or next to at), the call is refused and says to use at (D84, D477 (4))', async () => {
 		const changeSetId = (await ok('list_change_sets', {})).changeSets[0].id as string
 		for (const [name, args] of reads()) {
 			expect(await tool(name, args), name).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
-			expect(await tool(name, { at: { changeSetId }, changeSetId, ...args }), name).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
-			expect(await tool(name, { at: { branch: 'main' }, changeSetId, ...args }), name).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
+			for (const source of [{ changeSetId }, { at: { changeSetId }, changeSetId }, { at: { branch: 'main' }, changeSetId }])
+				expect(await tool(name, { ...source, ...args }), name).toMatchObject({ isError: true, body: { code: 'malformed_payload', diagnostics: expect.arrayContaining([expect.objectContaining({ message: expect.stringContaining('name the change set with at: { changeSetId }') })]) } })
 			expect(await tool(name, { at: { branch: 'main', changeSetId }, ...args }), name).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
 		}
 	})
@@ -339,7 +334,6 @@ describe.each(TEST_DATABASE_KINDS)('MCP read tools take at on %s (Issue #265, B3
 				for (const name of ['get_semantic_outline', 'list_topics', 'list_assets', 'list_fixtures']) {
 					const read = await freshTool(name, { at: { changeSetId } })
 					expect(read.isError, `${name} ${JSON.stringify(read.body)}`).toBe(false)
-					expect(await freshTool(name, { changeSetId }), name).toEqual(read)
 				}
 			}
 			finally { await freshClient.close() }

@@ -45,8 +45,8 @@ import { currentManifest } from './support/workspace-layout'
 // - 23 §4 第 4 點：繞過服務直接改 Workspace 的 commit 在 fetch 之後重新驗證、標出來。
 // - D82：初始化時只啟用核心；D475 (1)：Workspace 設定沒有 Partition，初始化不建立 `default`；D475 (7)：新增、改名、刪除 Partition
 //   的修改不再接受。
-// - D475 (8) 之後 owner 2026-12-19 的決定（暫時的相容，docs/plan/spec-migration-record.md §4.8）：已經初始化、帶著舊的 `partitions`
-//   的 Workspace 照樣讀得到（忽略它，給提醒 `workspace.ignored_field`），下一次寫設定時拿掉。
+// - 帶著舊的 `partitions` 的 Workspace 設定不合法（`workspace.unknown_field`），用變更集的 `replace` 修正（D481 的暫時相容 2026-12-29 移除，
+//   docs/plan/spec-migration-record.md §4.8）。
 // 合併由 P0-13 執行，這裡把變更集的 head 直接 push 到遠端的預設分支來模擬 merge 之後的狀態。SQLite 和 PostgreSQL 跑同一份。
 
 const CLI: ProjectActor = { kind: 'cli', label: 'test' }
@@ -605,18 +605,18 @@ describe.each(TEST_DATABASE_KINDS)('Workspace configuration on %s', { timeout: H
 		expect(await h.changeSets.get(h.projectId, opened.id, h.admin)).toMatchObject({ writeSequence: 1, headCommit: initialized.changeSet.headCommit })
 	})
 
-	it('reads a Workspace initialized before D475 with its partitions ignored and a warning, and drops them at the next settings write (D475 (8), spec-migration-record §4.8)', async () => {
+	it('reads a Workspace that still carries partitions as invalid (workspace.unknown_field), and a replacement in a change set repairs it (D475 (8), D481, spec-migration-record §4.8)', async () => {
 		const legacy = currentManifest({ partitions: { '01936b3e-7d2a-7c4e-8f00-000000000001': { name: 'default' } } })
 		const h = await harness({ prepare: workTree => writeWorkspace(workTree, legacy) })
 		await h.fetcher.fetchNow(h.projectId)
-		expect((await projects.projectState(h.projectId))?.phase).toBe('ready')
-		expect(await h.settings.view(h.projectId, h.admin)).toMatchObject({ read: { state: 'valid' }, warnings: [{ code: 'workspace.ignored_field', path: '/partitions' }] })
+		const unknown = expect.objectContaining({ code: 'workspace.unknown_field', path: '/partitions' })
+		expect(await h.settings.view(h.projectId, h.admin)).toMatchObject({ read: { state: 'invalid', diagnostics: [unknown] } })
 		const opened = await h.changeSets.open(h.projectId, { title: '拿掉 partitions' }, h.admin)
-		expect(await h.settings.readInChangeSet(h.projectId, opened.id, h.admin)).toMatchObject({ state: 'valid' })
-		// 模組本來就沒有啟用：只因為拿掉 partitions，這次才算一次寫入。
-		const written = await h.settings.configure(h.projectId, opened.id, { op: 'disable_module', module: 'ui' }, h.admin)
-		expect(written).toMatchObject({ written: true, changeSet: { writeSequence: 1 } })
-		expect(Object.keys(written.settings)).not.toContain('partitions')
+		expect(await h.settings.readInChangeSet(h.projectId, opened.id, h.admin)).toMatchObject({ state: 'invalid', diagnostics: [unknown] })
+		expect(await refusal(h.settings.configure(h.projectId, opened.id, { op: 'disable_module', module: 'ui' }, h.admin))).toMatchObject({ code: 'workspace.invalid_settings', diagnostics: [unknown] })
+		const { schemaVersion: _version, ...settings } = currentManifest() as Record<string, unknown>
+		void _version
+		const written = await h.settings.configure(h.projectId, opened.id, { op: 'replace', settings: settings as never }, h.admin)
 		expect(JSON.parse(git(h.clone, 'show', `${written.changeSet.headCommit}:.specdesk/workspace.json`))).toEqual(currentManifest())
 		const merged = await mergeByPush(h, opened.id)
 		expect(await h.settings.view(h.projectId, h.admin)).toMatchObject({ read: { state: 'valid', commit: merged }, warnings: [] })

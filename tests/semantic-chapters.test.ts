@@ -207,69 +207,46 @@ describe('chapters (11 §6, D457, D460)', () => {
 		expect(titles).toEqual(['B', 'A', 'C'])
 	})
 
-	// owner 2026-12-19（D477）：D460 之前寫的 Feature 沒有 rank，照 ID 排在同組最前面；放在最後（預設）或有 rank 的成員旁邊只寫新的那一個，
-	// 放在沒有 rank 的成員之間或前面時才替需要的那幾個補 rank。
-	it('puts Features without a rank (written before D460) first by ID, and writes only the new Feature when it goes after them', async () => {
-		const { engine, repo } = await setup()
-		const olds: Awaited<ReturnType<typeof createSemanticNode>>[] = []
-		for (const title of ['old1', 'old2', 'old3', 'old4']) olds.push(await createSemanticNode(engine, 'feature', { title, summary: title }))
-		commitAll(repo, 'pre-D460 Features without rank')
-		const made = await write(engine, [feature('new')])
-		const created = made.aliases['tmp:new']!
-		expect(git(repo, 'status', '--porcelain').trimEnd().split('\n')).toEqual([`?? .specdesk/semantic/features/${created}.json`])
-		for (const old of olds) expect((await readSemanticNode(engine, 'feature', old.id))!.revision).toBe(old.revision)
-		expect(await outlineTitles(engine)).toEqual(['old1', 'old2', 'old3', 'old4', 'new'])
-
-		// 放在最後一個沒有 rank 的後面、或有 rank 的成員旁邊：一樣只寫新的。
-		commitAll(repo, 'new')
-		await write(engine, [feature('afterOld4', { }, 'tmp:a4')].map(op => ({ ...op, place: { after: olds[3]!.id } }) as SemanticOperation))
-		await write(engine, [{ ...feature('beforeNew', {}, 'tmp:bn'), place: { before: created } } as SemanticOperation])
-		expect(git(repo, 'status', '--porcelain').trimEnd().split('\n')).toHaveLength(2)
-		expect(git(repo, 'status', '--porcelain')).not.toMatch(/^ ?M/m)
-		expect(await outlineTitles(engine)).toEqual(['old1', 'old2', 'old3', 'old4', 'afterOld4', 'beforeNew', 'new'])
-	})
-
-	it('creates a Feature after the Features without a rank even while one of them conflicts with the target branch', async () => {
+	// `rank` 必填（D460；D477 (1) 的暫時相容 2026-12-29 移除，spec-migration-record §4.8）：呼叫端不寫，每一條建立的路徑都由工具配發。
+	it('gives every new Feature a rank after the live ones, in a batch and in a single write', async () => {
 		const { engine } = await setup()
-		const a = await createSemanticNode(engine, 'feature', { title: 'a', summary: 'a' })
-		await createSemanticNode(engine, 'feature', { title: 'b', summary: 'b' })
-		await applySemanticBatch(engine, { operations: [feature('new')] }, { conflicted: new Set([a.id]) })
-		expect(await outlineTitles(engine)).toEqual(['a', 'b', 'new'])
-		// 要替衝突中的那一個補 rank 才放得進去時，照 D230、D286 拒絕。
-		const refused = await refusal(applySemanticBatch(engine, { operations: [{ ...feature('first', {}, 'tmp:first'), place: { first: true } } as SemanticOperation] }, { conflicted: new Set([a.id]) }))
-		expect(refused.code).toBe('semantic.rank_conflicted')
+		const chapters = await write(engine, [{ op: 'chapters', list: [{ alias: 'tmp:one', title: '一' }] }])
+		const one = chapters.aliases['tmp:one']!
+		await createSemanticNode(engine, 'feature', { title: 'single1', summary: 's' })
+		await write(engine, [feature('batch1'), feature('inOne', { chapter: one })])
+		await createSemanticNode(engine, 'feature', { title: 'single2', summary: 's' })
+		await createSemanticNode(engine, 'feature', { title: 'single3', summary: 's', chapter: one })
+		await write(engine, [feature('batch2')])
+		expect(await outlineTitles(engine)).toEqual(['inOne', 'single3', 'single1', 'batch1', 'single2', 'batch2'])
+		expect(await validate(engine)).toEqual([])
+		for (const id of await engine.collection('feature').ids()) expect((await readSemanticNode(engine, 'feature', id))!.data.rank).toEqual(expect.any(String))
 	})
 
-	it('gives a rank only to the Features without one that must come after a Feature placed among them', async () => {
-		const { engine, repo } = await setup()
-		const olds: Awaited<ReturnType<typeof createSemanticNode>>[] = []
-		for (const title of ['old1', 'old2', 'old3', 'old4']) olds.push(await createSemanticNode(engine, 'feature', { title, summary: title }))
-		commitAll(repo, 'pre-D460 Features without rank')
-		const base = git(repo, 'rev-parse', 'HEAD').trim()
-		// 放在 old2 和 old3 之間：old3、old4 補 rank，old1、old2 不動。
-		const made = await write(engine, [{ ...feature('mid'), place: { after: olds[1]!.id } } as SemanticOperation])
-		expect(await outlineTitles(engine)).toEqual(['old1', 'old2', 'mid', 'old3', 'old4'])
-		const rankOf = async (id: string) => (await readSemanticNode(engine, 'feature', id))!.data.rank
-		expect(await rankOf(olds[0]!.id)).toBeUndefined()
-		expect(await rankOf(olds[1]!.id)).toBeUndefined()
-		expect(await rankOf(olds[2]!.id)).toEqual(expect.any(String))
-		expect(await rankOf(olds[3]!.id)).toEqual(expect.any(String))
-		const changed = git(repo, 'status', '--porcelain').trimEnd().split('\n').sort()
-		expect(changed).toEqual([` M .specdesk/semantic/features/${olds[2]!.id}.json`, ` M .specdesk/semantic/features/${olds[3]!.id}.json`, `?? .specdesk/semantic/features/${made.aliases['tmp:mid']!}.json`].sort())
-		// 變更集的差異：補上 rank 的 old3、old4 前後順序沒變，不算重排（沒有 rank 的排在前面，D477）；只有 mid 是新的。
-		commitAll(repo, 'mid')
-		const at = (commit: string) => withGitSession({ kind: 'none' }, async session => buildDerivedIndex(await gitTreeSnapshot(session, repo, { commit, workspacePath: '.specdesk' }), PRODUCT_WORKSPACE_INDEX))
-		const diff = semanticDiff(await at(base), await at(git(repo, 'rev-parse', 'HEAD').trim()), PRODUCT_IMPACT_POLICY)
-		expect(diff.nodes.filter(node => node.reordered || node.movedFrom !== undefined)).toEqual([])
-		expect(diff.nodes.filter(node => node.status !== 'unchanged').map(node => [node.id, node.status])).toEqual([[made.aliases['tmp:mid']!, 'added']])
-		// 放在最前面：剩下沒有 rank 的都要補。
-		await write(engine, [{ ...feature('top'), place: { first: true } } as SemanticOperation])
-		expect(await outlineTitles(engine)).toEqual(['top', 'old1', 'old2', 'mid', 'old3', 'old4'])
-		expect(await rankOf(olds[0]!.id)).toEqual(expect.any(String))
-		expect(await rankOf(olds[1]!.id)).toEqual(expect.any(String))
-		// 搬到最前面也照樣排得對。
-		await write(engine, [{ op: 'move', id: olds[3]!.id, place: { first: true } }], { [olds[3]!.id]: await revisionOf(engine, olds[3]!.id) })
-		expect(await outlineTitles(engine)).toEqual(['old4', 'top', 'old1', 'old2', 'mid', 'old3'])
+	it('reports a stored Feature without a rank, or with one that is not an order key, as an error; an update leaves it refused and a move repairs it', async () => {
+		const { engine, root } = await setup()
+		const made = await write(engine, [feature('A'), feature('B'), feature('C')])
+		const [a, b] = [made.aliases['tmp:A']!, made.aliases['tmp:B']!]
+		const strip = async (id: string, rank?: string) => {
+			const path = join(root, `semantic/features/${id}.json`)
+			const { rank: _rank, ...data } = JSON.parse(await readFile(path, 'utf8')) as JsonObject
+			void _rank
+			await writeFile(path, resourceJsonBytes({ ...data, ...(rank === undefined ? {} : { rank }) }))
+		}
+		await strip(a)
+		await strip(b, '!')
+		const errors = async () => (await validate(engine)).map(item => [item.level, item.code, item.file, item.path])
+		expect(await errors()).toEqual(expect.arrayContaining([
+			['error', 'semantic.required', `semantic/features/${a}.json`, '/rank'],
+			['error', 'semantic.invalid_value', `semantic/features/${b}.json`, '/rank'],
+		]))
+		expect(await errors()).toHaveLength(2)
+		// 沒有合法的排序鍵的排在最後，和 Rule 相同，不再排在最前面。
+		expect(await outlineTitles(engine)).toEqual(['C', 'A', 'B'])
+		const refused = await refusal(write(engine, [{ op: 'update', id: a, data: { title: 'A', summary: '改' } }], { [a]: await revisionOf(engine, a) }))
+		expect(refused.diagnostics).toEqual([expect.objectContaining({ code: 'semantic.required', path: '/operations/0/data/rank' })])
+		await write(engine, [{ op: 'move', id: a, place: { first: true } }, { op: 'move', id: b, place: { after: a } }], { [a]: await revisionOf(engine, a), [b]: await revisionOf(engine, b) })
+		expect(await outlineTitles(engine)).toEqual(['A', 'B', 'C'])
+		expect(await errors()).toEqual([])
 	})
 
 	it('places a Feature left in a removed chapter in Ungrouped, as it reads (D460 (4))', async () => {

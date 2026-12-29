@@ -21,7 +21,7 @@ import { expressionWorkspace, indexOf, ORDER_NOUNS, ORDER_RULES, refusalOf, revi
 // - Rule 的 `decisionTableExample` 選填，MCP 寫決策表裡一條規則的 `key`（或 ID），存那條規則的 ID，讀出寫 `key`；原樣寫回存檔不變。
 // - 閱讀模式第 2 層的例子用它指的規則，沒有寫時用第一條（D439 (7)）。
 // - 寫入時拒絕：Rule 沒有決策表；寫的不是這張表的規則（包括改寫表時拿掉了那條規則）；存檔的值不是這張表的規則 ID。
-// - 不進 digest、不讓引用方受影響（像 notes 和 mainScenario）。
+// - 不進 digest、不讓引用方受影響（像 notes 和 keyScenarios）。
 
 const cleanup: string[] = []
 afterEach(async () => {

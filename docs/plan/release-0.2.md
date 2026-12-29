@@ -40,14 +40,14 @@
 | 以前 | 現在 |
 | --- | --- |
 | `get_implementation_context` | 改名成 `get_spec_materials`，可以用 `materials` 只取一部分。舊名回 `tool.renamed` |
-| 讀內容的工具用頂層的 `changeSetId` | 改用 `at`：`{ "branch": … }` 或 `{ "changeSetId": … }`。舊寫法暫時還能用 |
+| 讀內容的工具用頂層的 `changeSetId` | 改用 `at`：`{ "branch": … }` 或 `{ "changeSetId": … }`。舊寫法到 0.2.3 為止還能用，之後拿掉，見「[0.2.3 之後](#023-之後還沒發布)」 |
 | `validate_change_set` 的 `mergeBlocked` 只有 `true`、`false`，`false` 時 merge 還是可能被內容擋下 | 多了 `null`：還不知道。只有 `false` 表示內容不會擋；會擋的診斷帶 `blocksMerge: true`。把 `null` 當成 `false`、或看 `summary.errors` 判斷的程式要改：`summary` 也算進還沒 commit 的檔案（`uncommitted: true`），那些不擋。剛開、還沒寫東西的變更集會有一筆 `merge.empty` |
 | 型別、關聯的對象這類錯誤，寫入時就拒絕 | 多數寫得進去，回應的 `validation` 和 validate 報 error，擋 merge 和交接。例子的一筆寫兩次同一個欄位（不分大小寫）改成拒絕，以前默默留下後面那個 |
 | 交接的 `readiness` 每一項的位置 | 是 `finding: { code, path, node?, file? }`；不屬於節點的項目只有 `file` |
 | HTTP 上傳超過大小上限一律 413 | 不是成員回 404，沒有寫入權限回 `auth.scope_denied`，有權限才是 413 |
 | 寫入的回應就有完整的檢查結果 | 只有已經算完的部分。要完整結果用 `validate_change_set` 帶 `wait: true` |
-| Feature 的 `mainScenario` | 改成 `keyScenarios`。舊內容讀得到，寫入時拒絕 |
-| Workspace 設定的 `partitions` | 拿掉了。舊內容忽略並提醒，下一次改設定時自動清掉 |
+| Feature 的 `mainScenario` | 改成 `keyScenarios`。舊內容到 0.2.3 為止讀得到，寫入時拒絕；之後見「[0.2.3 之後](#023-之後還沒發布)」 |
+| Workspace 設定的 `partitions` | 拿掉了。舊內容到 0.2.3 為止忽略並提醒，下一次改設定時自動清掉；之後見「[0.2.3 之後](#023-之後還沒發布)」 |
 
 呼叫 merge 或交接 API 的程式要多處理 409：還沒算完時是 `merge.checks_pending`、`handoff.checks_pending`；新造成的矛盾是 `merge.restrictions`，診斷裡有 `merge.new_contradiction`。分支合併的代碼開頭是 `branch_merge.`。記錄豁免也會等，代碼是 `review.checks_pending`。
 
@@ -101,7 +101,7 @@
 | 以前「抽樣通過」，現在有反例 | 抽樣會從符合前提的輸入再找，找得到以前漏掉的。規格本來就有這個問題 |
 | 覆蓋的數字變了，多出 `example.boundary_uncovered` | 現在只算例子這一列實際讀到的：公式裡沒走到的一邊（`if` 的另一邊、`any`、`all` 提早停下）以前也算有例子，現在不算，補一列走到那一邊的例子。只在 `get_coverage` 和 `get_semantic_node` 看得到，validate 不會報，也不影響擋不擋 merge |
 | merge 被擋，但是目標分支上那個主張只是「檢查沒有完成」 | 目標分支上檢查過幾個輸入、沒有反例，只是不到 10 種時，照樣當成查過了；這次才有的反例算新造成的。改正，或由人豁免 |
-| `workspace.ignored_field` | 設定裡還有 `partitions`。改一次設定就會消失 |
+| `workspace.ignored_field` | 設定裡還有 `partitions`。改一次設定就會消失。升到 0.2.3 之後的版本之前要先改掉 |
 
 **可能變少**
 
@@ -306,3 +306,14 @@
 - 例子列填了外部系統的結果不用拿掉，0.2.2 只提醒模型驗不了。已經退版才發現被擋的，升回 0.2.3 就能 merge。
 - skill 要換回 0.2.2 的，MCP 要重新連線。
 - 上面修好的錯都會回來。
+
+## 0.2.3 之後（還沒發布）
+
+**拿掉舊格式的暫時相容**（D477 (4)；清單在 [spec-migration-record.md](spec-migration-record.md) §4.8）。`specdesk-spec` 的 `main` 已經改完，不受影響。其他規格 repo、其他長期分支、還沒 merge 的變更集，**升級之前**在 0.2.3 上先查、先改：
+
+| 還有這個的 | 升級後會看到 | 怎麼改 |
+| --- | --- | --- |
+| Feature 沒有 `rank` | `semantic.required`（`/rank`），擋 merge | `move` 帶 `place`，由工具配發。升級前後都能做 |
+| Feature 有 `mainScenario` | `semantic.unknown_field`，擋 merge | `update` 改寫成 `keyScenarios`。升級前後都能做 |
+| `workspace.json` 有 `partitions` | `workspace.unknown_field`，整份設定不合法：核准規則改用最後一份有效設定，沒有的話不能核准和 merge | 升級前在每個長期分支改一次設定就會清掉。升級後用變更集的 `replace` |
+| 讀取工具帶頂層的 `changeSetId` | `malformed_payload`，訊息說改用 `at: { changeSetId }` | 改用 `at`，並重裝 skill。寫入、validate 這些以變更集為對象的工具照舊用 `changeSetId` |

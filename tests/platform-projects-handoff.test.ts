@@ -200,7 +200,7 @@ describe.each(TEST_DATABASE_KINDS)('reading a handoff over HTTP and MCP on %s (W
 
 	/** 在變更集裡改一條 Rule 的主張（透過 MCP，和 Agent 一樣）。 */
 	async function restate(client: Client, changeSetId: string, id: string, statement: string): Promise<void> {
-		const node = await tool(client, 'get_semantic_node', { changeSetId, id })
+		const node = await tool(client, 'get_semantic_node', { at: { changeSetId }, id })
 		const written = await tool(client, 'write_semantic_nodes', { changeSetId, operations: [{ op: 'update', id, data: { ...node.body.node.data, statement } }], expectedRevisions: { [id]: node.body.resource.revision } })
 		expect(written, JSON.stringify(written.body)).toMatchObject({ isError: false, body: { written: true } })
 	}
@@ -380,7 +380,7 @@ describe.each(TEST_DATABASE_KINDS)('reading a handoff over HTTP and MCP on %s (W
 		try {
 			// 變更集把 r2 的表寫成 unique 下矛盾的；r3 的缺口、x1 的矛盾 base 上就有。
 			const changeSetId = await openChangeSet('r2 改壞')
-			const node = await tool(client, 'get_semantic_node', { changeSetId, id: ids.r2 })
+			const node = await tool(client, 'get_semantic_node', { at: { changeSetId }, id: ids.r2 })
 			const written = await tool(client, 'write_semantic_nodes', { changeSetId, operations: [{ op: 'update', id: ids.r2, data: { ...node.body.node.data, decisionTable: roleTable('access', [ADMIN, ADMIN_NO, GUEST]) } }], expectedRevisions: { [ids.r2!]: node.body.resource.revision } })
 			expect(written, JSON.stringify(written.body)).toMatchObject({ isError: false, body: { written: true } })
 			const validation = (await tool(client, 'validate_change_set', { changeSetId })).body
@@ -611,7 +611,7 @@ describe.each(TEST_DATABASE_KINDS)('reading a handoff over HTTP and MCP on %s (W
 			const writer = await connect(spec.slug, await createToken(spec.slug, adminHeaders, ['semantic.write']))
 			const anchored = await openChangeSet('r1 錨在門上')
 			try {
-				const node = await tool(writer, 'get_semantic_node', { changeSetId: anchored, id: ids.r1 })
+				const node = await tool(writer, 'get_semantic_node', { at: { changeSetId: anchored }, id: ids.r1 })
 				const written = await tool(writer, 'write_semantic_nodes', { changeSetId: anchored, operations: [{ op: 'update', id: ids.r1, data: { ...node.body.node.data, anchors: [{ lifecycleId: ids.door, state: 'opened', kind: 'invariant' }] } }], expectedRevisions: { [ids.r1!]: node.body.resource.revision } })
 				expect(written, JSON.stringify(written.body)).toMatchObject({ isError: false, body: { written: true } })
 				const ofDoor = (await tool(client, 'get_spec_materials', { at: { changeSetId: anchored }, scope: ids.door, materials: ['rules'] })).body

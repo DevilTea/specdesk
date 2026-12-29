@@ -21,7 +21,7 @@ import { keyViewOf } from './support/lifecycle-elements'
 
 // 驗收依據：RFC 11 §6「Feature 頁」〔共識：D457、D460〕、§2「Feature 的關鍵情境」〔共識：D457〕。
 // (1) 切換器：關鍵情境照 `keyScenarios` 的順序，各一個分頁；失效的項目（不存在、刪除、不是 Scenario、不示範這個 Feature 或它的 Rule）跳過，作者模式看得到原因；
-//     其他情境是示範這個 Feature 或它的 Rule 的 Scenario，扣掉關鍵情境（D460 (1)、(7)）。舊的 `mainScenario` 當成一項的 `keyScenarios`（D460 (2)）。
+//     其他情境是示範這個 Feature 或它的 Rule 的 Scenario，扣掉關鍵情境（D460 (1)、(7)）。
 // (2) 有關的 Rule：自己的（照 rank），加上 `constrains` 指向這個 Feature 或它的 Rule 的其他 Feature 的 Rule，另列一組；示範那些 Rule 的 Scenario 不算進來（D460 (7)）。
 // (3) 名詞：自己的 Rule（statement、公式、Predicate、決策表）和情境（步驟、例子欄）直接引用的，不遞移展開；Lifecycle：自己的 Rule 錨定或決策表條件指到的，
 //     加上情境的 `eventPath` 和例子表狀態欄指到的（D460 (7)）。
@@ -127,19 +127,6 @@ describe('Feature page (11 §6, D457, D460)', () => {
 		const other = await page(engine, ids.other!)
 		expect(other.keyScenarios).toEqual([])
 		expect(other.otherScenarios).toEqual([ids.elsewhere, ids.limited].sort())
-	})
-
-	it('reads a legacy mainScenario as a one-item keyScenarios', async () => {
-		const { engine, ids } = await spec()
-		const file = await stored(engine, 'feature', ids.order!)
-		// 繞過寫入（寫入拒絕 mainScenario）：D460 之前寫的檔案。
-		const { writeFile } = await import('node:fs/promises')
-		const { join } = await import('node:path')
-		await writeFile(join(engine.worktreeRoot, '.specdesk', `semantic/features/${ids.order}.json`), `${JSON.stringify({ id: ids.order, ...file, mainScenario: ids.card }, null, '\t')}\n`)
-		clearDerivedIndexCache()
-		const view = await page(engine, ids.order!)
-		expect(view.keyScenarios).toEqual([ids.card])
-		expect(view.otherScenarios).toEqual([ids.plain, ids.extra].sort())
 	})
 
 	it('lists the own Rules in rank, the constraints from other Features as their own group, and the nouns and Lifecycles they and the scenarios refer to directly', async () => {

@@ -209,7 +209,7 @@ describe.each(TEST_DATABASE_KINDS)('phase 1 exit condition 2 end to end on %s (P
 			// Agent 讀到留言串、改 r1、回覆並標成 ready。
 			const listed = await call('list_review_threads', { anchorKind: 'node', anchorId: ids.r1 })
 			expect((listed.threads as Json[]).map(thread => thread.id)).toEqual([threadId])
-			const r1 = await call('get_semantic_node', { changeSetId: specSet, id: ids.r1 })
+			const r1 = await call('get_semantic_node', { at: { changeSetId: specSet }, id: ids.r1 })
 			await call('write_semantic_nodes', { changeSetId: specSet, operations: [{ op: 'update', id: ids.r1, data: { statement: '只有住戶（含租客）能開門。', anchors: [{ lifecycleId: ids.door, event: 'open', kind: 'permission' }] } }], expectedRevisions: { [ids.r1!]: r1.resource.revision } })
 			await call('mark_review_thread_ready', { threadId, body: '改成「住戶（含租客）」。', at: { changeSetId: specSet } })
 			expect((await admin.http('GET', `/api/projects/${slug}/review-threads/${threadId}`)).body.thread).toMatchObject({ state: 'ready' })
@@ -226,12 +226,12 @@ describe.each(TEST_DATABASE_KINDS)('phase 1 exit condition 2 end to end on %s (P
 			// ---- 第 4 步：第二個變更集改被 Scenario 引用的 Rule（r2 的決策表）：Impact 列出那個 Scenario 和它的例子表每一列；開影響確認串之前
 			// merge 被擋，確認之後可以 merge。
 			const impactSet = (await call('open_change_set', { title: '決策表的規則改名' })).changeSet.id as string
-			const r2 = await call('get_semantic_node', { changeSetId: impactSet, id: ids.r2 })
+			const r2 = await call('get_semantic_node', { at: { changeSetId: impactSet }, id: ids.r2 })
 			const renamed = ACCESS_RULES.map(rule => ({ ...rule, key: `${rule.key as string}Role` }))
 			await call('write_semantic_nodes', { changeSetId: impactSet, operations: [{ op: 'update', id: ids.r2, data: { statement: R2_STATEMENT, decisionTable: roleTable(renamed) } }], expectedRevisions: { [ids.r2!]: r2.resource.revision } })
 			const impact = await call('get_impact', { changeSetId: impactSet })
 			const affected = impact.affected as Json[]
-			const s2 = await call('get_semantic_node', { changeSetId: impactSet, id: ids.s2 })
+			const s2 = await call('get_semantic_node', { at: { changeSetId: impactSet }, id: ids.s2 })
 			const rowIds = (s2.node.data.examples.rows as Json[]).map(row => row.id as string)
 			expect(rowIds).toHaveLength(2)
 			// 讀法 (2)：算到節點（D247），r1 沒有改，示範 r1 的 s1 不受影響；s2 受影響，例子表的每一列都列出來，每列只有一個原因。

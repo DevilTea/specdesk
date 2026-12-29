@@ -107,7 +107,7 @@ async function signedIn(): Promise<{ context: BrowserContext; page: Page }> {
 
 /** Agent 在變更集裡改「收藏上限」的定義：引用它的兩條 Rule 受影響。 */
 async function redefine(changeSetId: string, definition: string): Promise<void> {
-	const read = await mcp('get_semantic_node', { changeSetId, id: ids.limit })
+	const read = await mcp('get_semantic_node', { at: { changeSetId }, id: ids.limit })
 	const written = await mcp('write_semantic_nodes', { changeSetId, operations: [{ op: 'update', id: ids.limit, data: { ...read.node.data, definition } }], expectedRevisions: { [ids.limit!]: read.resource.revision } })
 	expect(written.written, JSON.stringify(written)).toBe(true)
 }
@@ -136,7 +136,7 @@ async function withTwoOpenImpactThreads(title: string, definition: string): Prom
 
 /** Agent 在變更集裡改一個節點：`change` 拿讀到的內容回傳新的內容。 */
 async function rewrite(changeSetId: string, id: string, change: (data: Record<string, unknown>) => Record<string, unknown>): Promise<void> {
-	const read = await mcp('get_semantic_node', { changeSetId, id })
+	const read = await mcp('get_semantic_node', { at: { changeSetId }, id })
 	const written = await mcp('write_semantic_nodes', { changeSetId, operations: [{ op: 'update', id, data: change(read.node.data) }], expectedRevisions: { [id]: read.resource.revision } })
 	expect(written.written, JSON.stringify(written)).toBe(true)
 }
@@ -247,7 +247,7 @@ describe('Impact and impact confirmation on the change set page (P1-27; phase 1 
 		expect(opened.status, await opened.clone().text()).toBe(201)
 		const id = (await opened.json() as { changeSet: { id: string } }).changeSet.id
 		await redefine(id, '一個人最多收藏 300 個。')
-		const read = await mcp('get_semantic_node', { changeSetId: id, id: ids.r1 })
+		const read = await mcp('get_semantic_node', { at: { changeSetId: id }, id: ids.r1 })
 		const written = await mcp('write_semantic_nodes', { changeSetId: id, operations: [{ op: 'update', id: ids.r1, data: { ...read.node.data, statement: '收藏的數量最多到{{ref:' + ids.limit + '}}。' } }], expectedRevisions: { [ids.r1!]: read.resource.revision } })
 		expect(written.written, JSON.stringify(written)).toBe(true)
 
@@ -339,7 +339,7 @@ describe('Impact and impact confirmation on the change set page (P1-27; phase 1 
 		const opened = await api('POST', `${base()}/change-sets`, { title: 'At least one favourite' })
 		expect(opened.status, await opened.clone().text()).toBe(201)
 		const id = (await opened.json() as { changeSet: { id: string } }).changeSet.id
-		const read = await mcp('get_semantic_node', { changeSetId: id, id: ids.count })
+		const read = await mcp('get_semantic_node', { at: { changeSetId: id }, id: ids.count })
 		const written = await mcp('write_semantic_nodes', { changeSetId: id, operations: [{ op: 'update', id: ids.count, data: { ...read.node.data, type: { type: 'integer', min: '1' } } }], expectedRevisions: { [ids.count!]: read.resource.revision } })
 		expect(written.written, JSON.stringify(written)).toBe(true)
 		const thread = await api('POST', `${base()}/change-sets/${id}/impact-threads`, { category: 'semantic', body: 'Rows need a look.' })

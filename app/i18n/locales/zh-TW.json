@@ -253,8 +253,7 @@
       "module_disabled": "這個專案沒有啟用那個模組。",
       "last_valid_settings": "這個分支上的 Workspace 設定不能用，核准規則、合併前的限制、長期分支和 merge 方向改用 specdesk 在這個分支上最後讀到的有效設定。請用變更集修正設定。",
       "last_valid_settings_direct": "這個分支上的 Workspace 設定不能用，核准規則、合併前的限制、長期分支和 merge 方向改用 specdesk 在這個分支上最後讀到的有效設定。變更集換不掉符號連結或子模組，請直接在分支上修正。",
-      "invalid_at": "變更集的設定只能讀現在的版本，或它開始時的起點版本。",
-      "ignored_field": "這個設定已經不再使用，specdesk 會忽略它，下一次修改設定時拿掉。"
+      "invalid_at": "變更集的設定只能讀現在的版本，或它開始時的起點版本。"
     },
     "review": {
       "message_body_empty": "請先輸入訊息。",
@@ -529,7 +528,6 @@
       "invalid_id": "內部 ID 不正確。",
       "key_scenario_duplicate": "同一個情境在關鍵情境裡出現了兩次。",
       "key_scenario_unusable": "關鍵情境找不到、已刪除、不是情境，或沒有示範這個功能和它的規則；情境切換器略過它。",
-      "main_scenario_replaced": "mainScenario 已經由 keyScenarios 取代，請改寫 keyScenarios。",
       "chapter_missing": "功能所屬的章不在章的清單裡；大綱把它放在「未分章」。",
       "chapter_not_found": "章的清單裡沒有這一章；新的章不要填 ID。",
       "chapter_duplicate": "同一章在清單裡出現了兩次。",

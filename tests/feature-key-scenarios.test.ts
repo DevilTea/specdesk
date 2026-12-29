@@ -16,8 +16,7 @@ import { computeImpact } from '../src/platform/impact/impact'
 import { semanticDiff } from '../src/platform/impact/semantic-diff'
 import { applySemanticBatch, SemanticBatchError } from '../src/platform/semantic/batch'
 import { createSemanticNode, deleteSemanticNode, readSemanticNode, type SemanticInput } from '../src/platform/semantic/nodes'
-import { handoffItemContent } from '../src/platform/handoff/context'
-import { readSemanticNodeById, searchSemanticNodes, semanticOutline } from '../src/platform/semantic/reads'
+import { readSemanticNodeById } from '../src/platform/semantic/reads'
 import { PRODUCT_RESOURCE_COLLECTIONS, PRODUCT_RESOURCE_DOCUMENTS } from '../src/product/workspace-collections'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { changedByChangeSet } from '../src/server/projects/impact'
@@ -30,7 +29,7 @@ import { makeStorageProject, NOTES } from './support/storage-project'
 // - `keyScenarios` 選填，是 Scenario 內部 ID 的有順序清單（順序照寫的存）；不是 UUIDv7 被拒（D57）；同一個 Scenario 出現兩次寫入拒絕（D460 (1)）。
 // - 目標存在卻不是 Scenario（包括已軟刪除的）不擋寫入（D472）。
 // - validate：每一項目標不存在、已軟刪除、不是 Scenario、沒有 demonstrates 這個 Feature 或它的 Rule 時各一筆 warning，不擋 merge；只看幾個資源的驗證相同。
-// - 舊的 `mainScenario`：讀取當成一項的 `keyScenarios`；寫入帶它被拒，訊息指向新欄位（D460 (2)）。
+// - 舊的 `mainScenario`（D436）是不認得的欄位：存著的 validate 報 error、讀取不換成 `keyScenarios`，寫入拒絕（D460 (2) 的暫時相容 2026-12-29 移除，D477 (4)）。
 // - 不進 digest、不算 Impact 的引用（D457、D460 (4)）。
 // - 批次寫入可以用 `tmp:` 代號（24 §1）。
 
@@ -66,9 +65,7 @@ async function graph(engine: FileNativePersistence) {
 /** 照 MCP 的寫法（批次寫入）整份改寫 Feature 的關鍵情境。 */
 async function setKeys(engine: FileNativePersistence, id: string, keyScenarios: readonly string[]) {
 	const current = (await readSemanticNode(engine, 'feature', id))!
-	const { mainScenario: _legacy, ...data } = current.data as JsonObject
-	void _legacy
-	return applySemanticBatch(engine, { operations: [{ op: 'update', id, data: { ...data, keyScenarios } }], expectedRevisions: { [id]: current.revision } })
+	return applySemanticBatch(engine, { operations: [{ op: 'update', id, data: { ...current.data as JsonObject, keyScenarios } }], expectedRevisions: { [id]: current.revision } })
 }
 
 async function refusal(promise: Promise<unknown>): Promise<SemanticBatchError> {
@@ -128,39 +125,27 @@ describe('Feature keyScenarios (11 §2, D457, D460, D472)', () => {
 		expect(focused).toEqual(afterDelete.filter(item => item.file === file))
 	})
 
-	it('reads a stored mainScenario as a one-item keyScenarios, checks it the same way, and refuses mainScenario on write (D460 (2))', async () => {
+	it('does not know mainScenario any more: a stored one is an error, never read as keyScenarios, and a write with it is refused as an unknown field (D460 (2), D477 (4))', async () => {
 		const { engine, root } = await setup()
 		const ids = await graph(engine)
 		const file = `semantic/features/${ids.f.id}.json`
 		const path = join(root, file)
 		const stored = JSON.parse(await readFile(path, 'utf8')) as JsonObject
-		await writeFile(path, resourceJsonBytes({ ...stored, mainScenario: ids.elsewhere }))
+		await writeFile(path, resourceJsonBytes({ ...stored, mainScenario: ids.viaRule }))
 		const read = await readSemanticNodeById({ collection: kind => engine.collection(kind) }, ids.f.id)
-		expect(read.view!.node.data).toMatchObject({ keyScenarios: [ids.elsewhere] })
-		expect(read.view!.node.data).not.toHaveProperty('mainScenario')
-		expect(keyWarnings(await validate(engine))).toEqual([['warning', file, '/mainScenario', ids.elsewhere]])
-		// 其他讀取也不露出原始的 mainScenario：交接材料的節點內容、大綱、搜尋（review 第 10 點）。
-		clearDerivedIndexCache()
-		const index = await engine.withReadLock(() => buildDerivedIndex(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX))
-		const content = await handoffItemContent(index, ids.f.id)
-		expect(content!.data).toMatchObject({ keyScenarios: [ids.elsewhere] })
-		expect(content!.data).not.toHaveProperty('mainScenario')
-		const source = { collection: (kind: string) => engine.collection(kind) }
-		expect(JSON.stringify(await semanticOutline(source))).not.toContain('mainScenario')
-		const found = await searchSemanticNodes(source, { query: '變更集' })
-		expect(found.matches.map(match => match.id)).toContain(ids.f.id)
-		expect(JSON.stringify(found)).not.toContain('mainScenario')
+		expect(read.view!.node.data).not.toHaveProperty('keyScenarios')
+		const found = await validate(engine)
+		expect(found.filter(item => item.file === file).map(item => [item.level, item.code, item.path])).toEqual([['error', 'semantic.unknown_field', '/mainScenario']])
 
 		const current = (await readSemanticNode(engine, 'feature', ids.f.id))!
-		const refused = await refusal(applySemanticBatch(engine, { operations: [{ op: 'update', id: ids.f.id, data: { title: '變更集', summary: 's', mainScenario: ids.viaRule } }], expectedRevisions: { [ids.f.id]: current.revision } }))
-		expect(refused.diagnostics).toEqual([expect.objectContaining({ code: 'semantic.main_scenario_replaced', path: '/operations/0/data/mainScenario', message: expect.stringContaining('keyScenarios') })])
-		const created = await refusal(applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'feature', data: { title: 'H', summary: 'h', mainScenario: ids.viaRule } }] }))
-		expect(created.diagnostics).toEqual([expect.objectContaining({ code: 'semantic.main_scenario_replaced', path: '/operations/0/data/mainScenario' })])
-		// 讀到的內容原樣寫回（換成 keyScenarios）就過。
-		await applySemanticBatch(engine, { operations: [{ op: 'update', id: ids.f.id, data: read.view!.node.data }], expectedRevisions: { [ids.f.id]: current.revision } })
-		const after = (await readSemanticNode(engine, 'feature', ids.f.id))!.data
-		expect(after.keyScenarios).toEqual([ids.elsewhere])
-		expect(after).not.toHaveProperty('mainScenario')
+		const refusedField = expect.objectContaining({ code: 'semantic.unknown_field', path: '/operations/0/data/mainScenario' })
+		const update = (data: JsonObject) => applySemanticBatch(engine, { operations: [{ op: 'update', id: ids.f.id, data }], expectedRevisions: { [ids.f.id]: current.revision } })
+		expect((await refusal(update({ title: '變更集', summary: 's', mainScenario: ids.viaRule }))).diagnostics).toEqual([refusedField])
+		expect((await refusal(applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'feature', data: { title: 'H', summary: 'h', mainScenario: ids.viaRule } }] }))).diagnostics).toEqual([refusedField])
+		// 整份改寫、不帶它就修好。
+		await update({ title: '變更集', summary: 's', keyScenarios: [ids.viaRule] })
+		expect((await readSemanticNode(engine, 'feature', ids.f.id))!.data).toEqual({ title: '變更集', summary: 's', keyScenarios: [ids.viaRule], rank: stored.rank })
+		expect(await validate(engine)).toEqual([])
 	})
 
 	it('resolves tmp: aliases in a batch', async () => {
@@ -204,7 +189,5 @@ describe('Feature keyScenarios (11 §2, D457, D460, D472)', () => {
 		expect(await change({ ...data, notes: '備註', keyScenarios: [ids.viaRule] })).toEqual([['unchanged', true, ['keyScenarios']]])
 		expect(await change({ ...data, notes: '備註' })).toEqual([['unchanged', true, undefined]])
 		expect(await change({ ...data, summary: '改了摘要。', keyScenarios: [ids.viaRule] })).toEqual([['modified', false, ['keyScenarios']]])
-		// 舊的 `mainScenario` 是同一個提示（D460 第 (2) 點的暫時相容）。
-		expect(await change({ ...data, mainScenario: ids.viaRule })).toEqual([['unchanged', false, ['keyScenarios']]])
 	}, 20_000)
 })

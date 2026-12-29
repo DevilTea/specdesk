@@ -785,7 +785,7 @@ describe('spec-tool regression: persistence-gate.unit.test.ts', () => {
 		expect(await codes(write(engine, [{ op: 'create', kind: 'rule', data: { parent: g.a, statement: [] } as never }]))).toEqual(['semantic.required'])
 		expect(await codes(write(engine, [{ op: 'create', kind: 'rule', data: { parent: g.a, statement: [{ bold: 'x' }] } as never }]))).toEqual(['semantic.invalid_value'])
 		// 繞過服務：Feature 少了 summary、Rule 的 statement 是空的。
-		await writeFile(join(root, 'semantic', 'features', `${g.a}.json`), `${JSON.stringify({ id: g.a, title: 'A' }, null, 2)}\n`)
+		await writeFile(join(root, 'semantic', 'features', `${g.a}.json`), `${JSON.stringify({ id: g.a, title: 'A', rank: 'a0' }, null, 2)}\n`)
 		const rulePath = join(root, 'semantic', 'rules', `${g.a1}.json`)
 		await writeFile(rulePath, `${JSON.stringify({ ...JSON.parse(await readFile(rulePath, 'utf8')) as object, statement: [] }, null, 2)}\n`)
 		expect((await readSemanticNode(engine, 'feature', g.a))!.diagnostics).toEqual([expect.objectContaining({ code: 'semantic.required', path: '/summary' })])

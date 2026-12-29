@@ -178,7 +178,7 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 	/** 在 worktree 寫一個 Feature 的檔案（Feature 只有自己的欄位，D321）。 */
 	async function writeFeatureFile(workTree: string, id: string, title = '變更集'): Promise<void> {
 		await mkdir(join(workTree, '.specdesk', 'semantic', 'features'), { recursive: true })
-		await writeFile(join(workTree, '.specdesk', 'semantic', 'features', `${id}.json`), resourceJsonBytes({ id, title, summary: 'S' }))
+		await writeFile(join(workTree, '.specdesk', 'semantic', 'features', `${id}.json`), resourceJsonBytes({ id, title, summary: 'S', rank: 'a0' }))
 	}
 
 	/** 在 worktree 寫一條 Rule 的檔案（`semantic/rules/<id>.json`，D321）。 */

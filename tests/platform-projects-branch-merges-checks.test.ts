@@ -51,7 +51,7 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 			mkdirSync(join(workTree, '.specdesk/semantic/scenarios'), { recursive: true })
 			mkdirSync(join(workTree, '.specdesk/semantic/features'), { recursive: true })
 			writeFileSync(join(workTree, `.specdesk/semantic/scenarios/${scenarioId}.json`), scenario(missing))
-			writeFileSync(join(workTree, `.specdesk/semantic/features/${featureId}.json`), resourceJsonBytes({ id: featureId, deleted: true, title: '舊的', summary: '已刪除' }))
+			writeFileSync(join(workTree, `.specdesk/semantic/features/${featureId}.json`), resourceJsonBytes({ id: featureId, deleted: true, title: '舊的', summary: '已刪除', rank: 'a0' }))
 		}, 'a dangling reference pushed outside specdesk')
 		await changeOn(h, RELEASE, engine => setModules(engine, ['ui']))
 		const before = remoteHead(h.remote, 'main')
@@ -75,7 +75,7 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 		const file = `.specdesk/semantic/features/${featureId}.json`
 		pushTo(h.remote, 'main', (workTree) => {
 			mkdirSync(join(workTree, '.specdesk/semantic/features'), { recursive: true })
-			writeFileSync(join(workTree, file), resourceJsonBytes({ id: featureId, title: '表單', summary: '送出表單' }))
+			writeFileSync(join(workTree, file), resourceJsonBytes({ id: featureId, title: '表單', summary: '送出表單', rank: 'a0' }))
 		}, 'a Feature on main')
 		git(h.remote.workTree, 'fetch', '-q', 'origin')
 		git(h.remote.workTree, 'push', '-q', '--force', 'origin', `origin/main:refs/heads/${RELEASE}`)
@@ -118,7 +118,7 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 		pushTo(h.remote, 'main', (workTree) => {
 			mkdirSync(join(workTree, '.specdesk/semantic/features'), { recursive: true })
 			mkdirSync(join(workTree, '.specdesk/semantic/rules'), { recursive: true })
-			writeFileSync(join(workTree, `.specdesk/semantic/features/${featureId}.json`), resourceJsonBytes({ id: featureId, title: '表單', summary: '送出表單' }))
+			writeFileSync(join(workTree, `.specdesk/semantic/features/${featureId}.json`), resourceJsonBytes({ id: featureId, title: '表單', summary: '送出表單', rank: 'a0' }))
 			writeFileSync(join(workTree, file), resourceJsonBytes({ id: ruleId, parent: featureId, rank: 'a2', statement: [{ text: '標題必填' }] }))
 		}, 'a Feature and its Rule on main')
 		git(h.remote.workTree, 'fetch', '-q', 'origin')
@@ -255,7 +255,7 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 		pushTo(h.remote, 'main', (workTree) => {
 			mkdirSync(join(workTree, '.specdesk/semantic/features'), { recursive: true })
 			mkdirSync(join(workTree, '.specdesk/semantic/rules'), { recursive: true })
-			writeFileSync(join(workTree, `.specdesk/semantic/features/${featureId}.json`), resourceJsonBytes({ id: featureId, title: '表單', summary: '送出表單' }))
+			writeFileSync(join(workTree, `.specdesk/semantic/features/${featureId}.json`), resourceJsonBytes({ id: featureId, title: '表單', summary: '送出表單', rank: 'a0' }))
 			writeFileSync(join(workTree, file), resourceJsonBytes({ id: ruleId, parent: featureId, rank: 'a2', statement: [{ text: '標題必填' }] }))
 		}, 'a Feature and its Rule on main')
 		git(h.remote.workTree, 'fetch', '-q', 'origin')

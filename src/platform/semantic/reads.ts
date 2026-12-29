@@ -37,11 +37,10 @@ import { nounTypeKeyView, typeReferences } from './noun-type'
 import { operationUnderTest } from './operation-under-test'
 import { DEFINED_BY_FIELD, definedByOf } from './defined-by'
 import { definedByKeyView } from './defined-by-key-view'
-import { compareFeatureRanks, compareRules } from './rule-rank'
+import { compareRules } from './rule-rank'
 import { chaptersOf, type Chapter } from './chapters'
 import {
 	FEATURE_CHAPTER_FIELD,
-	featureReadData,
 	fragmentSlots,
 	LIFECYCLE_RESOURCE_KIND,
 	mapFragmentSlots,
@@ -515,8 +514,7 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 		const unmarked = kind === 'rule' && !read.deleted && !viaParent ? statementUnmarkedNumbers(read.data) : []
 		return {
 			view: {
-				// Feature 舊的 `mainScenario` 讀成一項的 `keyScenarios`（D460 第 (2) 點），讀到的內容可以原樣寫回。暫時的相容（D460 第 (2) 點；owner 2026-12-19 要求記下來、不要殘留，D477）：`specdesk-spec` 的 Feature 都改成 `keyScenarios` 之後移除（docs/plan/spec-migration-record.md §4.8 的相容清單）。
-				node: { kind, id, deleted: read.deleted || viaParent, ...(viaParent ? { parentDeleted: true as const } : {}), data: kind === 'feature' ? featureReadData(data as JsonObject) : data as JsonObject, ...(shown ? { [`${field}Text`]: shown.text } : {}), ...(stepsText ? { stepsText } : {}) },
+				node: { kind, id, deleted: read.deleted || viaParent, ...(viaParent ? { parentDeleted: true as const } : {}), data: data as JsonObject, ...(shown ? { [`${field}Text`]: shown.text } : {}), ...(stepsText ? { stepsText } : {}) },
 				resource: refOf(kind, read, display),
 				diagnostics: read.diagnostics,
 				...(rules ? { rules } : {}),
@@ -735,15 +733,14 @@ export function effectiveChapter(data: JsonObject, chapterOrder: ReadonlyMap<str
 }
 
 /**
- * Feature 的順序（D460）：章的順序（未分章最後），同一章裡依 `rank`、再依 ID；沒有 `rank` 的在最前面（{@link compareFeatureRanks}，D477）。
- * 沒有 `rank` 的部分是暫時的相容（D477）：移除條件見 docs/plan/spec-migration-record.md §4.8 的相容清單。
+ * Feature 的順序（D460）：章的順序（未分章最後），同一章裡依 `rank`、再依 ID（{@link compareRules}）。
  */
 export function compareFeatures(a: JsonObject, aId: string, b: JsonObject, bId: string, chapterOrder: ReadonlyMap<string, number>): number {
 	const group = (data: JsonObject) => {
 		const chapter = effectiveChapter(data, chapterOrder)
 		return chapter === undefined ? chapterOrder.size : chapterOrder.get(chapter)!
 	}
-	return group(a) - group(b) || compareFeatureRanks({ id: aId, rank: a.rank }, { id: bId, rank: b.rank })
+	return group(a) - group(b) || compareRules({ id: aId, rank: a.rank }, { id: bId, rank: b.rank })
 }
 
 /** Rule 依 `parent` 分組，每組依 `rank` 再依 ID 排序；`includeDeleted` 時包括帶刪除標記的 Rule。statement 是顯示字串（要先 `load`）。 */

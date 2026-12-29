@@ -18,7 +18,7 @@ import { featureKeyScenariosOf, LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD } fro
  * Feature 頁（11 §6「Feature 頁」〔共識：D457、D460〕）要的資料：閱讀和作者兩種模式共用，作者模式另外顯示結果和提示。只讀、不改任何東西。
  *
  * - `stories`：`motivates` 這個 Feature、沒有刪除的 Story，依 ID（D439 (2)、D460 (6)）。
- * - `keyScenarios`：`keyScenarios`（舊的 `mainScenario` 當成一項，D460 (2)）裡可以用的項目，照清單的順序；失效的跳過（D460 (1)），
+ * - `keyScenarios`：Feature 的 `keyScenarios` 裡可以用的項目，照清單的順序；失效的跳過（D460 (1)），
  *   作者模式從 `keyScenarioProblems` 看到原因（和 validate 的 `semantic.key_scenario_unusable` 同一份判斷）。工具不自動挑選（D457 (4)）。
  * - `otherScenarios`：示範這個 Feature 或它的 Rule、沒有刪除的 Scenario，扣掉關鍵情境，依 ID（D460 (7)）。`scenarios` 是兩者每一個的內容。
  * - `rules`：自己的 Rule（照 `rank`）；`constraints`：`constrains` 指向這個 Feature 或它的 Rule 的其他 Feature 的 Rule，另列一組，依所屬的
