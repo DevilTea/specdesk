@@ -3,6 +3,7 @@ import type { Kysely } from 'kysely'
 import { recordAudit, type AuditActor } from '../accounts/audit'
 import { deleteMemberApprovals } from '../change-sets/approval-rows'
 import type { PlatformSchema } from '../database/schema'
+import { isProjectPhase, type ProjectStateFlags } from './state'
 
 /**
  * 專案操作紀錄的共用寫法（P0-16、22 §4）：不經過 `ProjectService` 的交易、但要記進專案操作紀錄的地方用（帳號的停用和
@@ -21,6 +22,17 @@ import type { PlatformSchema } from '../database/schema'
 export async function lockLiveProject(trx: Kysely<PlatformSchema>, projectId: string): Promise<boolean> {
 	const locked = await trx.updateTable('projects').set(eb => ({ updated_at: eb.ref('updated_at') })).where('id', '=', projectId).where('deleting_at', 'is', null).executeTakeFirst()
 	return Number(locked.numUpdatedRows) > 0
+}
+
+/**
+ * 和 {@link lockLiveProject} 一樣鎖住專案，另外回傳鎖住之後的狀態；專案不在或正在刪除時回傳 undefined。封存和認證失效也更新同一列，所以
+ * 照這個狀態做的事，和狀態的轉換依序執行。
+ */
+export async function lockLiveProjectState(trx: Kysely<PlatformSchema>, projectId: string): Promise<ProjectStateFlags | undefined> {
+	if (!await lockLiveProject(trx, projectId)) return undefined
+	const row = await trx.selectFrom('projects').select(['phase', 'archived_at', 'credentials_failed_at']).where('id', '=', projectId).executeTakeFirstOrThrow()
+	if (!isProjectPhase(row.phase)) throw new Error(`The project ${projectId} has an unknown phase ${JSON.stringify(row.phase)}.`)
+	return { phase: row.phase, archived: row.archived_at !== null, credentialsFailed: row.credentials_failed_at !== null, deleted: false }
 }
 
 /**
