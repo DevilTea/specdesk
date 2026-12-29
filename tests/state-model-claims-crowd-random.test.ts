@@ -23,7 +23,8 @@ function wrong(kind: string, answer: string, { counter, open, lost }: Verdict, r
 	return holds && counter ? 'holds' : fails && !counter && !open ? 'fails' : undefined
 }
 
-const FIRST = Number(process.env.SPECDESK_TEST_SEED ?? 1)
+/** 從 60 開始：只放一個的那一段把「別的主體有沒有建立過不知道」改壞時，這 12 份裡抓得到（種子 62）。 */
+const FIRST = Number(process.env.SPECDESK_TEST_SEED ?? 60)
 const COUNT = Number(process.env.SPECDESK_TEST_COUNT ?? 12)
 
 describe('好幾個主體的隨機規格不說錯', () => {
