@@ -136,6 +136,8 @@ describe('project states (29 §8, D181)', () => {
 		'changeset.merge': [x, o, o, x, x, x],
 		// 認證失效時定案也暫停（D197）。
 		'thread.finalize': [x, x, o, x, x, x],
+		// 標記刪除訊息和 Decision 的說明：只讓內容少露出來，封存和認證失效時也可以（D583）。
+		'thread.mark_deleted': [x, x, o, o, o, x],
 		// 22 §3：分支合併要專案狀態正常。
 		'branch.merge': [x, x, o, x, x, x],
 		'branch.create': [x, x, o, x, x, x],

@@ -31,7 +31,7 @@ import { createG0Project, type G0Project } from './support/g0'
 import { writeCurrentWorkspace } from './support/workspace-layout'
 
 // 驗收依據（P1-11）：修改、撤回和標記刪除的 HTTP 介面（27 §4 第 6 點、D75），resolve 帶 Decision（D76、D125）。29 §8、D197：留言照
-// `content.comment`、Decision 照 `thread.finalize`，封存的專案都拒絕；22 §1.2、27 §2：Agent token 不能定案，也不能改 Decision。伺服器的
+// `content.comment`、Decision 照 `thread.finalize`，封存的專案都拒絕；標記刪除在封存時也可以（D583）；22 §1.2、27 §2：Agent token 不能定案，也不能改 Decision。伺服器的
 // 接線（runtime.ts）：留言串服務帶歸檔的讀取。
 
 const FEATURE = '01936b3e-7d2a-7c4e-8f00-0000000000f2'
@@ -104,7 +104,7 @@ afterAll(async () => {
 })
 
 describe('review archive and Decisions over HTTP (P1-11)', () => {
-	it('edits, withdraws and records Decisions through the four routes; Agent tokens never touch a Decision; an archived project refuses all of them', async () => {
+	it('edits, withdraws and records Decisions through the four routes; Agent tokens never touch a Decision; an archived project refuses changes and only marks deleted (D583)', async () => {
 		const base = `/api/projects/${g0.slug}/review-threads`
 		const opened = await call('POST', base, headers, { anchor: { node: R0 }, at: { branch: 'main' }, body: '上限要再確認' })
 		expect(opened.status, JSON.stringify(opened.body)).toBe(201)
@@ -128,14 +128,15 @@ describe('review archive and Decisions over HTTP (P1-11)', () => {
 		// 撤回 Decision。
 		expect(await call('DELETE', `${base}/${id}/decision`, headers)).toMatchObject({ status: 200, body: { removal: 'withdrawn', thread: { decision: null } } })
 		expect(await call('DELETE', `${base}/${id}/decision`, headers)).toMatchObject({ status: 409, body: { code: 'review.invalid_transition' } })
-		// 封存的專案是唯讀的（29 §8）：四個路由都拒絕。
+		// 封存的專案是唯讀的（29 §8）：修改都拒絕；刪除照樣可以，但是只標記刪除、不撤回（D583）。
 		await (await getProjectService()).archive(g0.projectId, CLI)
 		for (const [method, path, body] of [
 			['PATCH', `${base}/${id}/messages/0`, { body: 'x' }],
-			['DELETE', `${base}/${id}/messages/0`, undefined],
 			['PATCH', `${base}/${id}/decision`, { body: 'x' }],
-			['DELETE', `${base}/${id}/decision`, undefined],
 		] as const) expect(await call(method, path, headers, body)).toMatchObject({ status: 409, body: { code: 'project.archived' } })
+		expect(await call('DELETE', `${base}/${id}/messages/0`, headers)).toMatchObject({ status: 200, body: { removal: 'tombstone', message: { body: '', deleted: { by: expect.any(String) } } } })
+		// Decision 已經撤回了：沒有東西可以標記。
+		expect(await call('DELETE', `${base}/${id}/decision`, headers)).toMatchObject({ status: 409, body: { code: 'review.invalid_transition' } })
 		// 讀取照樣可以。
 		expect(await call('GET', `${base}/${id}`, headers)).toMatchObject({ status: 200, body: { thread: { id } } })
 	}, 60_000)
