@@ -10,30 +10,34 @@ import { compileConditions, type ClaimConditions } from './conditions'
 import { constructsUsed, notCompared, type Construct } from './constructs'
 import { coverageOf, type Coverage } from './coverage'
 import { createEvaluator, type Evaluator } from './evaluate'
-import { factsOf, readPlaces, type Facts } from './facts'
+import { factsOf, givenRead, readPlaces, type Facts } from './facts'
 import type { View } from './moment'
 import { largest, minus as negated, order, over, plus, smallest, stepOf, whole, type NumericType } from './numbers'
-import { FIXED_FROM, normalise, rename } from './names'
+import { FIXED_FROM, mapNames, nameOf, NO_NAMES, normalise, rename, sameGroup, textOf, type Names, type Renaming } from './names'
 import { othersMatter } from './others'
 import { distinctReasons, reasonOf, reasonText, type Reason } from './reasons'
-import { relevantTo, type Relevant } from './relevant'
-import { datedNames, singleSystem, type Asked, type Label, type Single, type State } from './single'
+import { relevantTo, textsSpentUnseen, type Relevant } from './relevant'
+import { stateSystem, type Asked, type Crowd, type Label, type State, type System, type What } from './system'
 import { createStepper } from './step'
-import { identifies, lifecycleSubject, mayRunOut, operationTouches, ownerOf } from './subjects'
+import { creatorsOf, identifies, lifecycleSubject, mayRunOut, operationTouches, ownerOf } from './subjects'
 import { partialValues, type PartialValues } from './taint'
 import { thresholdsOf, unsolved, type Missed, type Stopped } from './thresholds'
-import { valuesOf, type Bounds, type Values } from './values'
+import { identitiesOf, valuesOf, type Bounds, type Values } from './values'
 
 /**
- * 回答一條主張（17 §2、§5〔共識：D501、D555〕）：每一種主體放一個，走過範圍裡的每一個狀態。寧可說沒有查完，不能說錯（D523）。
+ * 回答一條主張（17 §2、§5〔共識：D501、D555〕）：走過範圍裡的每一個狀態。寧可說沒有查完，不能說錯（D523）。
  *
- * 還沒有做的（計畫 §3.3，後面的 PR）：放好幾個主體、`fresh` 的值用完、封頂、先少放資料、文字的樣式、「編號當成不會重複」的完整規則。碰到時都是沒有查完。
+ * 別的主體做的事有關係時分兩段（17 §5.1「要放幾個主體」）：先只放主張說的那一個，別的主體的資料當成不知道；查不出來時每一種真的放 2 個，再不行放 3 個。
+ *
+ * 還沒有做的（計畫 §3.3，後面的 PR）：`fresh` 的值用完、封頂、先少放資料、文字的樣式、「編號當成不會重複」的完整規則。碰到時都是沒有查完。
  */
 
 /** 結論只在哪個範圍裡算數（17 §5.1）；一項都沒有才是證明。 */
 export type Limit =
 	/** 清單最多幾筆、數字最多到多少：擋下過操作的那幾份。 */
 	| Readonly<{ kind: 'rows'; noun: string; most: number }>
+	/** 每一種主體最多幾個；`subject` 是它的 Lifecycle 或名詞。 */
+	| Readonly<{ kind: 'subjects'; subject: string; most: number }>
 	| Readonly<{ kind: 'number'; place: string }>
 	/** 只試了幾個值的：操作的參數、挑的值，或起點、外面決定的值、主張的 `for`（沒有 `operation`）。 */
 	| Readonly<{ kind: 'values'; noun: string; operation?: string }>
@@ -52,7 +56,7 @@ export type Trace = Readonly<{
 }>
 
 type Walked = Readonly<{
-	/** 每份清單最後一次放了幾筆。 */
+	/** 每份清單最後一次放了幾筆，每一種主體放了幾個。 */
 	rows: ReadonlyMap<string, number>
 	/** 全部走過幾個狀態。 */
 	states: number
@@ -73,6 +77,8 @@ export type ClaimCheckOptions = Readonly<{
 	maxTime?: number
 	/** 每份清單先放幾筆。 */
 	rows?: number
+	/** 每一種主體先放幾個；測試用來分辨是不是放得不夠多造成的。 */
+	subjects?: number
 	/** 每一個會自己加減的數，上下限各多放多少；測試用來分辨是不是限定大小造成的。 */
 	margin?: number
 }>
@@ -81,6 +87,11 @@ export type ClaimCheckOptions = Readonly<{
 const MAX_STATES = 300_000
 const MAX_TIME = 10_000
 const ROWS = 2
+/** 每一種主體先真的放幾個，最多幾個（17 §5.1）。 */
+const SUBJECTS = 2
+const MOST_SUBJECTS = 3
+/** 只放主張說的那一個的那一段，最多用掉多少預算。 */
+const ALONE = 0.3
 /** 起點最多列幾個；更多的只走列出來的，找得到確定的答案才算數。 */
 const MAX_STARTS = 50_000
 /** 加筆數再試最多幾次。 */
@@ -103,7 +114,7 @@ export function checkClaim(world: ExpressionWorld, claim: RuleClaim, rule: strin
 	const conditions = compileConditions(world, evaluator, claim)
 	if (!conditions) early.push({ code: 'spec_invalid', rule })
 	if (early.length > 0) return undecided(early)
-	const values = valuesOf(world, facts, relevant)
+	const values = valuesOf(world, facts, relevant, claim)
 	if (values.unsupported.length > 0) return undecided(values.unsupported.map(noun => ({ code: 'values_not_covered', noun })))
 	return new Search({ world, claim, kind, relevant, facts, evaluator, conditions: conditions!, values }, options).answer()
 }
@@ -115,7 +126,7 @@ type Larger = Readonly<{ rows: ReadonlyMap<string, number>; bounds: Bounds }>
 /** 一種筆數走完的結果。`blocked` 是擋下過操作、或碰不到門檻的清單：加一筆再試可能有用。 */
 type Attempt = Readonly<{ answer: ClaimAnswer; blocked: readonly string[]; spent: boolean }>
 /** 碰不到門檻的原因；同一個限定已經說得出是哪一個比較的，不再單獨列一次。 */
-const missedReasons = (missed: readonly Missed[]): readonly Reason[] => distinctReasons(missed.filter(item => !item.wrong || !missed.some(other => !other.wrong && item.by.every(key => other.by.includes(key)))).map(item => item.reason))
+const missedReasons = (missed: readonly Missed[]): readonly Reason[] => distinctReasons(missed.filter(item => !item.wrong || !missed.some(other => !other.wrong && item.by.every(key => other.by.includes(key)))).flatMap(item => [item.reason, ...item.doubts ?? []]))
 /** 放大重走時要再看的：哪幾個比較、哪幾個限定放大了。 */
 type Counter = Readonly<{ again: readonly Missed[]; larger: ReadonlySet<string> }>
 /** 走一次的結果。`short` 是擋下過操作、又還沒到型別上下限的數；`again` 是要放大一次重走的比較，和擋住它的限定。 */
@@ -126,10 +137,16 @@ class Search {
 	private readonly maxTime: number
 	private readonly maxStates: number
 	private states = 0
+	/** 每份清單一次最多加幾筆；主體一次建立一個。 */
 	private readonly additions: ReadonlyMap<string, number>
 	private readonly partial: PartialValues
 	private readonly asked: readonly Asked[]
+	/** 做的事和主張有關係的別的主體，和現在怎麼放。 */
 	private readonly others: readonly string[]
+	private crowd: Crowd
+	private readonly mostSubjects: number
+	/** 到這裡為止最多用多少預算。 */
+	private until: Readonly<{ time: number; states: number }>
 	/** 不管走到哪裡都有的限定，和擋住「走不到」的原因。 */
 	private readonly limits: readonly Limit[]
 	private readonly bounds: readonly Reason[]
@@ -144,10 +161,13 @@ class Search {
 		this.maxTime = options.maxTime ?? MAX_TIME
 		this.maxStates = options.maxStates ?? MAX_STATES
 		this.lists = [...relevant.nouns.keys()].filter(noun => world.noun(noun)?.type?.type === 'list' && ownerOf(world, noun).kind !== 'none' && values.constant(noun) === undefined).sort()
-		this.additions = additionsOf(world, facts, this.lists)
+		this.others = othersMatter(world, { ...relevant, spent: values.spent }, on.claim)
+		this.crowd = { kinds: new Set(this.others), placed: false }
+		this.mostSubjects = Math.max(MOST_SUBJECTS, options.subjects ?? 0)
+		this.until = { time: this.maxTime, states: this.maxStates }
+		this.additions = new Map([...additionsOf(world, facts, this.lists), ...this.others.map(kind => [kind, 1] as const)])
 		this.partial = partialValues(world, facts, values, this.unread)
 		this.asked = this.groups()
-		this.others = othersMatter(world, relevant)
 		this.fresh = facts.parts.flatMap(({ operation, outcomes }) => outcomes.flatMap(({ outcome }) => (outcome.choices ?? []).filter(choice => choice.fresh && (mayRunOut(world, choice.noun) || !values.group(choice.noun))).map(({ noun }): Reason => ({ code: 'fresh_not_exhausted', operation: operation.id, outcome: outcome.id, noun }))))
 		;[this.limits, this.bounds] = this.limitsOf()
 		const margin = whole(this.options.margin ?? 0)
@@ -159,14 +179,12 @@ class Search {
 		const { world, relevant, facts } = this.on
 		const known = this.readParams.get(operation) ?? (() => {
 			const parts = facts.parts.find(item => item.operation.id === operation)
-			const found = new Set<string>()
+			const found = new Set(parts ? givenRead(facts, relevant, parts) : [])
 			if (parts) {
-				for (const reads of [...parts.conditions.map(part => part.reads), ...parts.outcomes.flatMap(part => [...part.limits.map(limit => limit.reads), ...[...part.changes].flatMap(([changed, effects]) => relevant.nouns.has(changed) ? effects.map(effect => effect.reads) : [])])]) for (const id of reads.given) found.add(id)
 				// `fresh` 要和這次的參數不同：同一組名字的會擋住它。
 				const fresh = parts.outcomes.flatMap(({ outcome }) => (outcome.choices ?? []).filter(choice => choice.fresh).map(choice => choice.noun))
 				for (const param of parts.params) if (fresh.length > 0 && this.on.values.group(param) !== undefined && fresh.some(item => this.on.values.group(item) === this.on.values.group(param))) found.add(param)
 			}
-			for (const { args } of facts.comparisons) for (const arg of args as readonly Readonly<{ with?: string; operation?: string }>[]) if (arg?.with !== undefined && arg.operation === operation) found.add(arg.with)
 			this.readParams.set(operation, found)
 			return found
 		})()
@@ -179,18 +197,17 @@ class Search {
 		const { world, relevant, facts, claim, values } = this.on
 		const listed = claimSubjects(claim.claim)
 		const subjects = [...relevant.claim.subjects].filter(subject => world.noun(subject) !== undefined && !listed.includes(subject)).sort()
-		const dated = datedNames(world, values)
-		/** 只由 `fresh` 挑出來的主體，不會叫這個名字：寫出來的文字、一開始就有的識別值（17 §1.1）。 */
+		/** 只由 `fresh` 挑出來的主體，不會叫這個名字（17 §1.1）。 */
 		const never = (noun: string, value: string): boolean => {
 			const made = facts.parts.flatMap(({ outcomes }) => outcomes.filter(({ outcome }) => outcome.creates !== undefined && lifecycleSubject(world, outcome.creates) === noun))
-			return relevant.claim.subjects.has(noun) && made.length > 0 && made.every(({ outcome }) => (outcome.choices ?? []).some(choice => choice.noun === noun && choice.fresh)) && (!values.group(noun)!.integers || dated.has(value))
+			return relevant.claim.subjects.has(noun) && made.length > 0 && made.every(({ outcome }) => (outcome.choices ?? []).some(choice => choice.noun === noun && choice.fresh)) && values.barred(noun).has(value)
 		}
 		let found: readonly ReadonlyMap<string, unknown>[] = [new Map()]
 		for (const noun of [...listed, ...subjects]) found = found.flatMap((chosen) => {
 			const group = values.group(noun)
 			const lacks = identifies(world, noun) ? [] : values.domain(noun).values.filter(value => value === null)
 			const own = group && world.noun(noun)?.type?.type !== 'set'
-				? [...new Set([...lacks, ...values.written(noun).filter(value => !never(noun, value)), ...[...chosen].filter(([other]) => values.group(other) === group).map(([, value]) => value).filter(value => value !== null), group.generic(FIXED_FROM + chosen.size)])]
+				? [...new Set([...lacks, ...[...values.written(noun), ...group.barred.flatMap(own => own.find(value => ![...chosen.values()].includes(value) && values.fits(noun, value)) ?? [])].filter(value => !never(noun, value)), ...[...chosen].filter(([other]) => values.group(other) === group).map(([, value]) => value).filter(value => value !== null), group.generic(FIXED_FROM + chosen.size)])]
 				: values.domain(noun).values.filter(value => value !== null || lacks.length > 0)
 			return own.map(value => new Map([...chosen, [noun, value]]))
 		})
@@ -238,38 +255,87 @@ class Search {
 			limits.push({ kind: 'names_apart' })
 			bounds.push({ code: 'not_found_in_range', detail: 'names_apart' })
 		}
-		if (this.others.length > 0) bounds.push({ code: 'not_found_in_range', detail: 'subjects', nouns: this.others })
+		// 文字的編號可能已經用掉，這裡看不到（D585 (6)(7)）：被和主張無關的操作，或一開始就在、沒有寫起始值的清單。少看到的只會讓路變少，所以不影響「沒有路」的反例。
+		else if (values.sought.has('text') && (textsSpentUnseen(world, relevant, values.spent.has('text') ? undefined : 'relevant') || this.startUnseen())) limits.push({ kind: 'names_apart' })
 		return [limits, bounds]
 	}
 
-	private readonly stop = (): string | undefined => cpu() - this.started > this.maxTime ? 'cpu' : undefined
+	/** 有清單的文字識別欄位一開始（或隨時）是哪些值不知道，又沒有另外列成限定。`free` 的隨時可能換成別的，寫了起始值也一樣。 */
+	private startUnseen(): boolean {
+		const { world, relevant, values } = this.on
+		return identitiesOf(world, 'text').some(({ noun }) => {
+			const outside = world.noun(noun)?.data[OUTSIDE_FIELD]
+			return outside === 'free' || (values.initial(noun) === undefined && (outside !== undefined || !relevant.nouns.has(noun)))
+		})
+	}
+
+	/** 用名詞指出來、值不照名字處理的主體，試的是哪幾個；`complete` 是全部都放得進來。種類太多、只當成一個不知道的值的（例如期間）放不完。 */
+	private namesOf(kind: string): Readonly<{ values: readonly unknown[]; complete: boolean }> | undefined {
+		const { world, values } = this.on
+		if (world.noun(kind) === undefined || values.group(kind) !== undefined) return undefined
+		const { values: names, complete } = values.domain(kind)
+		return { values: names.filter(value => value !== null), complete: complete && !names.includes(UNKNOWN_VALUE) }
+	}
+
+	private readonly stop = (): string | undefined => cpu() - this.started > this.until.time ? 'cpu' : undefined
+
+	/** 先只放主張說的那一個；有確定的答案就沒有主體個數的限定（17 §5.1「要放幾個主體」）。 */
+	answer(): ClaimAnswer {
+		if (this.others.length === 0) return this.placed()
+		this.until = { time: this.maxTime * ALONE, states: this.maxStates * ALONE }
+		const alone = this.placed()
+		const unsure = alone.status === 'holds' && alone.vacuous === 'unsure'
+		if (alone.status !== 'undecided' && !unsure) return alone
+		this.until = { time: this.maxTime, states: this.maxStates }
+		this.crowd = { ...this.crowd, placed: true }
+		this.proven = unsure
+		const placed = this.placed()
+		if (!unsure) return placed
+		// 成立已經查出來了，不確定的只有前提：真的放好幾個，看碰不碰得到。
+		return placed.status === 'holds' && placed.vacuous === undefined ? { ...alone, vacuous: undefined } : alone
+	}
+
+	/**
+	 * 只放一個時已經查出成立，不確定的只有前提碰不碰得到。真的放好幾個那一次只回答前提：
+	 *
+	 * - 答的都是只放一個時的結論和限定，那一次不管得到什麼都不會改。所以不用再多放一個找反例。
+	 * - 前提是「有沒有碰到」，放 N 個時確定碰得到，再多放一個也照樣碰得到。
+	 */
+	private proven = false
 
 	/** 先放 N 筆；差幾筆就有答案的，一次把一份清單加一筆再試（17 §5.1「筆數怎麼選」〔共識：D555、D571 (4)、D576〕）。 */
-	answer(): ClaimAnswer {
+	private placed(): ClaimAnswer {
 		const start = (noun: string): number => {
 			const initial = this.on.values.initial(noun)
 			return Array.isArray(initial) ? initial.length : 0
 		}
 		const least = new Map(this.lists.map(noun => [noun, start(noun) + Math.max(1, finite(this.additions.get(noun)))]))
 		// 再做一次就到得了型別自己的 `maxItems` 時，直接放到那麼多：超出的那一步不合型別，也看得到（D584 (4)）。更大的只列限定（strictness 第 68 列）。
-		const base = new Map([...least].map(([noun, least]) => {
+		const kinds: ReadonlyMap<string, number> = new Map(this.crowd.placed ? this.others.map(kind => [kind, this.options.subjects ?? SUBJECTS]) : [])
+		const base = new Map([...[...least].map(([noun, least]): readonly [string, number] => {
 			const most = Math.max(this.options.rows ?? ROWS, least)
 			const type = this.on.world.noun(noun)?.type
 			const end = type?.type === 'list' && type.maxItems !== undefined ? Number(type.maxItems) : undefined
 			return [noun, end !== undefined && end > most && end <= most + finite(this.additions.get(noun)) ? end : most]
-		}))
+		}), ...kinds])
+		const grown = (rows: ReadonlyMap<string, number>, keys: readonly string[]): readonly ReadonlyMap<string, number>[] => {
+			const more = (own: readonly string[]) => new Map([...rows].map(([key, most]) => [key, own.includes(key) ? most + 1 : most]))
+			const short = keys.filter(key => kinds.has(key) && rows.get(key)! < this.mostSubjects)
+			// 主體一起加，清單一次加一份。
+			return [...short.length > 0 ? [more(short)] : [], ...keys.filter(key => !kinds.has(key)).map(key => more([key]))]
+		}
 		const first = this.attempt(base)
 		if (first.answer.status !== 'undecided' || first.spent || first.blocked.length === 0) return first.answer
 		const seeks = this.on.kind === 'reachability'
 		// 走不到時從最少的筆數開始，一次只加其中一份；其他的從這裡往上加。
 		// `recoverability` 也可以從最少的開始，但是那樣得到的「成立」會說錯（strictness 第 56 列，規則還沒定），所以只往上加。
-		const queue: ReadonlyMap<string, number>[] = seeks ? [least] : grown(base, first.blocked)
+		const queue: ReadonlyMap<string, number>[] = seeks ? [new Map([...least, ...kinds])] : [...grown(base, first.blocked)]
 		const seen = new Set([keyOf(base)])
 		let last = first
 		for (let tries = 0; queue.length > 0 && tries < MAX_TRIES; tries++) {
 			const rows = queue.shift()!
 			if (seen.has(keyOf(rows))) {
-				if (seeks) queue.push(...grown(rows, this.lists))
+				if (seeks) queue.push(...grown(rows, [...kinds.keys(), ...this.lists]))
 				continue
 			}
 			seen.add(keyOf(rows))
@@ -283,9 +349,18 @@ class Search {
 		return { ...last.answer, states: this.states } as ClaimAnswer
 	}
 
-	/** 一種筆數的答案：先走一次，要時再把擋住的限定放大重走。 */
+	/**
+	 * 一種筆數的答案：先走一次，要時再把擋住的限定放大重走。
+	 *
+	 * 成立、而每一種主體最多幾個還是限定時，再多放一個找一次反例：第三個主體才做得到的事，主張裡多半沒有數字可以看出放得不夠。找不到，或這一次用完預算，就照原本的限定說成立。
+	 */
 	private attempt(rows: ReadonlyMap<string, number>): Attempt {
-		const found = this.widened(rows)
+		let found = this.widened(rows)
+		const few = !this.proven && found.answer.status === 'holds' && this.on.kind !== 'reachability' ? found.answer.limits.flatMap(limit => limit.kind === 'subjects' && limit.most < this.mostSubjects ? [limit.subject] : []) : []
+		if (few.length > 0) {
+			const next = this.walk(new Map([...rows].map(([key, most]) => [key, few.includes(key) ? most + 1 : most])), this.numbers, { again: [], larger: new Set() })
+			if (!next.spent) found = next.answer.status === 'holds' ? { ...found, answer: withLimits(found.answer, next.answer.limits) } : { ...next, blocked: [...new Set([...next.blocked, ...few])] }
+		}
 		return { ...found, answer: { ...found.answer, states: this.states } as ClaimAnswer }
 	}
 
@@ -353,7 +428,7 @@ class Search {
 		const coverage = coverageOf(world, facts, values, this.partial, evaluator)
 		const missed: Missed[] = []
 		const capped = new Map<string, 'min' | 'max' | 'both'>()
-		const found: Readonly<{ asked: Asked; single: Single; result: TransitionResult<State, Label> }>[] = []
+		const found: Readonly<{ asked: Asked; single: System; result: TransitionResult<State, Label> }>[] = []
 		const seen = new Set<string>()
 		const visited = new Map<string, Readonly<{ state: State; asked: Asked }>>()
 		const wrap = (status: ClaimAnswer): ClaimAnswer => ({ ...status, rows, states: this.states })
@@ -364,12 +439,14 @@ class Search {
 		const ended = (attempt: Attempt, again: readonly Missed[] = []): Walk => ({ ...attempt, short: short(), again })
 		const spent = (detail: string): Walk => ended({ answer: wrap({ rows, states: 0, status: 'undecided', reasons: [{ code: 'budget', detail }] }), blocked: [], spent: true })
 		const asks = claimConditions(this.on.claim.claim)
+		// 沒有操作建立的一開始就全部都在：除非值全部放進來了，永遠還有沒放進來的。
+		const endless = this.crowd.placed ? this.others.filter(kind => creatorsOf(world, kind).length === 0 && !(this.namesOf(kind)?.complete === true && this.namesOf(kind)!.values.length <= rows.get(kind)!)) : []
 		let assumed = false
 		for (const asked of this.asked) {
-			const thresholds = kind === 'reachability' ? undefined : thresholdsOf(world, facts, relevant, values, evaluator, rows, bounds, this.additions)
+			const thresholds = kind === 'reachability' ? undefined : thresholdsOf(world, facts, relevant, values, evaluator, rows, bounds, this.additions, this.crowd)
 			const view = (state: State): View => ({ moment: single.momentOf(state), given: asked.given })
-			const single = singleSystem({
-				world, relevant, values, stepper, evaluator, conditions, rows, bounds, asked, unread: this.unread, maxStarts: MAX_STARTS,
+			const single = stateSystem({
+				world, relevant, values, stepper, evaluator, conditions, crowd: this.crowd, rows, bounds, asked, unread: this.unread, maxStarts: MAX_STARTS,
 				...(asks.includes('assume') ? { assume: (moment) => {
 					const at = { moment, given: asked.given }
 					const truth = conditions.truth('assume', at, undefined)
@@ -382,17 +459,17 @@ class Search {
 						thresholds?.watch(state, key, moves, view)
 						beyond.watch(state, key, moves)
 						if (kind === 'reachability' || counter) return
-						coverage.watch(view(state))
+						for (const moment of single.moments(state)) coverage.watch({ moment, given: asked.given })
 						visited.set(`${this.asked.indexOf(asked)}/${key}`, { state, asked })
 					},
 				},
 			})
 			if (single.starts === 0) continue
 			assumed = true
-			const graph = createTransitionGraph(single.system, { maxStates: Math.max(1, this.maxStates - this.states), stop: this.stop })
+			const graph = createTransitionGraph(single.system, { maxStates: Math.max(1, this.until.states - this.states), stop: this.stop })
 			const own = claimFor(this.on, single, asked)
 			const beyond = beyondOf(own)
-			const result = checkTransitions(graph, own, { limits: this.bounds.map(reasonText) })
+			const result = checkTransitions(graph, own, { limits: [...this.bounds, ...endless.map((kind): Reason => ({ code: 'not_found_in_range', detail: 'subjects', nouns: [kind] }))].map(reasonText) })
 			this.states += result.states
 			found.push({ asked, single, result })
 			if (result.status === 'fails' && !(single.overflow && kind === 'reachability')) {
@@ -407,7 +484,7 @@ class Search {
 				// 被擋的一步做完就不成立：放大看得到那一步，附得出走法；放不大或重走時才看到的，是沒有查完。
 				for (const step of beyond.found(starts.map(item => item.key))) {
 					const by = [...step.by].sort()
-					missed.push({ reason: { code: 'threshold_not_reached', nouns: by }, by, again: !counter, wrong: true, steps: [thresholds.stopped(step)] })
+					missed.push({ reason: { code: 'threshold_not_reached', nouns: by }, by, again: !counter, wrong: true, steps: [step.reached], doubts: step.doubts })
 				}
 			}
 		}
@@ -437,10 +514,15 @@ class Search {
 			if (chosen === undefined) return spent('cpu')
 			// 只剩要放大重走的，由 {@link attempt} 決定；有別的原因時一起列。
 			const again = missed.every(item => item.again)
-			const reasons = distinctReasons([...again ? [] : missedReasons(missed), ...covered, ...chosen, ...this.fresh, ...this.others.map((noun): Reason => ({ code: 'subjects_too_few', noun }))])
-			if (reasons.length > 0) return ended({ answer: wrap({ rows, states: 0, status: 'undecided', reasons }), blocked: this.others.length + this.fresh.length + covered.length + chosen.length > 0 ? [] : lists(missed.map(item => item.reason)), spent: false })
+			// 只試了幾個名字，而且不比個數多：建立或動到下一個的那一步根本沒有出現，看不到個數不夠。
+			const tooFew = this.crowd.placed ? this.others.filter((kind) => {
+				const names = this.namesOf(kind)
+				return names !== undefined && !names.complete && names.values.length <= rows.get(kind)!
+			}).map((noun): Reason => ({ code: 'subjects_too_few', noun })) : []
+			const reasons = distinctReasons([...again ? [] : missedReasons(missed), ...covered, ...chosen, ...this.fresh, ...tooFew])
+			if (reasons.length > 0) return ended({ answer: wrap({ rows, states: 0, status: 'undecided', reasons }), blocked: tooFew.length + this.fresh.length + covered.length + chosen.length > 0 ? [] : lists(missed.map(item => item.reason)), spent: false })
 		}
-		const limits: Limit[] = [...this.limits, ...lists(omitted).map((noun): Limit => ({ kind: 'rows', noun, most: rows.get(noun)! })), ...[...new Set(omitted.flatMap(reason => reason.nouns ?? []))].filter(noun => !rows.has(noun)).sort().map((place): Limit => ({ kind: 'number', place }))]
+		const limits: Limit[] = [...this.limits, ...[...new Set([...lists(omitted), ...endless])].map((key): Limit => this.others.includes(key) ? { kind: 'subjects', subject: key, most: rows.get(key)! } : { kind: 'rows', noun: key, most: rows.get(key)! }), ...[...new Set(omitted.flatMap(reason => reason.nouns ?? []))].filter(noun => !rows.has(noun)).sort().map((place): Limit => ({ kind: 'number', place }))]
 		const vacuous = kind === 'reachability' ? undefined : together(found.map(({ result }) => result.status === 'holds' ? result.vacuous : undefined))
 		const answers = found.map(({ single, asked, result }) => this.settled(single, asked, result))
 		const wrong = answers.find(answer => answer.status === 'undecided')
@@ -450,7 +532,7 @@ class Search {
 	}
 
 	/** 確定的答案：附走法的先重放一次，對不上就不輸出（17 §5.3）。 */
-	private settled(single: Single, asked: Asked, result: Exclude<TransitionResult<State, Label>, { status: 'undecided' }> | TransitionResult<State, Label>): ClaimAnswer {
+	private settled(single: System, asked: Asked, result: Exclude<TransitionResult<State, Label>, { status: 'undecided' }> | TransitionResult<State, Label>): ClaimAnswer {
 		const base: Walked = { rows: new Map(), states: 0 }
 		if (result.status === 'undecided') return { ...base, status: 'undecided', reasons: this.reasonsOf(single, result) }
 		const trace = result.trace && this.replay(single, asked, result.trace)
@@ -459,53 +541,52 @@ class Search {
 	}
 
 	/** 每一步用真的名字再呼叫一次：名字不互換、清單不排，消失過的名字換成全新的。 */
-	private replay(single: Single, asked: Asked, trace: TransitionTrace<State, Label>): Trace | undefined {
+	private replay(single: System, asked: Asked, trace: TransitionTrace<State, Label>): Trace | undefined {
 		const { world, relevant, evaluator, conditions, values, kind } = this.on
-		const plain = singleSystem({ world, relevant, values, evaluator, conditions, asked, unread: this.unread, rows: new Map(), bounds: new Map(), stepper: createStepper(world, { nouns: new Set(relevant.nouns.keys()) }), plain: true, maxStarts: 0 })
+		const plain = stateSystem({ world, relevant, values, evaluator, conditions, crowd: this.crowd, asked, unread: this.unread, rows: new Map(), bounds: new Map(), stepper: createStepper(world, { nouns: new Set(relevant.nouns.keys()) }), plain: true, maxStarts: 0 })
 		const key = (state: State) => {
-			const { exists, nouns, picked } = normalise(world, values.groups, state)
-			return single.system.key({ ...state, exists, nouns, picked })
+			const { exists, nouns, picked, others } = normalise(world, values, state)
+			return single.system.key({ ...state, exists, nouns, picked, others })
 		}
 		const used = new Map(values.groups.map(group => [group, FIXED_FROM / 2]))
 		/** 走法裡現在的名字 → 重放的名字。 */
-		let names: ReadonlyMap<string, string> = new Map()
-		const real = (value: unknown): unknown => {
-			if (typeof value === 'string' && !names.has(value)) {
-				const group = values.groups.find((item) => {
-					const index = item.indexOf(value)
-					return index !== undefined && index < FIXED_FROM / 2
-				})
-				if (group) {
-					const next = used.get(group)!
-					used.set(group, next + 1)
-					names = new Map([...names, [value, group.generic(next)]])
-				}
-			}
-			return rename(value, names)
+		let names: Renaming = new Map()
+		const real = (noun: string, value: unknown): unknown => {
+			mapNames(values, noun, value, (key, { group, index }) => {
+				if (names.has(key) || index >= FIXED_FROM / 2) return undefined
+				const next = used.get(group)!
+				used.set(group, next + 1)
+				names = new Map([...names, [key, group.generic(next)]])
+				return undefined
+			})
+			return rename(values, noun, value, names)
 		}
 		const start = trace.start.state
 		let state: State = start
 		let from: State = start
 		// 起點的名字照舊；之後新出現的才換。
-		for (const value of namesIn(start)) names = new Map([...names, [value, value]])
+		names = namesIn(values, start)
 		const steps: { label: Label; state: State }[] = []
 		const moments: State[] = [start]
 		for (const step of trace.steps) {
 			if (step.lost || step.doubts) return undefined
 			const { label } = step
-			const own: Label = label.kind === 'call' ? { ...label, params: mapValues(label.params, real), picked: mapValues(label.picked, real) } : label.kind === 'free' ? { ...label, value: real(label.value) } : label
+			const who = 'who' in label && label.who ? { who: mapValues(label.who, real) } : {}
+			const own: Label = label.kind === 'call' ? { ...label, ...who, params: mapValues(label.params, real), picked: mapValues(label.picked, real) } : label.kind === 'free' ? { ...label, value: real(label.noun, label.value) } : { ...label, ...who }
 			const wanted = single.system.key(step.state)
-			const next = plain.apply(state, own).find(item => (item.step === undefined || item.step.doubts.length === 0) && key(item.to) === wanted)
-			if (!next) return undefined
-			// 這一步的名字怎麼換的，照走的時候再做一次。
-			if (label.kind === 'call' || label.kind === 'free') {
-				const renamed = single.apply(from, label).find(item => single.system.key(item.to) === wanted)
-				if (!renamed) return undefined
-				names = new Map([...names].flatMap(([old, name]) => {
-					const now = renamed.names.get(old)
-					return now === undefined ? [] : [[now, name] as const]
+			const found = plain.apply(state, own).filter(item => (item.step === undefined || item.step.doubts.length === 0) && key(item.to) === wanted)
+			// 這一步的名字怎麼換的，照走的時候再做一次；兩個一樣的主體做同一件事時，要對到同一個。
+			const matched = label.kind === 'idle' ? found.map(item => ({ to: item.to, names })) : single.apply(from, label).filter(item => single.system.key(item.to) === wanted).flatMap((renamed) => {
+				const now = new Map([...names].flatMap(([old, name]) => {
+					const own = renamed.names.get(old)
+					return own === undefined ? [] : [[sameGroup(old, own), name] as const]
 				}))
-			}
+				const real = contentOf(world, values, step.state, now)
+				return found.filter(item => contentOf(world, values, item.to, new Map()) === real).map(item => ({ to: item.to, names: now }))
+			})
+			const [next] = matched
+			if (!next) return undefined
+			names = next.names
 			from = step.state
 			state = next.to
 			steps.push({ label: own, state })
@@ -540,8 +621,8 @@ class Search {
 		const reads = [...parts.flatMap(part => [...part.conditions.map(item => item.reads), ...part.outcomes.flatMap(outcome => outcome.limits.map(limit => limit.reads))]), ...environment.map(item => item.reads)]
 		const nouns = new Set([...reads.flatMap(item => [...item.nouns]), ...parts.flatMap(part => [...part.lists])])
 		const found = new Map<string, Reason>()
-		const systems = new Map(this.asked.map(asked => [asked, singleSystem({
-			world, relevant: narrowed, values, conditions, rows, bounds, asked, unread: this.unread, evaluator: masked, stepper: createStepper(world, { nouns: new Set(relevant.nouns.keys()), evaluator: masked }), maxStarts: 0,
+		const systems = new Map(this.asked.map(asked => [asked, stateSystem({
+			world, relevant: narrowed, values, conditions, crowd: this.crowd, rows, bounds, asked, unread: this.unread, evaluator: masked, stepper: createStepper(world, { nouns: new Set(relevant.nouns.keys()), evaluator: masked }), maxStarts: 0,
 			given: (operation, noun) => this.partial.given({ given: new Set([noun]), operation, at: {} }, noun) ? { values: [UNKNOWN_VALUE], complete: true } : undefined,
 			observer: { happened: (what) => {
 				const reason = wanted.get(whatKey(what))
@@ -562,7 +643,7 @@ class Search {
 	}
 
 	/** 走的時候的原因，換成作者改得了的那一個（17 §5.6「用哪一個」）。 */
-	private reasonsOf(single: Single, result: TransitionResult<State, Label>): readonly Reason[] {
+	private reasonsOf(single: System, result: TransitionResult<State, Label>): readonly Reason[] {
 		if (result.status !== 'undecided') return []
 		const queue = result.reasons.map(reasonOf)
 		const found: Reason[] = []
@@ -573,7 +654,7 @@ class Search {
 			const text = reasonText(reason)
 			if (seen.has(text)) continue
 			seen.add(text)
-			if (reason.code === 'not_found_in_range' && reason.operation !== undefined && blocked) found.push({ ...reason, code: 'threshold_not_reached' })
+			if (reason.code === 'not_found_in_range' && (reason.operation !== undefined || reason.event !== undefined) && blocked) found.push({ ...reason, code: 'threshold_not_reached' })
 			// 用得完的 `fresh`：挑不到的原因是這裡還不看什麼時候用完。
 			else if (reason.code === 'choice_impossible') found.push(this.fresh.find(item => item.operation === reason.operation && item.outcome === reason.outcome && item.noun === reason.noun) ?? reason)
 			else if (reason.code !== 'value_unknown' || !reason.nouns) found.push(reason)
@@ -591,7 +672,7 @@ class Search {
 }
 
 /** 主張的條件，換成一個狀態的函式。 */
-function claimFor({ world, facts, evaluator, kind, claim, conditions }: Subject, single: Single, asked: Asked): TransitionClaim<State> {
+function claimFor({ world, facts, evaluator, kind, claim, conditions }: Subject, single: System, asked: Asked): TransitionClaim<State> {
 	const operators = unsolved(world, facts, evaluator)
 	const written = new Set(claimConditions(claim.claim))
 	const anyway = (['assert', 'when', 'after'] as const).filter(field => written.has(field))
@@ -654,19 +735,33 @@ const cpu = (): number => {
 }
 const finite = (value: number | undefined): number => value === undefined || !Number.isFinite(value) ? 1 : value
 const keyOf = (rows: ReadonlyMap<string, number>): string => JSON.stringify([...rows])
-const grown = (rows: ReadonlyMap<string, number>, lists: readonly string[]): ReadonlyMap<string, number>[] => lists.map(noun => new Map([...rows].map(([list, most]) => [list, list === noun ? most + 1 : most])))
-const whatKey = (what: Readonly<{ operation: string; outcome: string }> | Readonly<{ lifecycle: string; event: string }>): string => 'operation' in what ? `${what.operation}/${what.outcome}` : `${what.lifecycle}/${what.event}`
-const mapValues = (map: ReadonlyMap<string, unknown>, change: (value: unknown) => unknown): ReadonlyMap<string, unknown> => new Map([...map].map(([key, value]) => [key, change(value)]))
+const whatKey = (what: What): string => 'operation' in what ? `${what.operation}/${what.outcome}` : `${what.lifecycle}/${what.event}`
+const mapValues = (map: ReadonlyMap<string, unknown>, change: (key: string, value: unknown) => unknown): ReadonlyMap<string, unknown> => new Map([...map].map(([key, value]) => [key, change(key, value)]))
 
-function namesIn({ exists, nouns }: State): ReadonlySet<string> {
-	const found = new Set<string>()
-	const look = (value: unknown): void => {
-		if (typeof value === 'string') found.add(value)
-		else if (Array.isArray(value)) value.forEach(look)
-		else if (typeof value === 'object' && value !== null) Object.values(value).forEach(look)
-	}
-	for (const value of [...exists.values(), ...nouns.values()]) look(value)
+/** 狀態裡的每一個名字，都照舊。 */
+function namesIn(names: Names, { exists, nouns, others }: State): Renaming {
+	const found = new Map<string, string>()
+	const look = (noun: string, value: unknown): void => void mapNames(names, noun, value, (key) => {
+		found.set(key, nameOf(key))
+		return undefined
+	})
+	for (const [noun, value] of [...exists, ...nouns, ...[...others].flatMap(([kind, all]) => all.flatMap(one => [[kind, one.name] as const, ...one.nouns]))]) look(noun, value)
 	return found
+}
+
+/** 一個狀態換了名字之後的內容；清單和主體不管順序。 */
+function contentOf(world: ExpressionWorld, values: Names, { exists, nouns, others }: State, names: Renaming): string {
+	const change = (noun: string, value: unknown) => rename(values, noun, value, names)
+	const { exists: here, nouns: own, others: all } = normalise(world, NO_NAMES, { exists: mapValues(exists, change), nouns: mapValues(nouns, change), picked: [], others: new Map([...others].map(([kind, ones]) => [kind, ones.map(one => ({ ...one, name: change(kind, one.name), nouns: mapValues(one.nouns, change) }))])) })
+	return textOf([[...here.values()], [...own.values()], [...all.values()].map(ones => ones.map(one => [one.name, [...one.nouns.values()], [...one.lifecycles.values()]]))])
+}
+
+/** 多放一個的那一次還碰到別的限定時，一起列出來：第三個主體做的事可能是被它擋住的。 */
+function withLimits(answer: ClaimAnswer, more: readonly Limit[]): ClaimAnswer {
+	if (answer.status !== 'holds') return answer
+	const placeOf = (limit: Limit): string => JSON.stringify({ ...limit, most: undefined })
+	const listed = new Set(answer.limits.map(placeOf))
+	return { ...answer, limits: [...answer.limits, ...more.filter(limit => !listed.has(placeOf(limit)))] }
 }
 
 function shown(trace: TransitionTrace<State, Label>, asked: Asked): Trace {

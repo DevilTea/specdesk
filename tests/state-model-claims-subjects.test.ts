@@ -162,13 +162,13 @@ describe('主體從來沒有建立（D570 (8)）', () => {
 	})
 })
 
-describe('別的主體有關係：只放一個不能說成立', () => {
+describe('別的主體有關係：只放一個查不出來，真的放好幾個', () => {
 	it('整個系統的計數', async () => {
 		const spec = [lamp('car'), flag('moving', false, CAR), number('running', 0), make('buy'), ...does('drive', { moving: TRUE, running: plus('running', 1) }, { when: not(yes(n('moving'))) })]
 		const space = await at(spec, { few: { kind: 'invariant', assert: cmp('lte', n('running'), int(1)) }, one: reach(cmp('eq', n('running'), int(1))), both: { kind: 'invariant', assert: any(cmp('lte', n('running'), int(1)), yes(n('moving')), not(yes(n('moving')))) } })
-		expect(space.ask('few')).toMatch(/^undecided .*subjects_too_few/u)
+		expect(space.ask('few')).toBe('fails buy:done drive:done buy:done drive:done')
 		expect(space.ask('one')).toBe('holds buy:done drive:done')
-		expect(space.ask('both')).toMatch(/^undecided .*subjects_too_few/u)
+		expect(space.ask('both')).toBe('holds')
 	})
 
 	it('建立主體順便加一：再建立新的', async () => {
@@ -176,9 +176,9 @@ describe('別的主體有關係：只放一個不能說成立', () => {
 		expect((await at(spec, { c: { kind: 'invariant', assert: cmp('lte', n('made'), int(1)) } })).ask()).toBe('fails addCar:done addCar:done')
 	})
 
-	it('走不到、沒有路也不能說', async () => {
+	it('要有兩個才走得到', async () => {
 		const spec = [lamp('car'), flag('moving', false, CAR), flag('busy'), make('buy'), ...does('drive', { moving: TRUE, busy: TRUE }, { when: not(yes(n('busy'))) }), ...does('halt', { moving: FALSE, busy: FALSE }, { when: yes(n('moving')) })]
 		const space = await at(spec, { stuck: reach(all(yes(n('busy')), not(yes(n('moving'))))) })
-		expect(space.ask('stuck')).toBe('undecided not_found_in_range(car subjects)')
+		expect(space.ask('stuck')).toBe('holds buy:done buy:done drive:done')
 	})
 })
