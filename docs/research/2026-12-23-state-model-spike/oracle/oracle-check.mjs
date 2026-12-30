@@ -4584,6 +4584,26 @@ const free = { size: undefined, only: undefined, subjects: undefined, wide: unde
     say('建立的主體', [Lc('kk', 'i', { i: {} }, perN('p')), ...pick, op('mk', ['p'], ok([], { creates: 'kk', whenExists: 'no' }), no())], inv(not(all(st('kk', 'i'), eq(N('last'), N('p'))))), hard)
     say('放進清單、清空、再挑', [rows, done, ...one('lay', ['p'], ['rows'], all(not(N('done')), not(isIn('rows', N('p')))), { rows: add({ id: N('p') }) }), ...one('del', [], ['rows', 'done'], some('rows'), { rows: remove(), done: L(true) }), ...one('pick', [], ['last'], all(start, N('done')), { last: N('z') }, fr('z'))], claim({ kind: 'absence', for: ['q'], after: hap('lay', 'ok', { p: N('q') }), never: isQ }), 'fails')
   }
+  // (1) 沒有 fresh 也一樣：參數、挑的、for、fixed、主體名字是一般文字，和只有 ab 的那一邊比過或用 with 接起來，就要試 ab
+  // enum 和文字直接比的寫法產品不收（TYPE_MISMATCH），只當通則的檢查；產品裡碰得到的是樣式
+  for (const [how, Y] of [['enum', { type: 'enum', values: ['ab'] }], ['樣式', { type: 'text', pattern: 'ab' }]]) {
+    const hard = how === 'enum' ? 'fails' : 'unfinished', done = noun('done', B, { initial: false, ...sys }), last = noun('last', T, { initial: 'cd', ...sys }), oth = noun('oth', opt(T), { initial: null, ...sys }), rows = noun('rows', list('id', { id: Y }), { initial: [], ...sys }), t = noun('t', T), p = noun('p', Y), q = noun('q', T)
+    const sl = one('sl', ['t'], ['last'], null, { last: N('t') }), put = one('put', ['p'], ['oth'], null, { oth: N('p') }), same = all(pre('oth'), eq(N('last'), N('oth'))), go = (ps, c) => one('go', ps, ['done'], c, { done: L(true) }), never = inv(not(N('done')))
+    const say = (nm, b, want) => tn(`D587 (1) 沒有 fresh，${how}，${nm}`, b, want, free)
+    say('q1 參數各存一處', [t, p, last, oth, ...sl, ...put, inv(not(same))], 'fails'); say('q1 走得到相同', [t, p, last, oth, ...sl, ...put, claim({ kind: 'reachability', assert: same })], 'holds')
+    say('q1 t 是挑的，不是 fresh', [t, p, last, oth, ...one('sl', [], ['last'], null, { last: N('t') }, { choices: [{ noun: 't' }] }), ...put, inv(not(same))], 'fails')
+    say('q2 同一次呼叫的兩個參數相等', [t, p, done, ...go(['t', 'p'], eq(N('t'), N('p'))), never], hard)
+    say('q3 last 在清單裡', [t, p, last, rows, ...sl, ...one('put', ['p'], ['rows'], not(isIn('rows', N('p'))), { rows: add({ id: N('p') }) }), inv(not(isIn('rows', N('last'))))], hard)
+    say('q4 last=q 之後做 put(q)', [t, p, q, last, done, ...sl, ...one('put', ['p'], ['done'], null, { done: L(true) }), claim({ kind: 'absence', for: ['q'], after: eq(N('last'), N('q')), never: hap('put', 'ok', { p: N('q') }) })], 'fails')
+    say('q5 for q，oth=q', [p, q, oth, ...put, claim({ kind: 'invariant', for: ['q'], assert: not(all(pre('oth'), eq(N('oth'), N('q')))) })], 'fails')
+    say('q6 fixed 的 f = p', [noun('f', T, { ...sys, outside: 'fixed' }), p, done, ...go(['p'], eq(N('f'), N('p'))), never], hard)
+    say('q7 主體名字 = p', [noun('acc', T), Lc('ak', 'i', { i: {} }, perN('acc')), p, done, ...go(['acc', 'p'], all(st('ak', 'i'), eq(N('acc'), N('p')))), never], hard)
+  }
+  { // 沒有 fresh，值太多試不完：不能說成立；走得到的例子照樣算數
+    const Y = { type: 'text', maxLength: 2 }, base = [noun('t', T), noun('p', Y), noun('last', T, { initial: 'cdcd', ...sys }), ...one('sl', ['t'], ['last'], null, { last: N('t') })]
+    tn('D587 (1) 沒有 fresh，試不完', [...base, noun('q', T), noun('no', B, { initial: false, ...sys }), noun('done', B, { initial: false, ...sys }), ...one('put', ['p'], ['done'], N('no'), { done: L(true) }), claim({ kind: 'absence', for: ['q'], after: eq(N('last'), N('q')), never: hap('put', 'ok', { p: N('q') }) })], 'unfinished', free)
+    tn('D587 (1) 沒有 fresh，試不完，走得到', [...base, noun('oth', opt(T), { initial: null, ...sys }), ...one('put', ['p'], ['oth'], null, { oth: N('p') }), claim({ kind: 'reachability', assert: all(pre('oth'), eq(N('last'), N('oth'))) })], 'holds', free)
+  }
   { // 值太多試不完：不能說成立
     const Y = { type: 'text', maxLength: 2 }
     tn('D587 (1) 另一邊有限卻試不完', [noun('z', T), noun('p', Y), noun('last', T, { initial: 'cdcd', ...sys }), noun('done', B, { initial: false, ...sys }), ...one('pick', [], ['last'], eq(N('last'), L('cdcd')), { last: N('z') }, fr('z')), ...one('go', ['p'], ['done'], eq(N('p'), N('last')), { done: L(true) }), inv(not(N('done')))], 'unfinished', free)
