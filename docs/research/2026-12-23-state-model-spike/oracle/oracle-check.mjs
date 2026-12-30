@@ -4515,6 +4515,41 @@ const free = { size: undefined, only: undefined, subjects: undefined, wide: unde
     tn(`D587 走到之前一定先存 ${v}，只有比過`, [...base, ...tie], b, free)
     tn(`D587 走到之前一定先存 ${v}，無關`, base, 'holds', free)
   }
+  // 走到 pick 之前一定先用掉一個值：建立主體、挑值有限的、放進清單。每一種都只有 A 這個值，之後 z 挑不到 A
+  //   文字：w 是 A 時走不到，不成立。整數：挑不到靠的是「不同的編號之間不會重複」，要列 ids，直接問 5000 是沒有查完
+  for (const [w, ty, A, CD, kinds] of [['文字', T, 'ab', 'cd', [['enum', { type: 'enum', values: ['ab'] }], ['樣式', { type: 'text', pattern: 'ab' }]]], ['整數', int(1), 5000, 7, [['上下限', int(5000, 5000)]]]]) for (const [how, Y] of kinds) {
+    const base = [noun('z', ty), noun('w', ty), noun('last', ty, { initial: String(CD), ...sys }), noun('hit', B, { initial: false, ...sys }), noun('y', Y), ...one('pick', [], ['last'], N('hit'), { last: N('z') }, fr('z'))], hit = { hit: L(true) }, key = [Lc('kk', 'i', { i: {} }, perN('y'))]
+    const every = claim({ kind: 'reachability', for: ['w'], assert: any(eq(N('last'), N('w')), eq(N('w'), L(CD))) }), back = claim({ kind: 'recoverability', for: ['w'], when: all(N('hit'), eq(N('last'), L(CD))), assert: any(eq(N('last'), N('w')), eq(N('w'), L(CD))) }), just = claim({ kind: 'reachability', assert: eq(N('last'), L(A)) })
+    const ways = {
+      主體: [...key, op('open', ['y'], ok(['hit'], { creates: 'kk', whenExists: 'no' }), no()), eff('open', hit)],
+      挑: one('lay', [], ['hit'], not(N('hit')), hit, fr('y')),
+      清單: [noun('codes', list('id', { id: Y }), { initial: [], ...sys }), ...one('lay', ['y'], ['codes', 'hit'], not(N('hit')), { codes: add({ id: N('y') }), ...hit })],
+    }
+    for (const [by, more] of Object.entries(ways)) {
+      const nm = `D587 先用掉（${w}，${by}，${how}）`, say = (q, c, want) => limit(`${nm}，${q}`, tn(`${nm}，${q}`, [...base, ...more, c], want, free), 'ids', w === '整數')
+      say('每一個 w', every, w === '文字' ? 'fails' : 'holds'); say('直接問', just, w === '文字' ? 'fails' : 'unfinished')
+      if (w === '文字') { say('回得去', back, 'fails'); tn(`${nm}，主張說的主體`, [Lc('who', 'i', { i: {} }, perN('w')), ...base, ...more, claim({ kind: 'reachability', assert: any(eq(N('last'), N('w')), eq(N('w'), L(CD)), not(st('who', 'i'))) })], 'fails', free) }
+    }
+  }
+  { // 兩個值：只用掉一個時，要哪一個都可以先用另一個；兩個都要先用掉就不行
+    const Y = { type: 'enum', values: ['ab', 'ij'] }, base = [noun('z', T), noun('w', T), noun('last', T, { initial: 'cd', ...sys }), noun('h1', B, { initial: false, ...sys }), noun('hit', B, { initial: false, ...sys }), noun('y', Y), Lc('kk', 'i', { i: {} }, perN('y')), ...one('pick', [], ['last'], N('hit'), { last: N('z') }, fr('z')), claim({ kind: 'reachability', for: ['w'], assert: any(eq(N('last'), N('w')), eq(N('w'), L('cd'))) })]
+    const open = (k, set, when) => [op(k, ['y'], ok([set], { creates: 'kk', whenExists: 'no' }), no()), ...(when ? [cond(k, when)] : []), eff(k, { [set]: L(true) })]
+    tn('D587 先用掉兩個值裡的一個', [...base, ...open('o1', 'hit')], 'holds', free)
+    tn('D587 兩個值都先用掉', [...base, ...open('o1', 'h1'), ...open('o2', 'hit', N('h1'))], 'fails', free)
+  }
+  // 主張說的主體由 make 用 fresh 挑的編號建立，之前一定先用掉 A：主體是 A 時永遠建立不了
+  for (const [w, ty, Y, want] of [['文字', T, { type: 'enum', values: ['ab'] }, 'fails'], ['整數', int(1), int(5000, 5000), 'holds']]) {
+    const nm = `D587 先用掉（${w}），再建立主張說的主體`
+    limit(nm, tn(nm, [noun('car', ty), noun('y', Y), noun('hit', B, { initial: false, ...sys }), Lc('kk', 'i', { i: {} }, perN('car')), ...one('lay', [], ['hit'], not(N('hit')), { hit: L(true) }, fr('y')), op('make', [], ok([], { creates: 'kk', ...fr('car') }), no()), cond('make', N('hit')), claim({ kind: 'reachability', assert: st('kk', 'i') })], want, free), 'ids', w === '整數')
+  }
+  // 整數：先放進和 last 無關的清單，也靠「不同的編號之間不會重複」
+  limit('D587 先放進無關的清單', tn('D587 先放進無關的清單', [i, lastI, far({ initial: [] }), noun('hit', B, { initial: false, ...sys }), ...one('lay', [], ['far', 'hit'], not(N('hit')), { far: add({ id: L(5000) }), hit: L(true) }), ...one('pick', [], ['last'], all(N('hit'), not(pre('last'))), { last: N('i') }, fr('i')), reach5([])], 'unfinished', free), 'ids', true)
+  // (11) n 最多 100，值從別的地方流進來：m 沒有寫起始值，另一個操作把它設成 3；清單裡改既有的那一筆，再加總存進 n。101 裝不下，之後不知道
+  {
+    const n = noun('n', int(0, 100), { initial: '0', ...sys }), ge = inv(o('gte', N('n'), L(0)))
+    tn('D587 m 沒寫起始值，別的操作設成 3', [n, noun('m', int(0), sys), op('b', [], ok(['n'])), eff('b', { n: N('m') }), op('a', [], ok(['m'])), eff('a', { m: L(3) }), ge], 'unfinished', free)
+    tn('D587 改既有的那一筆，再加總', [n, noun('q', int(0)), noun('l', list('id', { id: { type: 'enum', values: ['A'] }, k: int(0) }), { initial: [{ id: 'A', k: '0' }], ...sys }), op('a', ['q'], ok(['l'])), eff('a', { l: { edit: { change: { as: 'r', set: { k: N('q') } } } } }), op('b', [], ok(['n'])), eff('b', { n: { op: 'sum', list: 'l', as: 'r', of: F('k') } }), ge], 'unfinished', free)
+  }
   // (6) 寫進單一名詞不算用掉
   limit('D587 存進單一名詞不算占住', tn('D587 存進單一名詞不算占住', [i, p, lastI, ...pickI, noun('memo', int(1), { initial: '1', ...sys }), ...one('note', ['p'], ['memo'], null, { memo: N('p') }), to], 'holds', free), 'ids', false)
 

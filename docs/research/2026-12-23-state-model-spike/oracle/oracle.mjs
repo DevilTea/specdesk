@@ -1794,23 +1794,29 @@ class Model extends Shape {
     }
   }
   // fresh 挑的文字要避開的值，寫法不同也照字面比（§5.1「這次用掉的」，D587 (1)）。有差別的時候：挑的值有地方拿去比，而且主張是 recoverability、reachability，或有 choices 的限制。
+  // 走到挑之前一定先用掉的也算：別的相關操作建立的主體、用 fresh 挑的，和存進有關的名詞的。
   // values：enum 那一邊的值，要試進文字裡；sigs：要一起分類的文字寫法，才準備得到兩邊都裝得下的名字。short：有限卻多到列不完
   freshMeets() {
     const out = { values: new Set(), sigs: [], short: false }, claim = this.cfg.claim
     if (!claim || this.cfg.replay) return out
-    const see = (t, sigs) => { t = this.base(t); if (t?.type === 'enum') { for (const v of t.values) out.values.add(v); if (t.more !== undefined) out.short = true } else if (this.freshKind(t) === 'text') sigs.add(t.sig ?? '') }
+    const see = (t, sigs, far = false) => { t = this.base(t); if (t?.type === 'enum') { for (const v of t.values) out.values.add(v); if (t.more !== undefined && !(far && claim.kind === 'reachability')) out.short = true } // far：先用掉的，超過 64 個值時總有別的可以先用，reachability 不會因此走不到
+      else if (this.freshKind(t) === 'text') sigs.add(t.sig ?? '') }
     for (const m of this.info.values()) if (this.rel?.ops.has(m.key)) for (const x of this.openPicks(claim, m, true)) if (this.freshKind(this.nounType(x)) === 'text' && this.compared(claim, x)) {
       const sigs = new Set(), tight = m.outcomes.some(o => (o.choices ?? []).some(c => c.noun === x) && m.exprs.some(e => e.at === o.key)), read = this.readParams(m, claim, n => this.storedSet.has(n))
       see(this.nounType(x), sigs)
-      for (const p of m.params) if (tight || read.has(p) || this.kinds.has(`N:${p}`)) see(this.nounType(p), sigs)
+      for (const n of claim.for ?? []) if (this.base(this.nounType(n))?.type === 'enum') see(this.nounType(n), sigs) // 問的那個值要挑得到
+      for (const p of m.params) if (tight || read.has(p) || this.kinds.has(`N:${p}`) || this.howMany(p) === 1) see(this.nounType(p), sigs) // 只有一個值的，沒有地方讀也換不了別的
       for (const o of m.outcomes) if ((o.choices ?? []).some(c => c.noun === x)) for (const c of o.choices) see(this.nounType(c.noun), sigs)
       for (const k of this.stored) { const t = this.nounType(k); if (t.type === 'list' && t.identity && this.relevant(k)) see(t.fields[t.identity], sigs) }
-      for (const q of this.kinds.values()) if (q.type === 'N' && q.made && this.rel.kinds.has(q.id)) see(this.nounType(q.key), sigs)
+      for (const q of this.kinds.values()) if (q.type === 'N' && q.made && (this.rel.kinds.has(q.id) || this.rel.hosts.has(q.id))) see(this.nounType(q.key), sigs, !this.rel.kinds.has(q.id))
+      for (const k of this.rel.ops) for (const o of this.info.get(k)?.outcomes ?? []) for (const c of o.choices ?? []) if (c.fresh && c.noun !== x && this.freshKind(this.nounType(c.noun)) === 'text') see(this.nounType(c.noun), sigs, true)
+      for (const s of this.kin(claim, x)) if (this.rel.nouns.has(slotNoun(s))) for (const from of this.flowSlots.get(this.flow.get(s)) ?? []) see(this.slotType(from), sigs, true)
       for (const n of this.nouns.values()) if (Array.isArray(n.initial)) { const t = this.type(n.type); if (t.identity && this.base(t.fields[t.identity])?.type === 'enum') for (const r of n.initial) out.values.add(r[t.identity]) }
       if (sigs.size > 1) out.sigs.push(sigs)
     }
     return out
   }
+  slotType(s) { return s[0] === 'n' ? this.nounType(s.slice(2)) : this.type(this.nounType(slotNoun(s))?.fields?.[s.slice(s.lastIndexOf('/') + 1)]) }
   fixedName(v) { return this.litSet.has(v) || this.bounded.has(v) }
   // 文字有好幾種寫法時（D564 (4)(5)）：值會從一個流到另一個的（§1.1 的三種關係）放在一起分類，看合其中哪幾種。
   // 每一種都合的那一類用不完時，準備 n 個，其他類各一個：存進裝不下的名詞會不合型別，除了那一步都一樣。那一類有限時，用不完的每一類都準備 n 個。
@@ -2809,9 +2815,18 @@ class Model extends Shape {
     // 用不完的整數 fresh 挑的那幾組（§1.1 的三種關係連成的組）
     const open = new Set([...this.info.values()].filter(m => c.ops.has(m.key)).flatMap(m => m.outcomes).flatMap(o => o.choices ?? []).filter(h => h.fresh && this.base(this.nounType(h.noun))?.type === 'integer' && !this.runsOut(h.noun)).map(h => this.flowN(h.noun)))
     if (!open.size) return this._mix = false
-    // 和挑的編號有關、值卻不會從一個流到另一個的名詞也放進來時（D587 (13)）：挑的編號拿去比相等，fresh 避開那個名詞現在的值，靠的就是這個前提。不會變、又寫了起始值的，照下面的寫死的數看
-    const leans = new Set()
-    for (const k of c.ops) if (this.info.has(k)) for (const x of this.openPicks(claim, this.info.get(k), true)) if (open.has(this.flowN(x)) && this.compared(claim, x) && this.kin(claim, x).some(s => c.nouns.has(slotNoun(s)) && (this.changed.has(slotNoun(s)) || !has(this.nouns.get(slotNoun(s)), 'initial')) && this.flow.get(s) !== this.flowN(x))) leans.add(this.flowN(x))
+    // 挑的編號要避開、值卻不會從一個流到另一個的數：別的 fresh 挑的、建立的主體的名字、這次的參數、清單的識別欄位、有關的名詞現在的值（D587 (13)）。
+    // 挑的編號的值有地方拿去比時，避開它們靠的就是這個前提。不會變、又寫了起始值的，照下面的寫死的數看
+    const leans = new Set(), asks = new Set(), ops = [...this.info.values()].filter(m => c.ops.has(m.key)), whole = s => this.base(this.slotType(s))?.type === 'integer'
+    const varies = s => c.nouns.has(slotNoun(s)) && (this.changed.has(slotNoun(s)) || !has(this.nouns.get(slotNoun(s)), 'initial'))
+    const used = new Set([...ops.flatMap(m => m.outcomes).flatMap(o => [...(o.choices ?? []).filter(q => q.fresh).map(q => `n:${q.noun}`), ...(k => k?.[0] === 'N' ? [`n:${k.slice(2)}`] : [])(o.creates && this.kindOfLc(o.creates))]), ...[...this.idSlots].filter(varies)].filter(whole).map(s => this.flow.get(s)))
+    for (const m of ops) for (const o of m.outcomes) for (const { noun: x, fresh } of o.choices ?? []) {
+      const g = this.flowN(x)
+      if (!fresh || !open.has(g)) continue
+      if (this.about(claim).includes(`N:${x}`)) asks.add(g) // 主張說的主體就是用它指出來的：問的是某一個
+      const read = this.readParams(m, claim, n => c.nouns.has(n)), near = [...m.params.filter(p => read.has(p) || this.howMany(p) === 1), ...o.choices.map(q => q.noun)].map(n => `n:${n}`)
+      if ([...used].some(r => r !== g) || [...near, ...this.kin(claim, x).filter(varies)].some(s => whole(s) && this.flow.get(s) !== g)) leans.add(g)
+    }
     const find = x => { while (up.get(x) !== x) x = up.get(x); return x }
     // 一個運算式的值可能直接來自哪些位置、哪些固定的數；算出來的沒有來源
     const ends = (x, al, hide, inClaim, d = 0) => {
@@ -2833,15 +2848,18 @@ class Model extends Shape {
     }
     const see = (x, al, hide, inClaim) => this.visit(x, al, (y, a) => {
       if (y.op === 'eq' || y.op === 'neq') link(y.args.flatMap(z => ends(z, a, hide, inClaim)))
+      if (y.op && !['all', 'any', 'not', 'if', 'isPresent', 'exists', 'forall', 'count', 'coalesce'].includes(y.op)) for (const e of [...y.args ?? [], ...(y.of && typeof y.of === 'object' ? [y.of] : [])].flatMap(z => ends(z, y.as === undefined ? a : { ...a, [y.as]: y.list }, hide, inClaim))) if (typeof e === 'string' && !e.startsWith('for:')) asks.add(this.flow.get(e)) // 問的是值，不只是有沒有
       if (y.happens) for (const [k, z] of Object.entries(y.happens.with ?? {})) link([`n:${k}`, ...ends(z, a, hide, inClaim)])
     }, hide)
     for (const k of CLAIM_PARTS) if (claim[k]) see(claim[k], {}, null, true)
     for (const m of this.info.values()) if (c.ops.has(m.key)) for (const e of m.exprs) if (e.set === undefined || c.nouns.has(e.set)) {
       see(e.x, e.al, e.hide, false)
       const from = e.cells ? ends(e.x, e.al, e.hide, false) : []
+      for (const s of from) if (typeof s === 'string' && e.cells.flat().some(v => v !== null && v !== '-')) asks.add(this.flow.get(s))
       if (from.length) link([...from, ...e.cells.flat().filter(v => typeof v === 'string' && /^-?\d+$/.test(v)).map(Number)])
     }
     for (const e of this.envs) if (c.lcs.has(e.lc)) for (const x of e.exprs) see(x, {}, null, false)
+    if ([...asks].some(g => leans.has(g))) return this._mix = true
     const chains = new Map()
     for (const e of up.keys()) { const r = find(e); if (!chains.has(r)) chains.set(r, []); chains.get(r).push(e) }
     const isInt = e => { const i = e.lastIndexOf('/'), t = e[0] === 'n' ? this.nounType(e.slice(2)) : this.type(this.nounType(e.slice(2, i))?.fields?.[e.slice(i + 1)]); return this.base(t)?.type === 'integer' }
@@ -2877,7 +2895,7 @@ class Model extends Shape {
     else if (t !== 'integer') for (const v of g.lits) s.add(t === 'instant' && this.dateIdx.has(v) ? data.dates[this.dateIdx.get(v)] : v) // 規格裡寫出來、跟它有關的
     // 現在的值：文字和整數只避開清單的識別欄位、由操作建立的主體的名字，和有關的名詞、欄位的；其他型別看同一組
     const kin = this.near.get(`n:${key}`)
-    this.eachValue(data, (h, v, start, slot, made) => { if (start) return; if (t === 'text' ? typeof v === 'string' && (made || this.idSlots.has(slot) || this.near.get(slot) === kin) : h === g && !this.openInt(key)) s.add(v); if (h?.id1 && (made || this.idSlots.has(slot) || h === g)) num(v) })
+    this.eachValue(data, (h, v, start, slot, made) => { if (start) return; if (t === 'text' ? typeof v === 'string' && (made || this.idSlots.has(slot) || this.near.get(slot) === kin) : h === g && !this.openInt(key)) s.add(v); if (made || this.idSlots.has(slot) || h === g) num(v) })
     for (const p of m.params) {
       const b = this.base(this.nounType(p))?.type
       if (this.groupN(p) === g || (t === 'instant' && b === t) || (t === 'text' && this.freshKind(this.nounType(p)) === 'text')) s.add(params[p])
