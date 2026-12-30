@@ -25,6 +25,5 @@ Not driven: conflicts, retargeting, abandoning, merging once checks are done, un
 ## Gotchas
 
 - Reading mode hides met checklist items and the merged commit. Wait on `[data-change-set-state="approvals-met"]`, and switch with `[data-spec-mode="author"]` to read the commit.
-- On an initialization change set, Reading mode keeps saying "Checking what is still missing…" and shows errors for review threads and impact, because the server refuses those reads until a Workspace exists. The merge still works.
 - Any write makes earlier approvals void. Approve last.
 - Role names are data in Chinese (專案管理, 專案設定), whatever the interface language.
