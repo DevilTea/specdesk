@@ -15,7 +15,7 @@ export const placeKey = (place: Place): string => [place.noun, ...place.fields].
 /** 讀欄位的一步。整筆存進另一種型別時欄位的 ID 不同，用 `key` 對（17 §1.1「同名的欄位各自連」）。 */
 export type Step = Readonly<{ id: string; key: string | undefined }>
 const stepOf = (world: ExpressionWorld, id: string): Step => ({ id, key: world.fieldOf(id)?.key })
-const stepsOf = (world: ExpressionWorld, value: unknown): readonly Step[] => (Array.isArray(value) ? value : []).filter(step => typeof step === 'string').map(step => stepOf(world, step))
+export const stepsOf = (world: ExpressionWorld, value: unknown): readonly Step[] => (Array.isArray(value) ? value : []).filter(step => typeof step === 'string').map(step => stepOf(world, step))
 
 export const nounPlace = (world: ExpressionWorld, noun: string): Place => ({ noun, fields: [], type: world.noun(noun)?.type })
 
@@ -28,8 +28,8 @@ export function placeField(world: ExpressionWorld, place: Place, step: Step): Pl
 	return field && { noun: place.noun, fields: [...place.fields, field.id], type: field.type }
 }
 
-/** 遇到不是原封不動搬過來的部分：算出來的運算式（和它讀得到的那一筆）。 */
-export type Computed = (value: unknown, items: Item | undefined) => void
+/** 遇到不是原封不動搬過來的部分：算出來或寫死的運算式（和它讀得到的那一筆），或決定用哪一支的條件（`condition`）。 */
+export type Computed = (value: unknown, items: Item | undefined, condition?: true) => void
 
 /** 逐筆求值時讀得到的一筆：`read` 給這一筆的一個欄位（走幾步）是哪些地方的值。 */
 export type Item = Readonly<{ as: unknown; read: (steps: readonly Step[], computed?: Computed) => readonly Place[]; outer: Item | undefined }>
@@ -90,7 +90,7 @@ export function origins(world: ExpressionWorld, value: unknown, items: Item | un
 	}
 	switch (value.op) {
 		case 'if':
-			onComputed?.(value.condition, items)
+			onComputed?.(value.condition, items, true)
 			return [value.then, value.else].flatMap(branch => origins(world, branch, items, into, seen, onComputed))
 		case 'coalesce':
 		case 'min':

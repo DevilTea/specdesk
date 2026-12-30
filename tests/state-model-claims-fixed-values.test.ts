@@ -153,3 +153,131 @@ describe('`fresh` 要避開的', () => {
 		for (const key of ['reached', 'back']) expect(space.ask(key)).toBe('fails')
 	})
 })
+
+describe('整筆拿來比', () => {
+	const YY = lit('text', 'yy')
+	const XX = lit('text', 'xx')
+	const PAIR = { type: 'record', fields: [field('a', TEXT), field('b', TEXT)] }
+	const start = { a: 'zz', b: 'zz' }
+	const want: Json = { record: { a: YY, b: XX } }
+	const pair = (key: string) => noun(key, PAIR, { ...SYSTEM, initial: start })
+	const record = (expression: Json, type: Json = { noun: 'r' }) => rule('tmp:whole', { expression: { formulas: { d: { type, expression } } } })
+	/** 兩個名詞各自寫的 `record` 是不同的型別（D504），比不了；同一個形狀放在各自的 `inner` 裡。 */
+	const WRAP = { type: 'record', fields: [field('inner', { noun: 'shape' })] }
+	const wrapped = (key: string, extra: Json = { ...SYSTEM, initial: { inner: start } }) => noun(key, WRAP, extra)
+	const inner = (key: string) => ({ noun: key, follow: ['inner'] })
+	const putInner = [noun('p', TEXT), noun('shape', PAIR), wrapped('r'), ...does('put', { r: { record: { inner: { record: { a: n('p'), b: XX } } } } }, { params: ['p'] })]
+	/** `p` 存進 `r.a`。 */
+	const put = [noun('p', TEXT), pair('r'), ...does('put', { r: { record: { a: n('p'), b: XX } } }, { params: ['p'] })]
+	const same = (left: Json, right: Json) => cmp('eq', left, right)
+
+	const cases: Readonly<Record<string, () => readonly SemanticOperation[]>> = {
+		'寫死的 `record`': () => [...put, ...mark(same(n('r'), want), [])],
+		寫在左邊: () => [...put, ...mark(same(want, n('r')), [])],
+		'不是不等於': () => [...put, ...mark(not(cmp('neq', n('r'), want)), [])],
+		公式: () => [...put, record(want), ...mark(same(n('r'), { formula: 'd' }), [])],
+		definedBy: () => [...putInner, record({ record: { inner: want } }, { noun: 'dn' }), wrapped('dn', { definedBy: { formula: 'd' } }), ...mark(same(inner('r'), inner('dn')), [])],
+		'公式的其中一支': () => [...put, flag('h'), ...does('turn', { h: TRUE }), record({ op: 'if', condition: yes(n('h')), then: want, else: n('r') }), ...mark(all(yes(n('h')), same(n('r'), { formula: 'd' })), [])],
+		兩邊都是公式: () => [...put, rule('tmp:whole', { expression: { formulas: { d: { type: { noun: 'r' }, expression: want }, e: { type: { noun: 'r' }, expression: n('r') } } } }), ...mark(same({ formula: 'e' }, { formula: 'd' }), [])],
+		'兩邊都是 `if`': () => [...put, flag('h'), ...does('turn', { h: TRUE }), record(want), ...mark(all(yes(n('h')), same({ op: 'if', condition: yes(n('h')), then: n('r'), else: { formula: 'd' } }, { op: 'if', condition: yes(n('h')), then: { formula: 'd' }, else: n('r') })), [])],
+		由存下來的名詞組成: () => [...put, noun('k', TEXT, { ...SYSTEM, initial: 'zz' }), ...does('keep', { k: YY }), ...mark(all(same(n('r'), { record: { a: n('k'), b: XX } }), same(n('k'), YY)), [])],
+		和另一筆存下來的比: () => [...putInner, wrapped('s'), ...does('fill', { s: { record: { inner: want } } }), ...mark(all(same(inner('r'), inner('s')), cmp('neq', { noun: 's', follow: ['inner', 'a'] }, lit('text', 'zz'))), [])],
+	}
+	it.each(Object.entries(cases))('%s', async (_, spec) => reached(spec()))
+
+	it('主張裡整筆比', async () => {
+		const space = await at(put, { never: { kind: 'invariant', assert: not(same(n('r'), want)) }, some: { kind: 'reachability', assert: same(n('r'), want) } })
+		expect(space.ask('never')).toBe('fails put(p=yy):done')
+		expect(space.ask('some')).toMatch(/^holds /u)
+	})
+
+	it('`record` 裡的 `record`，整筆比或只比裡面那一筆', async () => {
+		const DEEP = { type: 'record', fields: [field('inner', PAIR), field('c', TEXT)] }
+		const deep = [noun('p', TEXT), noun('r', DEEP, { ...SYSTEM, initial: { inner: start, c: 'zz' } }), ...does('put', { r: { record: { inner: { record: { a: n('p'), b: XX } }, c: XX } } }, { params: ['p'] })]
+		await reached([...deep, ...mark(same(n('r'), { record: { inner: want, c: XX } }), [])])
+		await reached([...deep, ...mark(same({ noun: 'r', follow: ['inner'] }, want), [])])
+	})
+
+	it('選填的欄位：有值、沒有值都試', async () => {
+		const LOOSE = { type: 'record', fields: [field('a', TEXT), field('b', { ...TEXT, optional: true })] }
+		const loose = [noun('p', { ...TEXT, optional: true }), noun('r', LOOSE, { ...SYSTEM, initial: { a: 'zz', b: 'zz' } }), ...does('put', { r: { record: { a: YY, b: n('p') } } }, { params: ['p'] })]
+		await reached([...loose, ...mark(same(n('r'), { record: { a: YY, b: XX } }), [])])
+		await reached([...loose, ...mark(same(n('r'), { record: { a: YY } }), [])])
+	})
+
+	it('清單每一筆裡的 `record`', async () => {
+		const rows = noun('ls', { type: 'list', identity: 'id', fields: [field('id', ID), field('v', PAIR)] }, { ...SYSTEM, initial: [] })
+		await reached([noun('p', TEXT), rows, ...does('add', { ls: { edit: { add: [{ record: { id: int(1), v: { record: { a: n('p'), b: XX } } } }] } } }, single), ...mark(exists(same({ field: 'v', of: 'x' }, want)), [])])
+	})
+
+	it('整份清單', async () => {
+		const LIST = { type: 'list', identity: 'id', fields: [field('id', TEXT)] }
+		const rows = (key: string) => noun(key, LIST, { ...SYSTEM, initial: [] })
+		const copied = rule('tmp:whole', { expression: { formulas: { d: { type: { noun: 'ls' }, expression: { op: 'collect', list: 'kept', as: 'k', of: { record: { id: { field: 'id', of: 'k' } } } } } } } })
+		const fixed = rule('tmp:fixed', { expression: { formulas: { e: { type: { noun: 'ls' }, expression: { op: 'collect', list: 'kept', as: 'k', of: { record: { id: YY } } } } } } })
+		const other = [rows('kept'), noun('o', TEXT), ...does('other', { kept: { edit: { add: [{ record: { id: n('o') } }] } } }, { params: ['o'], when: cmp('eq', { op: 'count', list: 'kept', as: 'x' }, int(0)) })]
+		await reached([noun('p', TEXT), rows('ls'), ...other, fixed, ...does('add', row(n('p')), single), ...mark(all(same(n('ls'), { formula: 'e' }), cmp('gt', { op: 'count', list: 'kept', as: 'x' }, int(0))), [])])
+		await reached([noun('p', TEXT), rows('ls'), copied, rows('kept'), ...does('add', row(n('p')), single), ...does('keep', { kept: { edit: { add: [{ record: { id: YY } }] } } }, { when: cmp('eq', { op: 'count', list: 'kept', as: 'x' }, int(0)) }), ...mark(all(same(n('ls'), { formula: 'd' }), cmp('gt', { op: 'count', list: 'kept', as: 'x' }, int(0))), [])])
+	})
+
+	it('整數的識別值放在欄位裡', async () => {
+		const NUMBERED = { type: 'record', fields: [field('no', ID), field('b', TEXT)] }
+		await reached([noun('p', ID), list(ID), ...does('add', row(n('p')), single), noun('r', NUMBERED, { ...SYSTEM, initial: { no: '1', b: 'zz' } }), ...does('put', { r: { record: { no: n('p'), b: XX } } }, { params: ['p'], when: exists(cmp('eq', { field: 'id', of: 'x' }, n('p'))) }), ...mark(same(n('r'), { record: { no: int(5), b: XX } }), [])])
+	})
+
+	it('欄位是用存下來的數算的：不說成立', async () => {
+		const NUMBERED = { type: 'record', fields: [field('no', ID), field('b', TEXT)] }
+		const space = await at([noun('p', ID), list(ID), ...does('add', row(n('p')), single), noun('k', ID, { ...SYSTEM, initial: '1' }), ...does('keep', { k: int(5000) }), noun('r', NUMBERED, { ...SYSTEM, initial: { no: '1', b: 'zz' } }), ...does('put', { r: { record: { no: n('p'), b: XX } } }, { params: ['p'], when: exists(cmp('eq', { field: 'id', of: 'x' }, n('p'))) }), ...mark(all(cmp('eq', n('k'), int(5000)), same(n('r'), { record: { no: cmp('add', n('k'), int(1)), b: XX } })), [])], { never: { kind: 'invariant', assert: not(G) }, some: { kind: 'reachability', assert: G } })
+		expect(space.ask('never')).toMatch(/^(fails|undecided) /u)
+		expect(space.ask('some')).toMatch(/^(holds|undecided) /u)
+	})
+
+	it('當成參數的 `record` 不知道是什麼：沒有查完', async () => {
+		const space = await at([noun('p', PAIR), ...mark(same(n('p'), want))], { never: { kind: 'invariant', assert: not(G) }, some: { kind: 'reachability', assert: G } })
+		for (const key of ['never', 'some']) expect(space.ask(key)).toMatch(/^undecided /u)
+	})
+
+	it('`fresh` 只避開同一個欄位的', async () => {
+		const spec = [noun('z', TEXT), noun('q', TEXT), pair('r'), flag('h'), ...does('turn', { h: TRUE }), ...does('pick', { r: { op: 'if', condition: yes(n('h')), then: { record: { a: n('z'), b: XX } }, else: n('r') } }, { extra: { choices: [{ noun: 'z', fresh: true }] } }), ...mark(same(n('r'), want), [])]
+		const but = (...values: readonly string[]) => ({ kind: 'reachability', for: ['q'], assert: { op: 'any', args: [cmp('eq', { noun: 'r', follow: ['a'] }, n('q')), ...values.map(value => cmp('eq', n('q'), lit('text', value)))] } })
+		const space = await at(spec, { never: { kind: 'invariant', assert: not(G) }, all: but(), but: but('yy') })
+		expect(space.ask('never')).toBe('holds')
+		// `yy` 挑不到；`xx` 寫在別的欄位，挑得到。
+		expect(space.ask('all')).toBe('fails')
+		expect(space.ask('but')).toMatch(/^holds/u)
+	})
+})
+
+describe('整數的識別值和算得出來的固定的數', () => {
+	const spec = (value: Json, extra: readonly SemanticOperation[] = []) => [noun('p', ID), list(ID), ...extra, ...does('add', row(n('p')), single), ...mark(exists(cmp('eq', { field: 'id', of: 'x' }, value)), [])]
+	const DECIMAL = { type: 'decimal', scale: 1 }
+	const turn = [flag('h'), ...does('turn', { h: TRUE })]
+	const sum = cmp('add', int(2000), int(3000))
+	const cases: Readonly<Record<string, readonly SemanticOperation[]>> = {
+		小數: spec(lit('decimal', '5.0')),
+		決策表的小數輸出: spec(OUT, [...turn, table(DECIMAL, '5.0', '6.5')]),
+		相加: spec(sum),
+		相減再相乘: spec(cmp('mul', cmp('sub', int(90), int(20)), int(30))),
+		寫在公式裡: spec({ formula: 'd' }, [formulas(ID, ['d', cmp('add', { formula: 'e' }, int(3000))], ['e', int(2000)])]),
+		其中一支: spec({ op: 'if', condition: yes(n('h')), then: sum, else: int(1) }, turn),
+		'輸出再加': spec(cmp('add', OUT, int(4000)), [...turn, table(ID, '5', '6')]),
+		除: spec({ op: 'div', args: [int(9001), int(2)], scale: 0, rounding: 'half-up' }),
+		進位: spec({ op: 'round', arg: lit('decimal', '4999.5'), scale: 0, rounding: 'ceiling' }),
+		'在 `in` 裡': [noun('p', ID), list(ID), ...does('add', row(n('p')), single), ...mark(exists({ op: 'in', args: [{ field: 'id', of: 'x' }, [sum]] }), [])],
+	}
+	it.each(Object.entries(cases))('%s', async (_, operations) => reached(operations))
+
+	it('可能的數太多、沒有全部列出來：不說成立', async () => {
+		// 每一支各兩種，加起來有 2,048 種；`h` 成立時是 5,000。
+		const total = Array.from({ length: 11 }, (_, index) => index).reduce<Json>((sum, index) => cmp('add', sum, { op: 'if', condition: yes(n('h')), then: int(2 ** index), else: int(0) }), int(5000 - 2047))
+		const space = await at([noun('p', ID), list(ID), ...turn, ...does('add', row(n('p')), single), ...mark(all(yes(n('h')), exists(cmp('eq', { field: 'id', of: 'x' }, total))), [])], { never: { kind: 'invariant', assert: not(G) }, some: { kind: 'reachability', assert: G } })
+		expect(space.ask('never')).toMatch(/^(fails|undecided) /u)
+		expect(space.ask('some')).toMatch(/^(holds|undecided) /u)
+	})
+
+	it('換不成整數的不會相等', async () => {
+		const space = await at(spec(lit('decimal', '5.5')), { never: { kind: 'invariant', assert: not(G) } })
+		expect(space.ask('never')).toBe('holds')
+		expect(space.limits('never')).toEqual(['names_apart'])
+	})
+})

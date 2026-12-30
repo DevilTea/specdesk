@@ -213,8 +213,54 @@ describe('被擋的一步會翻面，但是同一個方向看過了（D584 (1)�
 		expect(answer).toContain('outcome_undecided(inc)')
 	})
 
-	it('`recoverability`：做完就永遠回不去的那一步被擋住時看不到（strictness 第 55 列）', async () => {
-		// `bad` 要 `m` 是 `w` 的兩倍才做得到，做完 `m` 超出檢查的範圍，`lost` 再也不會變回來。
+	describe('`recoverability`：做完就永遠回不去的那一步被擋住時，放大一次找反例（D585 (3)）', () => {
+		const BACK = not(yes(n('lost')))
+		const rows = (key: string) => noun(key, { type: 'list', fields: [field('x', NUMBER)] }, { initial: [], ...SYSTEM })
+		const size = (key: string): Json => ({ op: 'count', list: key, as: 'r' })
+		const put = (key: string): Json => ({ [key]: { edit: { add: [{ record: { x: int(1) } }] } } })
+		/** 滿 2 筆時 `bad` 加第 3 筆，之後什麼都做不到。 */
+		const fill = (key: string) => does(`fill${key}`, put(key), { when: cmp('lt', size(key), int(2)) })
+		const trap = (key: string, change: Json = {}, when: readonly Json[] = []) => does('bad', { lost: TRUE, ...put(key), ...change }, { when: all(cmp('eq', size(key), int(2)), ...when) })
+
+		it('擋住的是清單', async () => {
+			expect(await ask([rows('ls'), flag('lost'), ...fill('ls'), ...trap('ls')], BACK, 'recoverability')).toBe('fails fillls:done fillls:done bad:done')
+		})
+
+		it('擋住的是數字', async () => {
+			const spec = [number('m', 0), number('w', 0), flag('lost'), ...does('minc', { m: plus('m', 1) }, { when: cmp('lt', n('m'), plus('w', n('w'))) }), ...does('winc', { w: plus('w', 1) }, { when: cmp('lt', n('w'), int(1)) }), ...does('bad', { lost: TRUE, m: plus('m', 1) }, { when: all(cmp('eq', n('w'), int(1)), cmp('eq', n('m'), plus('w', n('w')))) })]
+			expect(await ask(spec, BACK, 'recoverability')).toBe('fails winc:done minc:done minc:done bad:done')
+		})
+
+		it('同一步被兩份清單擋住時一起放大；不同步的還是有限定，照原本的答案', async () => {
+			const both = [rows('ls'), rows('other'), flag('lost'), ...fill('ls'), ...fill('other'), ...trap('ls', put('other'), [cmp('eq', size('other'), int(2))])]
+			expect(await ask(both, BACK, 'recoverability')).toMatch(/^fails (fill\w+:done ){4}bad:done$/u)
+			// `ls` 放大之後 `more` 照樣被 `other` 擋住，沒有確定的反例（strictness 第 55 列）。
+			const more = does('more', put('other'), { when: cmp('lt', size('other'), int(3)) })
+			const bad = trap('ls', {}, [cmp('gte', size('other'), int(0))])
+			const space = await claimSpace(cleanup, [rows('other'), rows('ls'), flag('lost'), ...more, ...fill('ls'), ...bad], { c: { kind: 'recoverability', assert: BACK } })
+			expect(space.ask()).toBe('holds')
+			expect([...space.limits()].sort()).toEqual(['ls<=2', 'other<=2'])
+		})
+
+		it('做完回得去的，照原本的答案和限定', async () => {
+			const space = await claimSpace(cleanup, [rows('ls'), flag('lost'), ...fill('ls'), ...trap('ls'), ...does('fix', { lost: FALSE }, { when: yes(n('lost')) })], { c: { kind: 'recoverability', assert: BACK } })
+			expect(space.ask()).toBe('holds')
+			expect(space.limits()).toEqual(['ls<=2'])
+		})
+
+		it('用完上限：照原本的答案', async () => {
+			// 每多一個旗標，狀態多一倍：第一次走得完，放大之後超過 5,000 個。
+			const flags = Array.from({ length: 11 }, (_, index) => `f${index}`)
+			const spec = [rows('ls'), flag('lost'), ...fill('ls'), ...trap('ls'), ...flags.flatMap(key => [flag(key), ...does(`do${key}`, { [key]: TRUE })])]
+			const space = await claimSpace(cleanup, spec, { c: { kind: 'recoverability', assert: any(BACK, not(all(...flags.map(key => yes(n(key)))))) } })
+			expect(space.ask()).toBe('holds')
+			expect(space.limits()).toEqual(['ls<=2'])
+			expect(space.answer('c').states).toBeGreaterThan(3 * 2 ** 11)
+		})
+	})
+
+	it('`recoverability`：放大之後還是有限定的，不是確定的反例，照原本的答案（strictness 第 55 列）', async () => {
+		// `minc` 沒有上限，放大幾次都會被擋。`bad` 要 `m` 是 `w` 的兩倍才做得到，做完 `m` 超出檢查的範圍，`lost` 再也不會變回來。
 		const stuck = [number('m', 0), number('w', 0), flag('lost'), ...does('minc', { m: plus('m', 1) }), ...does('winc', { w: plus('w', 1) }, { when: cmp('lt', n('w'), int(1)) }), ...does('bad', { lost: TRUE, m: plus('m', 1) }, { when: all(cmp('eq', n('w'), int(1)), cmp('eq', n('m'), plus('w', n('w')))) })]
 		expect(await ask(stuck, not(yes(n('lost'))), 'recoverability')).toBe('holds')
 		expect(await ask(stuck, not(yes(n('lost'))))).toMatch(/^fails /u)

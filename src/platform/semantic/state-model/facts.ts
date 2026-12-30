@@ -1,5 +1,5 @@
 import { isRecord } from '../../../domain/validation'
-import { claimConditions, claimSubjects, happensWith, isHappens, type ClaimCondition, type RuleClaim } from '../claim-format'
+import { claimConditions, claimReferences, claimSubjects, happensWith, isHappens, type ClaimCondition, type RuleClaim } from '../claim-format'
 import { literalOf } from '../choice-terms'
 import { cellConditions, isDecimalString, type StoredCell } from '../decision-table'
 import { definitionGraph } from '../definition-graph'
@@ -9,13 +9,13 @@ import { listChange, MAPPED_ITEM } from '../list-map'
 import { readsList, type StoredFieldType, type StoredNounType, type StoredScalarType } from '../noun-type'
 import { nounUses } from '../operation-returns'
 import { INITIAL_FIELD, OUTSIDE_FIELD } from '../noun-state'
-import { isNumeric } from './numbers'
+import { isNumeric, minus, numberOf, over, plus, roundings, times, type Rational } from './numbers'
 import { operationParts, type OperationParts } from './parts'
-import { tableColumns, type Reads } from './reads'
+import { readsOf, tableColumns, type Reads } from './reads'
 import type { Reason } from './reasons'
 import type { Relevant } from './relevant'
 import { bodyOf } from './subjects'
-import { enter, itemOf, leaves, nounPlace, origins, placeField, placeKey, visit, type Item, type Place, type Step } from './terms'
+import { enter, itemOf, leaves, nounPlace, origins, placeField, placeKey, stepsOf, visit, type Item, type Place, type Step } from './terms'
 
 /**
  * 和主張有關的規格裡寫了哪些運算式、比較，和每一個地方的值從哪裡存進來（17 §5.1、§6）。選候選值、上限，和看門檻、「只試了幾個值」都看這一份。只看寫法，不求值。
@@ -33,8 +33,11 @@ export type Context = Readonly<{
 export type Comparison = Readonly<{ op: string; args: readonly unknown[]; items: Item | undefined; scopes: readonly Scope[]; context: Context; claim?: ClaimCondition | undefined }>
 export type Scope = Readonly<Record<string, unknown>>
 
-/** 存進一個地方的一個式子。不是純量的式子（整份換掉的清單、一筆 `record`）時只知道 `places`，`computed` 是還有算出來的部分。 */
-export type Source = Readonly<{ context: Context; items: Item | undefined; value: unknown } & (Readonly<{ by: 'value' }> | Readonly<{ by: 'places'; places: readonly Place[]; computed: boolean }>)>
+/** 存進一個地方的一個式子。不是純量的式子（整份換掉的清單、一筆 `record`）時是裡面的一個欄位（{@link Part}）。 */
+export type Source = Readonly<{ context: Context; items: Item | undefined; value: unknown } & (Readonly<{ by: 'value' }> | Readonly<{ by: 'places' } & Part>)>
+
+/** 整筆 `record` 或整份清單的式子裡，一個欄位的值：原封不動來自哪些地方，和寫死、算出來的式子。`computed` 是有這種式子，或由條件決定用哪一支。 */
+export type Part = Readonly<{ places: readonly Place[]; written: readonly Readonly<{ value: unknown; items: Item | undefined }>[]; computed: boolean }>
 
 export type Facts = Readonly<{
 	comparisons: readonly Comparison[]
@@ -74,7 +77,7 @@ export function isSetting(world: ExpressionWorld, noun: string): boolean {
 	return data !== undefined && Object.hasOwn(data, INITIAL_FIELD) && data[OUTSIDE_FIELD] !== 'free' && !nounUses(world).changes.has(noun)
 }
 
-export function factsOf(world: ExpressionWorld, relevant: Pick<Relevant, 'operations' | 'nouns' | 'environment' | 'claim'>, claim: RuleClaim): Facts {
+export function factsOf(world: ExpressionWorld, relevant: Pick<Relevant, 'operations' | 'nouns' | 'environment'>, claim: RuleClaim): Facts {
 	const parts = [...relevant.operations.keys()].flatMap(id => operationParts(world, id) ?? [])
 	const comparisons: Comparison[] = []
 	const bodies: { value: unknown; items: Item | undefined; context: Context; stored: boolean }[] = []
@@ -151,9 +154,7 @@ export function factsOf(world: ExpressionWorld, relevant: Pick<Relevant, 'operat
 						}
 						for (const steps of leaves(place.type)) {
 							const inner = steps.reduce<Place | undefined>((at, step: Step) => at && placeField(world, at, step), place)
-							let computed = false
-							const found = origins(world, value, items, steps, [], () => { computed = true })
-							if (inner) store(inner, { by: 'places', context, items, value, places: found, computed })
+							if (inner) store(inner, { by: 'places', context, items, value, ...partOf(world, value, items, context, steps) })
 						}
 					}
 					const store = (place: Place, source: Source) => {
@@ -183,7 +184,8 @@ export function factsOf(world: ExpressionWorld, relevant: Pick<Relevant, 'operat
 	for (const event of relevant.environment) follow(event.reads, { given: NONE, at: { lifecycle: event.lifecycle, event: event.event } })
 	const about: Context = { given: new Set(claimSubjects(claim.claim)), at: {} }
 	for (const field of claimConditions(claim.claim)) body(claim.claim[field], undefined, about, field)
-	follow(relevant.claim.reads, about, 'assert')
+	// 經過公式、Predicate 讀到的，也算是那一個條件的：門檻只看其中幾個條件（17 §5.1）。
+	for (const field of claimConditions(claim.claim)) follow(readsOf(world, [{ references: claimReferences(claim, [field]) }], about.given), about, field)
 
 	const placesOf = (node: unknown, items: Item | undefined, context: Context): readonly Place[] => {
 		if (!isRecord(node)) return []
@@ -239,11 +241,99 @@ export function fixedValues(world: ExpressionWorld, value: unknown, items: Item 
 	return found
 }
 
+/** 一個固定的數最多算出幾個。 */
+const MOST_AMOUNTS = 1_000
+
+/**
+ * 一個式子不讀會變的值時，算出來可能是哪些數：`if` 的每一支、決策表輸出的每一列都算，進位的上下兩個都算，所以只會多、不會少。`open` 是還有一部分讀到別的（那一部分不在 `found` 裡），`many` 是太多、沒有全部列出來。
+ */
+export type Amounts = Readonly<{ found: readonly Rational[]; open: boolean; many: boolean }>
+export function amountsOf(world: ExpressionWorld, value: unknown, given: ReadonlySet<string>, known = new Map<string, Amounts>()): Amounts {
+	const OPEN: Amounts = { found: [], open: true, many: false }
+	const listed = (values: readonly Rational[], open = false, many = false): Amounts => {
+		const found = [...new Map(values.map(item => [`${item.top}/${item.bottom}`, item])).values()]
+		return { found: found.slice(0, MOST_AMOUNTS), open, many: many || found.length > MOST_AMOUNTS }
+	}
+	if (!isRecord(value)) return OPEN
+	if (isRecord(value.literal)) return listed([numberOf(value.literal.value)].flatMap(item => item ?? []))
+	const amounts = (item: unknown) => amountsOf(world, item, given, known)
+	if (value.op === undefined) {
+		const to = value.follow === undefined ? referenceOf(world, value, given) : undefined
+		if (to?.kind === 'output') return listed(outputValues(world, to.target).flatMap(item => numberOf(item.value) ?? []))
+		if (to?.kind !== 'formula') return OPEN
+		// 同一個公式只算一次；繞圈的是 B 級的錯，不往下算。
+		if (!known.has(to.target)) {
+			known.set(to.target, OPEN)
+			known.set(to.target, amountsOf(world, bodyOf(world, to.target), given, known))
+		}
+		return known.get(to.target)!
+	}
+	const args = value.op === 'if' ? [value.then, value.else] : value.op === 'round' ? [value.arg] : Array.isArray(value.args) ? value.args : []
+	const parts = args.map(amounts)
+	const many = parts.some(part => part.many)
+	// 給出來的就是其中一個。
+	if (value.op === 'if' || value.op === 'coalesce' || value.op === 'min' || value.op === 'max') return listed(parts.flatMap(part => part.found), parts.some(part => part.open), many)
+	const [left, right] = parts
+	if (!left || left.open || right?.open) return OPEN
+	const rounded = (item: Rational): readonly Rational[] => typeof value.scale === 'number' ? roundings(item, value.scale) : [item]
+	if (value.op === 'round') return listed(left.found.flatMap(rounded), false, many)
+	if (!right || (value.op !== 'add' && value.op !== 'sub' && value.op !== 'mul' && value.op !== 'div')) return OPEN
+	if (left.found.length * right.found.length > MOST_AMOUNTS) return { found: [], open: false, many: true }
+	const { op } = value
+	return listed(left.found.flatMap(one => right.found.flatMap(other => op === 'add' ? [plus(one, other)] : op === 'sub' ? [plus(one, minus(other))] : op === 'mul' ? rounded(times(one, other)) : other.top === 0n ? [] : rounded(over(one, other)))), false, many)
+}
+
 /** 決策表的一個輸出，每一列寫死的值。 */
 export function outputValues(world: ExpressionWorld, id: string): readonly Fixed[] {
 	const output = worldOutputs(world).get(id)
 	const rows = output?.table.table.rules
 	return (Array.isArray(rows) ? rows : []).flatMap(row => isRecord(row) && isRecord(row.then) && row.then[id] !== undefined ? [{ type: output?.type?.type, value: row.then[id] }] : [])
+}
+
+/** 整筆 `record` 或整份清單的式子裡，走 `steps` 到的那個欄位。 */
+function partOf(world: ExpressionWorld, value: unknown, items: Item | undefined, context: Context, steps: readonly Step[]): Part {
+	const given = isRecord(value) ? [value.with, value.noun].find(noun => typeof noun === 'string' && (noun === value.with || context.given.has(noun))) as string | undefined : undefined
+	if (given !== undefined) {
+		const place = [...stepsOf(world, (value as Readonly<Record<string, unknown>>).follow), ...steps].reduce<Place | undefined>((at, step) => at && placeField(world, at, step), nounPlace(world, given))
+		return { places: place ? [place] : [], written: [], computed: false }
+	}
+	const written: { value: unknown; items: Item | undefined }[] = []
+	let computed = false
+	const places = origins(world, value, items, steps, [], (part, own, condition) => {
+		computed = true
+		if (!condition) written.push({ value: part, items: own })
+	})
+	return { places, written, computed }
+}
+
+/**
+ * 一個比較的每一邊是整筆 `record` 或整份清單時，裡面的每一個欄位各是一個比較（17 §5.1）：每一項是一個欄位，裡面是每一邊的那個欄位。純量的比較是空的。
+ */
+export function wholeParts(world: ExpressionWorld, facts: Pick<Facts, 'placesOf'>, { args, items, context }: Pick<Comparison, 'args' | 'items' | 'context'>): readonly (readonly Part[])[] {
+	const known = new Map<string, readonly (readonly Step[])[]>()
+	const shape = (value: unknown, own: Item | undefined): readonly (readonly Step[])[] => {
+		if (!isRecord(value) || isRecord(value.literal)) return []
+		if (isRecord(value.record)) return Object.entries(value.record).flatMap(([id, item]) => {
+			const step: Step = { id, key: world.fieldOf(id)?.key }
+			const rest = shape(item, own)
+			return rest.length === 0 ? [[step]] : rest.map(steps => [step, ...steps])
+		})
+		if (value.op === 'if') return [value.then, value.else].flatMap(branch => shape(branch, own))
+		if (value.op === 'collect' && value.of !== undefined) return shape(value.of, enter(world, value, own))
+		if (Array.isArray(value.args)) return value.args.flatMap(item => shape(item, own))
+		const to = value.follow === undefined ? referenceOf(world, value, context.given) : undefined
+		if (to?.kind === 'formula') {
+			if (!known.has(to.target)) {
+				known.set(to.target, [])
+				known.set(to.target, shape(bodyOf(world, to.target), undefined))
+			}
+			return known.get(to.target)!
+		}
+		return facts.placesOf(value, own, context).flatMap(place => leaves(place.type)).filter(steps => steps.length > 0)
+	}
+	// 兩邊的型別可能不同，欄位用 `key` 對（{@link placeField}）。
+	const found = new Map(args.flatMap(arg => shape(arg, items)).map(steps => [JSON.stringify(steps.map(step => step.key ?? step.id)), steps]))
+	return [...found.values()].map(steps => args.map(arg => partOf(world, arg, items, context, steps)))
 }
 
 /** 走進引用時走多深：`value` 只走公式（值從那裡來），`all` 連 Predicate 和決策表的每一欄也走。 */

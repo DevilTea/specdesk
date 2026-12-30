@@ -50,7 +50,7 @@ describe('不知道的值', () => {
 })
 
 
-describe('recoverability（D570 (4)、D576）', () => {
+describe('recoverability（D570 (4)、D586）', () => {
 	it('when 不知道：每一刻都有確定的路是成立，有一刻沒有是沒有查完', async () => {
 		const spec = [EXT, flag('ok', true), ...does('break', { ok: FALSE }), ...does('fix', { ok: TRUE })]
 		const claim = { c: { kind: 'recoverability', when: yes(n('ext')), assert: yes(n('ok')) } }

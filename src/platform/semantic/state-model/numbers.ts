@@ -30,6 +30,17 @@ export const order = (left: Rational, right: Rational): number => {
 export const largest = (values: readonly Rational[]): Rational | undefined => values.reduce<Rational | undefined>((most, value) => most === undefined || order(value, most) > 0 ? value : most, undefined)
 export const smallest = (values: readonly Rational[]): Rational | undefined => values.reduce<Rational | undefined>((least, value) => least === undefined || order(value, least) < 0 ? value : least, undefined)
 
+/** 進位到小數 `scale` 位可能是哪些：剛好在格點上的是它自己，不然是上下兩個。 */
+export function roundings(value: Rational, scale: number): readonly Rational[] {
+	const unit = 10n ** BigInt(scale)
+	const top = value.top * unit
+	const down = top / value.bottom - (top % value.bottom !== 0n && top < 0n ? 1n : 0n)
+	return [down, ...top % value.bottom === 0n ? [] : [down + 1n]].map(item => rational(item, unit))
+}
+
+/** 整數的寫法；不是整數時是 undefined。 */
+export const wholeText = ({ top, bottom }: Rational): string | undefined => top % bottom === 0n ? String(top / bottom) : undefined
+
 function decimal(text: string): Rational {
 	const [left = '0', right = ''] = text.split('.')
 	return rational(BigInt(`${left}${right}`), 10n ** BigInt(right.length))

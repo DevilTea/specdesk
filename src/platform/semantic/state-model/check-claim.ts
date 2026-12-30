@@ -94,6 +94,8 @@ const MOST_SUBJECTS = 3
 const ALONE = 0.3
 /** 起點最多列幾個；更多的只走列出來的，找得到確定的答案才算數。 */
 const MAX_STARTS = 50_000
+/** `recoverability` 放大找反例，最多多走幾個狀態（D585 (3)）。真實的主張量到的，C2 是 162 個、C3 是 22 個；A4 和 F3 被兩組限定擋住、不會走到這裡，全部一起放大時是 1,874 和 3,580 個。 */
+const MAX_BACK_STATES = 5_000
 /** 加筆數再試最多幾次。 */
 const MAX_TRIES = 40
 
@@ -123,14 +125,19 @@ type Kind = 'invariant' | 'reachability' | 'recoverability' | 'absence'
 type Subject = Readonly<{ world: ExpressionWorld; claim: RuleClaim; kind: Kind; relevant: Relevant; facts: Facts; evaluator: Evaluator; conditions: ClaimConditions; values: Values }>
 /** 清單的筆數和數字的上下限。 */
 type Larger = Readonly<{ rows: ReadonlyMap<string, number>; bounds: Bounds }>
-/** 一種筆數走完的結果。`blocked` 是擋下過操作、或碰不到門檻的清單：加一筆再試可能有用。 */
-type Attempt = Readonly<{ answer: ClaimAnswer; blocked: readonly string[]; spent: boolean }>
+/** 一種筆數走完的結果。`blocked` 是擋下過操作、或碰不到門檻的清單：加一筆再試可能有用。`stopped` 是 `recoverability` 走得到、被擋下來的步。 */
+type Attempt = Readonly<{ answer: ClaimAnswer; blocked: readonly string[]; spent: boolean; stopped?: readonly Stopped[] }>
 /** 碰不到門檻的原因；同一個限定已經說得出是哪一個比較的，不再單獨列一次。 */
 const missedReasons = (missed: readonly Missed[]): readonly Reason[] => distinctReasons(missed.filter(item => !item.wrong || !missed.some(other => !other.wrong && item.by.every(key => other.by.includes(key)))).flatMap(item => [item.reason, ...item.doubts ?? []]))
-/** 放大重走時要再看的：哪幾個比較、哪幾個限定放大了。 */
-type Counter = Readonly<{ again: readonly Missed[]; larger: ReadonlySet<string> }>
+/** 放大重走時要再看的：哪幾個比較、哪幾個限定放大了；`states` 是這一次最多走幾個狀態，沒有就看整條主張剩下的。 */
+type Counter = Readonly<{ again: readonly Missed[]; larger: ReadonlySet<string>; states?: number }>
 /** 走一次的結果。`short` 是擋下過操作、又還沒到型別上下限的數；`again` 是要放大一次重走的比較，和擋住它的限定。 */
 type Walk = Attempt & Readonly<{ short: readonly string[]; again: readonly Missed[] }>
+/** 擋住同一步的限定一起放大，不同步的分開；一組包含另一組時只放大大的（D584 (1)）。 */
+const togetherOf = (steps: readonly Stopped[]): readonly (readonly string[])[] => {
+	const groups = [...new Map(steps.map(step => [JSON.stringify([...step.keys()].sort()), [...step.keys()]])).values()]
+	return groups.filter(by => !groups.some(other => other.length > by.length && by.every(key => other.includes(key))))
+}
 
 class Search {
 	private readonly started = cpu()
@@ -284,7 +291,8 @@ class Search {
 		if (this.others.length === 0) return this.placed()
 		this.until = { time: this.maxTime * ALONE, states: this.maxStates * ALONE }
 		const alone = this.placed()
-		const unsure = alone.status === 'holds' && alone.vacuous === 'unsure'
+		const open = this.unsure
+		const unsure = alone.status === 'holds' && (alone.vacuous === 'unsure' || open.length > 0)
 		if (alone.status !== 'undecided' && !unsure) return alone
 		this.until = { time: this.maxTime, states: this.maxStates }
 		this.crowd = { ...this.crowd, placed: true }
@@ -292,18 +300,24 @@ class Search {
 		const placed = this.placed()
 		if (!unsure) return placed
 		// 成立已經查出來了，不確定的只有前提：真的放好幾個，看碰不碰得到。
-		return placed.status === 'holds' && placed.vacuous === undefined ? { ...alone, vacuous: undefined } : alone
+		if (placed.status === 'holds' && placed.vacuous === undefined) return { ...alone, vacuous: undefined }
+		if (open.length === 0) return alone
+		// 還是有一組的前提沒有確定成立過，而範圍擋下過操作：沒有查完（D586 (3)）。
+		return placed.status === 'holds' ? { rows: placed.rows, states: placed.states, status: 'undecided', reasons: open } : placed
 	}
+
+	/** 只放一個時，前提只有不知道、而範圍擋下過操作的那幾組的原因。加筆數多半沒有用，先真的放好幾個，看碰不碰得到。 */
+	private unsure: readonly Reason[] = []
 
 	/**
 	 * 只放一個時已經查出成立，不確定的只有前提碰不碰得到。真的放好幾個那一次只回答前提：
 	 *
-	 * - 答的都是只放一個時的結論和限定，那一次不管得到什麼都不會改。所以不用再多放一個找反例。
+	 * - 說成立時，答的都是只放一個時的結論和限定。所以不用再多放一個找反例。
 	 * - 前提是「有沒有碰到」，放 N 個時確定碰得到，再多放一個也照樣碰得到。
 	 */
 	private proven = false
 
-	/** 先放 N 筆；差幾筆就有答案的，一次把一份清單加一筆再試（17 §5.1「筆數怎麼選」〔共識：D555、D571 (4)、D576〕）。 */
+	/** 先放 N 筆；差幾筆就有答案的，一次把一份清單加一筆再試（17 §5.1「筆數怎麼選」〔共識：D555、D571 (4)、D586〕）。 */
 	private placed(): ClaimAnswer {
 		const start = (noun: string): number => {
 			const initial = this.on.values.initial(noun)
@@ -328,7 +342,7 @@ class Search {
 		if (first.answer.status !== 'undecided' || first.spent || first.blocked.length === 0) return first.answer
 		const seeks = this.on.kind === 'reachability'
 		// 走不到時從最少的筆數開始，一次只加其中一份；其他的從這裡往上加。
-		// `recoverability` 也可以從最少的開始，但是那樣得到的「成立」會說錯（strictness 第 56 列，規則還沒定），所以只往上加。
+		// `recoverability` 也可以從最少的開始，但是那樣得到的「成立」會說錯，所以只往上加（D586 (1)）。
 		const queue: ReadonlyMap<string, number>[] = seeks ? [new Map([...least, ...kinds])] : [...grown(base, first.blocked)]
 		const seen = new Set([keyOf(base)])
 		let last = first
@@ -361,6 +375,7 @@ class Search {
 			const next = this.walk(new Map([...rows].map(([key, most]) => [key, few.includes(key) ? most + 1 : most])), this.numbers, { again: [], larger: new Set() })
 			if (!next.spent) found = next.answer.status === 'holds' ? { ...found, answer: withLimits(found.answer, next.answer.limits) } : { ...next, blocked: [...new Set([...next.blocked, ...few])] }
 		}
+		if (found.answer.status === 'holds') found = this.stuck(rows, found.stopped ?? []) ?? found
 		return { ...found, answer: { ...found.answer, states: this.states } as ClaimAnswer }
 	}
 
@@ -383,17 +398,35 @@ class Search {
 		const reasons = missedReasons(found.again)
 		const open = (spent: boolean): Attempt => ({ answer: { rows, states: 0, status: 'undecided', reasons }, blocked: [...new Set(found.again.flatMap(item => item.by))].filter(key => rows.has(key)), spent })
 		const steps = found.again.flatMap(item => item.steps)
-		const together = [...new Map(steps.map(step => [JSON.stringify([...step.keys()].sort()), [...step.keys()]])).values()]
-		for (const by of together.filter(by => !together.some(other => other.length > by.length && by.every(key => other.includes(key))))) {
-			const within = steps.filter(step => [...step.keys()].every(key => by.includes(key)))
-			let more: Larger | undefined = { rows, bounds: this.numbers }
-			for (const key of by) more = more && this.larger(more, key, within)
+		for (const by of togetherOf(steps)) {
+			const more = this.enlarged(rows, by, steps)
 			if (!more) return open(false)
 			const next = this.walk(more.rows, more.bounds, { again: found.again, larger: new Set(by) })
 			if (next.spent) return open(true)
 			if (next.answer.status !== 'holds') return next
 		}
 		return found.again.some(item => item.wrong) ? open(false) : found
+	}
+
+	/**
+	 * `recoverability` 說成立時，把擋住的限定放大一次，找被擋的那一步之後就回不去的反例〔共識：D585 (3)〕。只有找到確定的反例才算數；沒有查完、放不大或用完上限，都照原本的答案和限定。
+	 *
+	 * 排在多放一個主體之後，不會搶走它的預算。要全部走完才知道回不回得去，所以上限用狀態數；整條主張的 CPU 時間上限照舊也算。
+	 */
+	private stuck(rows: ReadonlyMap<string, number>, steps: readonly Stopped[]): Attempt | undefined {
+		const [by, ...rest] = togetherOf(steps)
+		// 確定的反例不能有任何限定（17 §5.3）。有兩組以上時，放大一組，另一組照樣會擋，一定找不到；只被主體個數擋住的，{@link attempt} 已經再多放一個。
+		if (this.proven || !by || rest.length > 0 || this.bounds.length > 0 || by.every(key => this.others.includes(key))) return undefined
+		const more = this.enlarged(rows, by, steps)
+		if (!more) return undefined
+		const next = this.walk(more.rows, more.bounds, { again: [], larger: new Set(by), states: MAX_BACK_STATES })
+		return next.answer.status === 'fails' ? next : undefined
+	}
+
+	/** `by` 這幾個限定一起放大，放得下只被它們擋住的那幾步做完的樣子；放不大時是 undefined。 */
+	private enlarged(rows: ReadonlyMap<string, number>, by: readonly string[], steps: readonly Stopped[]): Larger | undefined {
+		const within = steps.filter(step => [...step.keys()].every(key => by.includes(key)))
+		return by.reduce<Larger | undefined>((more, key) => more && this.larger(more, key, within), { rows, bounds: this.numbers })
 	}
 
 	/** 這幾個數改成看到型別自己的上下限；格子比狀態的上限還多時一定走不完，是 undefined。 */
@@ -427,7 +460,10 @@ class Search {
 		const stepper = createStepper(world, { nouns: new Set(relevant.nouns.keys()), evaluator })
 		const coverage = coverageOf(world, facts, values, this.partial, evaluator)
 		const missed: Missed[] = []
+		/** 被同樣幾個限定擋住的步，只留做完最少和最多各是多少。 */
+		const stopped = new Map<string, Stopped>()
 		const capped = new Map<string, 'min' | 'max' | 'both'>()
+		const most = counter?.states === undefined ? this.until.states : Math.min(this.until.states, this.states + counter.states)
 		const found: Readonly<{ asked: Asked; single: System; result: TransitionResult<State, Label> }>[] = []
 		const seen = new Set<string>()
 		const visited = new Map<string, Readonly<{ state: State; asked: Asked }>>()
@@ -436,7 +472,7 @@ class Search {
 			const { min, max, type } = bounds.get(key)!
 			return (side !== 'max' && type.min !== undefined && order(type.min, min) < 0) || (side !== 'min' && type.max !== undefined && order(type.max, max) > 0)
 		}).map(([key]) => key).sort()
-		const ended = (attempt: Attempt, again: readonly Missed[] = []): Walk => ({ ...attempt, short: short(), again })
+		const ended = (attempt: Attempt, again: readonly Missed[] = []): Walk => ({ ...attempt, short: short(), again, stopped: [...stopped.values()] })
 		const spent = (detail: string): Walk => ended({ answer: wrap({ rows, states: 0, status: 'undecided', reasons: [{ code: 'budget', detail }] }), blocked: [], spent: true })
 		const asks = claimConditions(this.on.claim.claim)
 		// 沒有操作建立的一開始就全部都在：除非值全部放進來了，永遠還有沒放進來的。
@@ -458,6 +494,15 @@ class Search {
 					expanded: (state, key, moves) => {
 						thresholds?.watch(state, key, moves, view)
 						beyond.watch(state, key, moves)
+						stops ||= mayStop(state) || moves.blocked.some(({ after }) => mayStop(after))
+						if (kind === 'recoverability' && !counter) for (const { reached } of moves.blocked) {
+							const by = JSON.stringify([...reached.keys()].sort())
+							const known = stopped.get(by)
+							stopped.set(by, new Map([...reached].map(([key, found]) => {
+								const all = [...known?.get(key) ?? [], ...found]
+								return [key, all.length === 0 ? [] : [smallest(all)!, largest(all)!]]
+							})))
+						}
 						if (kind === 'reachability' || counter) return
 						for (const moment of single.moments(state)) coverage.watch({ moment, given: asked.given })
 						visited.set(`${this.asked.indexOf(asked)}/${key}`, { state, asked })
@@ -466,8 +511,11 @@ class Search {
 			})
 			if (single.starts === 0) continue
 			assumed = true
-			const graph = createTransitionGraph(single.system, { maxStates: Math.max(1, this.until.states - this.states), stop: this.stop })
+			const graph = createTransitionGraph(single.system, { maxStates: Math.max(1, most - this.states), stop: this.stop })
 			const own = claimFor(this.on, single, asked)
+			const mayStop = (state: State) => own.kind === 'absence' && own.until !== undefined && own.applies?.(state) !== false && own.until(state) !== false
+			/** `until` 在哪一個走到的時刻可能成立過，或被擋的一步做完就可能成立（差一步就翻面，D571 (3)）；不分那時有沒有在看，只會多看門檻。 */
+			let stops = false
 			const beyond = beyondOf(own)
 			const result = checkTransitions(graph, own, { limits: [...this.bounds, ...endless.map((kind): Reason => ({ code: 'not_found_in_range', detail: 'subjects', nouns: [kind] }))].map(reasonText) })
 			this.states += result.states
@@ -480,7 +528,7 @@ class Search {
 			if (single.overflow && !(kind === 'reachability' && result.status === 'holds')) return spent('starts')
 			if (thresholds && result.status === 'holds') {
 				const starts = [...single.system.starts].map(({ state }) => ({ key: single.system.key(state), group: thresholds.groupOf(state) }))
-				missed.push(...counter ? thresholds.stuck(starts, counter.again, counter.larger) : thresholds.missed(starts))
+				missed.push(...counter ? thresholds.stuck(starts, counter.again, counter.larger) : thresholds.missed(starts, stops))
 				// 被擋的一步做完就不成立：放大看得到那一步，附得出走法；放不大或重走時才看到的，是沒有查完。
 				for (const step of beyond.found(starts.map(item => item.key))) {
 					const by = [...step.by].sort()
@@ -503,12 +551,17 @@ class Search {
 		}
 		if (counter && missed.length > 0) return ended({ answer: wrap({ rows, states: 0, status: 'undecided', reasons: missedReasons(missed) }), blocked: lists(missed.map(item => item.reason)), spent: false })
 		if (kind !== 'reachability' && !counter) {
-			// `when`、`after` 一次都沒有成立，而範圍擋下過操作：成立的時刻可能就在範圍外面（strictness 第 57 列，規則還沒定），不說成立。
+			// `when`、`after` 一次都沒有確定成立，而範圍擋下過操作：確定成立的時刻可能就在範圍外面，不說成立；只有不知道的也算（D586 (3)）。
 			const premise = kind === 'recoverability' ? 'when' : 'after'
-			for (const { result } of found) if (result.status === 'holds' && result.vacuous === 'premise' && result.omitted.length > 0) {
+			const unsure: Reason[] = []
+			for (const { result } of found) if (result.status === 'holds' && (result.vacuous === 'premise' || result.vacuous === 'unsure') && result.omitted.length > 0) {
 				const by = [...new Set(result.omitted.flatMap(text => reasonOf(text).nouns ?? []))].sort()
-				missed.push({ reason: { code: 'threshold_not_reached', nouns: by, detail: premise }, by, again: false, steps: [] })
+				const reason: Reason = { code: 'threshold_not_reached', nouns: by, detail: premise }
+				// 還可以真的放好幾個時，由 {@link answer} 決定。
+				if (result.vacuous === 'unsure' && this.others.length > 0 && !this.crowd.placed) unsure.push(reason)
+				else missed.push({ reason, by, again: false, steps: [] })
 			}
+			this.unsure = distinctReasons(unsure)
 			const covered = coverage.missed(() => this.stop() !== undefined)
 			const chosen = this.neverChosen(bounds, coverage, visited, seen, rows)
 			if (chosen === undefined) return spent('cpu')
