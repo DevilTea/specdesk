@@ -2,13 +2,14 @@ import { rm } from 'node:fs/promises'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { contradictions, opposed } from './support/opposed'
 import { rng } from './support/random-spec'
 import { randomClaims, type RandomClaim, type Verdict } from './support/random-claims'
 import { claimSpace } from './support/state-claim'
 
-// 隨機的小規格：引擎的結論和直接照 17 章寫的窮舉比（`support/random-claims.ts`）。只看有沒有說錯；沒有查完的不算錯，但是不能太多。
+// 隨機的小規格：引擎的結論和直接照 17 章寫的窮舉比（`support/random-claims.ts`）。同一件事用 `invariant` 和 `reachability` 各問一次，也不能互相矛盾（`support/opposed.ts`）。只看有沒有說錯；沒有查完的不算錯，但是不能太多。
 
-vi.setConfig({ testTimeout: 120_000 })
+vi.setConfig({ testTimeout: 300_000 })
 
 const cleanup: string[] = []
 afterEach(async () => { await Promise.all(cleanup.splice(0).map(path => rm(path, { recursive: true, force: true }))) })
@@ -31,7 +32,10 @@ describe('隨機的規格不說錯', () => {
 		const counts: Record<string, number> = {}
 		for (let seed = FIRST; seed < FIRST + COUNT; seed++) {
 			const spec = randomClaims(rng(seed))
-			const space = await claimSpace(cleanup, spec.operations, Object.fromEntries(spec.claims.map((claim, index) => [`c${index}`, claim.json])))
+			const claims = Object.fromEntries(spec.claims.map((claim, index) => [`c${index}`, claim.json]))
+			const pairs = opposed(claims)
+			const space = await claimSpace(cleanup, spec.operations, { ...claims, ...pairs })
+			found.push(...contradictions(space, pairs, { maxTime: 1_000, maxStates: 10_000 }).map(item => `${seed}/${item}`))
 			const verdicts = spec.verdicts()
 			for (const [index, claim] of spec.claims.entries()) {
 				const answer = space.ask(`c${index}`, { maxTime: 3_000, maxStates: 20_000 })
