@@ -2233,8 +2233,11 @@ class Batch {
 		// 那一段裡有內容不合法、不能改寫的時，整組重新配發（11 §2；設計提案 §1.5）。
 		let plan = tieReassignment(siblings, position, avoid, avoid === undefined ? undefined : { id: moving, rank: avoid })
 		if (plan === undefined || (await this.unwritable(index, group.kind, plan.changes)).size > 0) {
-			const fixed = await this.unwritable(index, group.kind, siblings)
-			plan = reassignAround(siblings, position, avoid, fixed)
+			// 不能改寫、又沒有鍵的不留在裡面：它當不了界線，讀取時照樣排在最後。沒有鍵的都排在最後，鄰居有這種的上面已經拿掉，所以位置不變。
+			const stuck = await this.unwritable(index, group.kind, siblings)
+			const placed = siblings.filter(sibling => !keyless(sibling) || !stuck.has(sibling.id))
+			const fixed = new Set(placed.filter(sibling => stuck.has(sibling.id)).map(sibling => sibling.id))
+			plan = reassignAround(placed, position, avoid, fixed)
 			if (plan === undefined) throw blocked([...fixed])
 		}
 		const rewrites: { working: Working; rank: string }[] = []
