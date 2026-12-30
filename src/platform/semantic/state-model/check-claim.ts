@@ -18,10 +18,12 @@ import { othersMatter } from './others'
 import { distinctReasons, reasonOf, reasonText, type Reason } from './reasons'
 import { relevantTo, textsSpentUnseen, type Relevant } from './relevant'
 import { stateSystem, type Asked, type Crowd, type Label, type State, type System, type What } from './system'
+import { premisesOf } from './premise'
 import { createStepper } from './step'
 import { creatorsOf, identifies, lifecycleSubject, mayRunOut, operationTouches, ownerOf } from './subjects'
 import { partialValues, type PartialValues } from './taint'
 import { thresholdsOf, unsolved, type Missed, type Stopped } from './thresholds'
+import { nounPlace } from './terms'
 import { identitiesOf, valuesOf, type Bounds, type Values } from './values'
 
 /**
@@ -127,8 +129,8 @@ type Subject = Readonly<{ world: ExpressionWorld; claim: RuleClaim; kind: Kind; 
 type Larger = Readonly<{ rows: ReadonlyMap<string, number>; bounds: Bounds }>
 /** 一種筆數走完的結果。`blocked` 是擋下過操作、或碰不到門檻的清單：加一筆再試可能有用。`stopped` 是 `recoverability` 走得到、被擋下來的步。 */
 type Attempt = Readonly<{ answer: ClaimAnswer; blocked: readonly string[]; spent: boolean; stopped?: readonly Stopped[] }>
-/** 碰不到門檻的原因；同一個限定已經說得出是哪一個比較的，不再單獨列一次。 */
-const missedReasons = (missed: readonly Missed[]): readonly Reason[] => distinctReasons(missed.filter(item => !item.wrong || !missed.some(other => !other.wrong && item.by.every(key => other.by.includes(key)))).flatMap(item => [item.reason, ...item.doubts ?? []]))
+/** 碰不到門檻的原因；同一個限定已經說得出是哪一個比較的，不再單獨列一次，不知道的是什麼照樣列。 */
+const missedReasons = (missed: readonly Missed[]): readonly Reason[] => distinctReasons(missed.flatMap(item => [...item.wrong && missed.some(other => !other.wrong && item.by.every(key => other.by.includes(key))) ? [] : [item.reason], ...item.doubts ?? []]))
 /** 放大重走時要再看的：哪幾個比較、哪幾個限定放大了；`states` 是這一次最多走幾個狀態，沒有就看整條主張剩下的。 */
 type Counter = Readonly<{ again: readonly Missed[]; larger: ReadonlySet<string>; states?: number }>
 /** 走一次的結果。`short` 是擋下過操作、又還沒到型別上下限的數；`again` 是要放大一次重走的比較，和擋住它的限定。 */
@@ -190,7 +192,8 @@ class Search {
 			if (parts) {
 				// `fresh` 要和這次的參數不同：同一組名字的會擋住它。
 				const fresh = parts.outcomes.flatMap(({ outcome }) => (outcome.choices ?? []).filter(choice => choice.fresh).map(choice => choice.noun))
-				for (const param of parts.params) if (fresh.length > 0 && this.on.values.group(param) !== undefined && fresh.some(item => this.on.values.group(item) === this.on.values.group(param))) found.add(param)
+				const groups = fresh.flatMap(item => this.on.values.group(item) ?? [])
+				for (const param of parts.params) if (groups.some(group => group === this.on.values.group(param) || this.on.values.clashes(nounPlace(world, param), group))) found.add(param)
 			}
 			this.readParams.set(operation, found)
 			return found
@@ -257,8 +260,8 @@ class Search {
 				bounds.push({ code: 'values_not_covered', noun })
 			}
 		}
-		// 完整的規則（哪兩種編號有比）在後面的 PR；這裡只要有整數的編號就列，只會多說限定。
-		if (values.groups.some(group => group.integers)) {
+		// 完整的規則（哪兩種編號有比）在後面的 PR；這裡只要有整數的編號就列，只會多說限定。照數字處理的也一樣：挑不挑得到靠編號之間不會重複（D587 (7)）。
+		if (values.groups.some(group => group.integers) || values.sought.has('integer')) {
 			limits.push({ kind: 'names_apart' })
 			bounds.push({ code: 'not_found_in_range', detail: 'names_apart' })
 		}
@@ -267,7 +270,7 @@ class Search {
 		return [limits, bounds]
 	}
 
-	/** 有清單的文字識別欄位一開始（或隨時）是哪些值不知道，又沒有另外列成限定。`free` 的隨時可能換成別的，寫了起始值也一樣。 */
+	/** 有清單的文字（和 enum）識別欄位一開始（或隨時）是哪些值不知道，又沒有另外列成限定。`free` 的隨時可能換成別的，寫了起始值也一樣。 */
 	private startUnseen(): boolean {
 		const { world, relevant, values } = this.on
 		return identitiesOf(world, 'text').some(({ noun }) => {
@@ -477,6 +480,7 @@ class Search {
 		const asks = claimConditions(this.on.claim.claim)
 		// 沒有操作建立的一開始就全部都在：除非值全部放進來了，永遠還有沒放進來的。
 		const endless = this.crowd.placed ? this.others.filter(kind => creatorsOf(world, kind).length === 0 && !(this.namesOf(kind)?.complete === true && this.namesOf(kind)!.values.length <= rows.get(kind)!)) : []
+		const unsure: Reason[] = []
 		let assumed = false
 		for (const asked of this.asked) {
 			const thresholds = kind === 'reachability' ? undefined : thresholdsOf(world, facts, relevant, values, evaluator, rows, bounds, this.additions, this.crowd)
@@ -494,6 +498,7 @@ class Search {
 					expanded: (state, key, moves) => {
 						thresholds?.watch(state, key, moves, view)
 						beyond.watch(state, key, moves)
+						premises.watch(state, key, moves)
 						stops ||= mayStop(state) || moves.blocked.some(({ after }) => mayStop(after))
 						if (kind === 'recoverability' && !counter) for (const { reached } of moves.blocked) {
 							const by = JSON.stringify([...reached.keys()].sort())
@@ -517,6 +522,7 @@ class Search {
 			/** `until` 在哪一個走到的時刻可能成立過，或被擋的一步做完就可能成立（差一步就翻面，D571 (3)）；不分那時有沒有在看，只會多看門檻。 */
 			let stops = false
 			const beyond = beyondOf(own)
+			const premises = premisesOf(own, state => thresholds?.fixedIn(state) ?? [])
 			const result = checkTransitions(graph, own, { limits: [...this.bounds, ...endless.map((kind): Reason => ({ code: 'not_found_in_range', detail: 'subjects', nouns: [kind] }))].map(reasonText) })
 			this.states += result.states
 			found.push({ asked, single, result })
@@ -533,6 +539,13 @@ class Search {
 				for (const step of beyond.found(starts.map(item => item.key))) {
 					const by = [...step.by].sort()
 					missed.push({ reason: { code: 'threshold_not_reached', nouns: by }, by, again: !counter, wrong: true, steps: [step.reached], doubts: step.doubts })
+				}
+				// `when`、`after` 有一組一次都沒有確定成立，而範圍擋下過操作：確定成立的時刻可能就在範圍外面，不說成立；只有不知道的也算（D586 (3)、D587 (9)）。
+				if (!counter) for (const { by, unsure: only } of premises.missed([...single.system.starts].filter(({ doubts }) => doubts === undefined).map(({ state }) => single.system.key(state)))) {
+					const reason: Reason = { code: 'threshold_not_reached', nouns: by, detail: kind === 'recoverability' ? 'when' : 'after' }
+					// 還可以真的放好幾個時，由 {@link answer} 決定。
+					if (only && this.others.length > 0 && !this.crowd.placed) unsure.push(reason)
+					else missed.push({ reason, by, again: false, steps: [] })
 				}
 			}
 		}
@@ -551,16 +564,6 @@ class Search {
 		}
 		if (counter && missed.length > 0) return ended({ answer: wrap({ rows, states: 0, status: 'undecided', reasons: missedReasons(missed) }), blocked: lists(missed.map(item => item.reason)), spent: false })
 		if (kind !== 'reachability' && !counter) {
-			// `when`、`after` 一次都沒有確定成立，而範圍擋下過操作：確定成立的時刻可能就在範圍外面，不說成立；只有不知道的也算（D586 (3)）。
-			const premise = kind === 'recoverability' ? 'when' : 'after'
-			const unsure: Reason[] = []
-			for (const { result } of found) if (result.status === 'holds' && (result.vacuous === 'premise' || result.vacuous === 'unsure') && result.omitted.length > 0) {
-				const by = [...new Set(result.omitted.flatMap(text => reasonOf(text).nouns ?? []))].sort()
-				const reason: Reason = { code: 'threshold_not_reached', nouns: by, detail: premise }
-				// 還可以真的放好幾個時，由 {@link answer} 決定。
-				if (result.vacuous === 'unsure' && this.others.length > 0 && !this.crowd.placed) unsure.push(reason)
-				else missed.push({ reason, by, again: false, steps: [] })
-			}
 			this.unsure = distinctReasons(unsure)
 			const covered = coverage.missed(() => this.stop() !== undefined)
 			const chosen = this.neverChosen(bounds, coverage, visited, seen, rows)

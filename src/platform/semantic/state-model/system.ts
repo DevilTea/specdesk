@@ -17,7 +17,7 @@ import { distinctReasons, reasonText, type Reason } from './reasons'
 import type { Relevant } from './relevant'
 import { IN_MOMENT, type Pick, type Picks, type Step, type Stepper } from './step'
 import { creatorsOf, environmentTouches, lifecycleSubject, operationTouches, ownerOf } from './subjects'
-import { identitiesOf, valuesAt, type Bounds, type Domain, type NameGroup, type Values } from './values'
+import { enumTexts, identitiesOf, valuesAt, wordKey, type Bounds, type Domain, type NameGroup, type Values } from './values'
 
 /**
  * 一份規格的起點和下一步（17 §1.2、§1.3、§5.1〔共識：D554、D555〕），交給 `bedrock/transitions` 走。主張說的那一個主體一定放；別的主體（{@link Crowd}）做的事有關係時，有兩種放法：
@@ -58,11 +58,11 @@ export type What = Readonly<{ operation: string; outcome: string }> | Readonly<{
 export type Blocked = Readonly<{ what: What; by: readonly string[]; reached: ReadonlyMap<string, readonly Rational[]>; after: State; doubts: readonly Reason[] }>
 
 /** 做得成的一步：哪個操作的哪個結果，走到哪一個狀態。 */
-export type Taken = Readonly<{ operation: string; outcome: string; key: string }>
+export type Taken = Readonly<{ operation: string; outcome: string; key: string; /** 確定做得到。 */ sure: boolean }>
 
 /** 走的時候順便看的東西；每個狀態只叫一次。 */
 export type Observer = Readonly<{
-	expanded?: (state: State, key: string, moves: Readonly<{ to: readonly string[]; made: readonly Taken[]; blocked: readonly Blocked[] }>) => void
+	expanded?: (state: State, key: string, moves: Readonly<{ to: readonly string[]; /** 確定做得到的那幾步。 */ sure: readonly string[]; made: readonly Taken[]; blocked: readonly Blocked[] }>) => void
 	/** 有一步因為這個數（`placeKey`）太大或太小被擋下來。 */
 	capped?: (key: string, side: 'min' | 'max') => void
 	happened?: (what: What) => void
@@ -191,26 +191,41 @@ export function stateSystem({ world, relevant, values, stepper, evaluator, condi
 		while (known.includes(group.generic(index))) index++
 		return { known, barred: group.barred.flatMap(own => own.find(value => !known.includes(value) && values.fits(noun, value)) ?? []), next: group.generic(index) }
 	}
-	const identities = { text: identitiesOf(world, 'text'), integer: identitiesOf(world, 'integer') }
-	const identitiesIn = (group: NameGroup) => identities[group.integers ? 'integer' : 'text']
+	const identities = identitiesOf(world)
+	const enums = enumTexts(world)
+	const wordOf = (noun: string, value: unknown) => values.word(world.noun(noun)?.type, value)
+	const integerGroups = new Set(values.groups.filter(group => group.integers).map(group => String(group.index)))
+	/** 挑過的名字（{@link nameKey}）照字面是哪一個；不屬於哪一組的是 enum，或照數字處理的整數。 */
+	const pickedWord = (key: string): string => {
+		const [group = ''] = key.split(' ')
+		const name = nameOf(key)
+		return group === '0' ? enums.has(name) ? wordKey('text', enums.get(name)!) : wordKey('integer', name) : wordKey(integerGroups.has(group) ? 'integer' : 'text', name)
+	}
 	/**
 	 * `fresh` 挑得到這個名字（17 §1.1）：不是現在的識別值、一定不會挑到的（{@link Values.barred}）、以前挑過的、這次的參數。
-	 * 存在別的地方、但不是上面這幾種的（傳進來記著的、刪掉的那一筆的），仍然挑得到。
+	 * 存在別的地方、但不是上面這幾種的（傳進來記著的、刪掉的那一筆的），仍然挑得到；有關的名詞現在存著的另外看 {@link heldBy}。都照字面比，enum 和文字算同一種（D587 (1)）；`taken` 是這次的參數和挑的值。
 	 */
-	const mayPick = (state: State, noun: string, group: NameGroup, taken: readonly unknown[]): (value: string) => boolean => {
-		const present = new Set([...identitiesIn(group).flatMap(place => storedAt(state, place.noun).flatMap(value => valuesAt(value, place.fields))), ...[...state.others].filter(([subject]) => created(subject)).flatMap(([, all]) => all.map(one => one.name)), ...[...state.exists].filter(([subject, value]) => value !== false && created(subject)).map(([subject, value]) => about.has(subject) ? asked.names.get(subject) : value)])
+	const mayPick = (state: State, noun: string, group: NameGroup, taken: ReadonlyMap<string, unknown>): (value: string) => boolean => {
+		const present = new Set([...identities.flatMap(place => storedAt(state, place.noun).flatMap(value => valuesAt(value, place.fields).flatMap(item => values.word(place.type, item) ?? []))), ...[...state.others].filter(([subject]) => created(subject)).flatMap(([subject, all]) => all.flatMap(one => wordOf(subject, one.name) ?? [])), ...[...state.exists].filter(([subject, value]) => value !== false && created(subject)).flatMap(([subject, value]) => wordOf(subject, about.has(subject) ? asked.names.get(subject) : value) ?? []), ...[...taken].flatMap(([other, value]) => wordOf(other, value) ?? []), ...state.picked.map(pickedWord)])
 		const written = new Set(values.written(noun))
-		const gone = new Set(state.picked.map(nameOf))
 		const barred = values.barred(noun)
-		return value => (!group.reserved.includes(value) || written.has(value)) && !present.has(value) && !barred.has(value) && !gone.has(value) && !taken.includes(value)
+		const kind = group.integers ? 'integer' : 'text'
+		return value => (!group.reserved.includes(value) || written.has(value)) && !present.has(wordKey(kind, value)) && !barred.has(value)
+	}
+	/**
+	 * 現在存著這個值、和 `fresh` 挑的有關、又不是識別欄位的名詞（D587 (13)）。照 (13) 挑不到；照 D585 (7)，`fixed` 的值有一種走得到就好，又要挑得到。兩種讀法的答案相反，所以當成不確定：不拿它說成立，也不拿它說不成立。
+	 */
+	const heldBy = (state: State, noun: string, value: unknown): readonly string[] => {
+		const word = wordOf(noun, value)
+		return [...new Set(values.related(noun).filter(place => storedAt(state, place.noun).some(stored => valuesAt(stored, place.fields).some(item => values.word(place.type, item) === word))).map(place => place.noun))].sort()
 	}
 	/** 沒有放進來的主體可能存著的識別值：別的名字挑不挑得到就不一定。 */
-	const hidden = (group: NameGroup): readonly string[] => crowd.placed ? [] : [...new Set(identitiesIn(group).filter(place => group.stored.some(item => item.noun === place.noun && textOf(item.fields) === textOf(place.fields)) && crowded(subjectOf(place.noun) ?? '')).map(place => place.noun))].sort()
+	const hidden = (noun: string, group: NameGroup): readonly string[] => crowd.placed ? [] : [...new Set([...identities, ...values.related(noun)].filter(place => (group.stored.some(item => item.noun === place.noun && textOf(item.fields) === textOf(place.fields)) || values.clashes(place, group)) && crowded(subjectOf(place.noun) ?? '')).map(place => place.noun))].sort()
 	/** `fresh` 可以挑的名字：現在有的、`for` 的值和寫出來的編號裡挑得到的，和一個全新的。 */
-	const newNames = (state: State, noun: string, group: NameGroup, taken: readonly unknown[]): readonly Readonly<{ value: string; sure: boolean }>[] => {
-		const { known, next } = namesFor(state, noun, group, taken)
-		const sure = hidden(group).length === 0
-		return [...known.filter(mayPick(state, noun, group, taken)).map(value => ({ value, sure })), { value: next, sure: true }]
+	const newNames = (state: State, noun: string, group: NameGroup, taken: ReadonlyMap<string, unknown>): readonly Readonly<{ value: string; unsure: readonly string[] }>[] => {
+		const { known, next } = namesFor(state, noun, group, taken.values())
+		const unseen = hidden(noun, group)
+		return [...known.filter(mayPick(state, noun, group, taken)).map(value => ({ value, unsure: [...new Set([...unseen, ...heldBy(state, noun, value)])] })), { value: next, unsure: [] }]
 	}
 	const pickedBy = (state: State, { outcomes }: OperationParts, outcome: string | undefined, picked: ReadonlyMap<string, unknown>, others: readonly (readonly [group: NameGroup | undefined, value: unknown])[]): readonly string[] => {
 		const found = (outcomes.find(item => item.outcome.id === outcome)?.outcome.choices ?? []).flatMap(({ noun, fresh }) => fresh && values.group(noun) ? [[values.group(noun), picked.get(noun)] as const] : [])
@@ -508,7 +523,7 @@ export function stateSystem({ world, relevant, values, stepper, evaluator, condi
 			const { state: done, written, dropped } = write(state, seats, step, makes, born === undefined ? undefined : { subject: born, name: named(born) ? given.get(born) : undefined })
 			for (const [noun, value] of written) if (hasUnknown(value)) because(noun, step.why.get(noun) ?? [])
 			/** 沒有放進來的那一個主體用掉的名字：它叫什麼，和它的清單的識別值。 */
-			const used = [...born !== undefined && !ours && named(born) && !(crowd.placed && crowded(born)) ? [[values.group(born), given.get(born)] as const] : [], ...dropped.flatMap(([noun, value]) => [...identities.text, ...identities.integer].filter(place => place.noun === noun).flatMap(place => valuesAt(value, place.fields).map(item => [values.group(place), item] as const)))]
+			const used = [...born !== undefined && !ours && named(born) && !(crowd.placed && crowded(born)) ? [[values.group(born), given.get(born)] as const] : [], ...dropped.flatMap(([noun, value]) => identities.filter(place => place.noun === noun).flatMap(place => valuesAt(value, place.fields).map(item => [values.group(place), item] as const)))]
 			const exists = ours ? new Map([...state.exists, [born, about.has(born) || !named(born) ? true : given.get(born) ?? true]]) : state.exists
 			const after: State = { ...done, exists, picked: pickedBy(state, parts, step.outcome, picked, used) }
 			// 剛做的事是對誰做的（17 §2〔共識：D570 (6)〕）。
@@ -554,27 +569,28 @@ export function stateSystem({ world, relevant, values, stepper, evaluator, condi
 		let complete = true
 		for (const { noun, fresh } of outcome.choices ?? []) {
 			options = options.flatMap((option) => {
-				const taken = [...params.values(), ...option.values.values()]
+				const taken = new Map([...params, ...option.values])
 				const add = (value: unknown, doubts: readonly Reason[] = []): Pick => ({ values: new Map([...option.values, [noun, value]]), ...doubts.length + (option.doubts?.length ?? 0) > 0 ? { doubts: [...option.doubts ?? [], ...doubts] } : {} })
+				const unknownPick = (nouns: readonly string[]): readonly Reason[] => nouns.length === 0 ? [] : [{ code: 'value_unknown', operation, outcome: outcome.id, nouns }]
 				const group = values.group(noun)
 				const allowed = (value: unknown): boolean => fits(state, noun, makes, seats.get(noun), value)
 				// 主張說的那一種，別的又沒有關係時，只看挑到它的；`fresh` 在它已經有了之後，挑的是別的。
 				const wanted = about.has(noun) && makes.has(noun) && (!fresh || state.exists.get(noun) === false) && (!crowded(noun) || seats.get(noun)?.at === 'here') ? asked.names.get(noun) : undefined
-				if (wanted !== undefined) return !fresh || !group || typeof wanted !== 'string' || mayPick(state, noun, group, taken)(wanted) ? [add(wanted)] : []
-				if (fresh && group) return newNames(state, noun, group, taken).filter(item => allowed(item.value)).map(({ value, sure }) => add(value, sure ? [] : [{ code: 'value_unknown', operation, outcome: outcome.id, nouns: hidden(group) }]))
+				if (wanted !== undefined) return !fresh || !group || typeof wanted !== 'string' || mayPick(state, noun, group, taken)(wanted) ? [add(wanted, group && fresh ? unknownPick(heldBy(state, noun, wanted)) : [])] : []
+				if (fresh && group) return newNames(state, noun, group, taken).filter(item => allowed(item.value)).map(({ value, unsure }) => add(value, unknownPick(unsure)))
 				if (fresh) {
 					// 值用得完的（或照數字試的）：哪些用過了、用完了沒有，等放好幾個主體時再做，先都不確定。
 					complete = false
 					return values.domain(noun).values.filter(allowed).map(value => add(value, [{ code: 'fresh_not_exhausted', operation, outcome: outcome.id, noun }]))
 				}
-				const found = (seats.has(noun) ? undefined : replaced?.(operation, noun)) ?? optionsFor(state, noun, taken)
+				const found = (seats.has(noun) ? undefined : replaced?.(operation, noun)) ?? optionsFor(state, noun, taken.values())
 				complete &&= found.complete
 				return found.values.filter(allowed).map(value => add(value))
 			})
 		}
 		// `fresh` 和同一個結果挑的其他值都不同，不看先後（17 §1.1）。
 		const alone = (outcome.choices ?? []).filter(choice => choice.fresh).map(choice => choice.noun)
-		return { options: options.filter(({ values: own }) => alone.every(noun => [...own].every(([other, value]) => other === noun || value !== own.get(noun)))), complete }
+		return { options: options.filter(({ values: own }) => alone.every(noun => [...own].every(([other, value]) => other === noun || (values.group(noun) ? wordOf(other, value) !== wordOf(noun, own.get(noun)) : value !== own.get(noun))))), complete }
 	}
 
 	// ---- 環境事件、外面改的、沒有人做事 ----
@@ -661,7 +677,7 @@ export function stateSystem({ world, relevant, values, stepper, evaluator, condi
 			}
 			if (first) observer?.happened?.({ operation: parts.operation.id, outcome: step.outcome })
 			if (stops({ operation: parts.operation.id, outcome: step.outcome }, over, to, step.doubts)) continue
-			if (first) done.push({ operation: parts.operation.id, outcome: step.outcome, key: keyOf(to) })
+			if (first) done.push({ operation: parts.operation.id, outcome: step.outcome, key: keyOf(to), sure: step.doubts.length === 0 })
 			steps.push(step.doubts.length > 0 ? { label, to, doubts: reasonsOf(step.doubts) } : { label, to })
 		}
 		for (const item of relevant.environment) for (const { move, doubts, beyond: over } of event(state, item)) {
@@ -671,7 +687,10 @@ export function stateSystem({ world, relevant, values, stepper, evaluator, condi
 		}
 		for (const noun of free) for (const value of optionsFor(state, noun, []).values) for (const { to } of freed(state, noun, value)) steps.push({ label: { kind: 'free', noun, value }, to })
 		if (state.happened) steps.push({ label: { kind: 'idle' }, to: { ...state, happened: undefined } })
-		if (first) observer?.expanded?.(state, key, { to: steps.flatMap(step => step.lost ? [] : [keyOf(step.to)]), made: done, blocked })
+		if (first && observer?.expanded) {
+			const to = steps.flatMap(step => step.lost ? [] : [{ key: keyOf(step.to), sure: step.doubts === undefined }])
+			observer.expanded(state, key, { to: to.map(item => item.key), sure: to.filter(item => item.sure).map(item => item.key), made: done, blocked })
+		}
 		const [head, ...rest] = [...omitted].sort()
 		return head === undefined ? { steps } : { steps, omitted: [head, ...rest] }
 	}

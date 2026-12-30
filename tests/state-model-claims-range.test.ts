@@ -80,6 +80,27 @@ describe('要存進去的名詞的上下限也試（D584 (3)）', () => {
 	it('先存在別的名詞，再抄過去', async () => {
 		expect(await ask([typed(between(0, 100)), noun('m', between(0, undefined), { initial: '0', ...SYSTEM }), noun('q', between(0, undefined)), flag('g'), ...does('put', { m: n('q') }, { params: ['q'] }), ...does('copy', { n: n('m'), g: FALSE })], off)).toBe('undecided value_out_of_type(copy done n)')
 	})
+
+	describe('沿著「存進去」的關係往回傳（D587 (11)）', () => {
+		const top = typed(between(undefined, 100))
+		/** 對每一個放得下的 `n` 都成立，只有超出型別時才不知道。 */
+		const always = any(cmp('lte', n('n'), int(3)), cmp('gt', n('n'), int(3)))
+		const m = (extra: Json) => noun('m', NUMBER, { ...SYSTEM, ...extra })
+		const k = number('k', 0)
+		const starts = { free: { outside: 'free', initial: '0' }, fixed: { outside: 'fixed' }, 沒寫起始值: {} } as const
+
+		it.each(Object.entries(starts))('%s 的名詞：直接存、加一再存、隔一個名詞', async (_, extra) => {
+			for (const value of [n('m'), plus('m', 1)]) expect(await ask([m(extra), top, ...does('b', { n: value })], always)).toMatch(/^undecided .*value_out_of_type\(b done n\)/u)
+			expect(await ask([m(extra), k, top, ...does('a', { k: n('m') }), ...does('b', { n: n('k') })], always)).toMatch(/^undecided .*value_out_of_type\(b done n\)/u)
+		})
+
+		it('參數隔著別的名詞或清單的欄位', async () => {
+			const given = (value: Json) => [noun('q', NUMBER), m({ initial: '0' }), top, ...does('a', { m: n('q') }, { params: ['q'] }), ...does('b', { n: value })]
+			for (const value of [n('m'), plus('m', 1), cmp('sub', int(7), n('m'))]) expect(await ask(given(value), always)).toMatch(/^undecided .*value_out_of_type\(b done n\)/u)
+			const list = [noun('q', NUMBER), noun('ls', { type: 'list', fields: [field('x', NUMBER)] }, { initial: [], ...SYSTEM }), top, ...does('a', { ls: { edit: { add: [{ record: { x: n('q') } }] } } }, { params: ['q'] }), ...does('b', { n: { op: 'sum', list: 'ls', as: 'r', of: { field: 'x', of: 'r' } } })]
+			expect(await ask(list, always)).toMatch(/^undecided .*value_out_of_type\(b done n\)/u)
+		})
+	})
 })
 
 const ROWS = (extra: Json = {}) => noun('rows', { type: 'list', fields: [field('id', TEXT)], identity: 'id', ...extra }, { initial: [], ...SYSTEM })
@@ -240,6 +261,14 @@ describe('被擋的一步會翻面，但是同一個方向看過了（D584 (1)�
 			const space = await claimSpace(cleanup, [rows('other'), rows('ls'), flag('lost'), ...more, ...fill('ls'), ...bad], { c: { kind: 'recoverability', assert: BACK } })
 			expect(space.ask()).toBe('holds')
 			expect([...space.limits()].sort()).toEqual(['ls<=2', 'other<=2'])
+		})
+
+		it('一步的限定完全包含在另一步的裡面，併成大的那一組（D587 (4)）', async () => {
+			// `more` 只被 `other` 擋，`bad` 被兩份一起擋：一起放大，兩步都走得過去。
+			const more = does('more', put('other'), { when: all(cmp('eq', size('other'), int(2)), not(BACK)) })
+			const alone = does('again', put('other'), { when: all(cmp('eq', size('other'), int(2)), cmp('eq', size('ls'), int(0))) })
+			const spec = [rows('ls'), rows('other'), flag('lost'), ...fill('ls'), ...fill('other'), ...trap('ls', put('other'), [cmp('eq', size('other'), int(2))]), ...alone, ...more]
+			expect(await ask(spec, BACK, 'recoverability')).toMatch(/^fails (fill\w+:done ){4}bad:done$/u)
 		})
 
 		it('做完回得去的，照原本的答案和限定', async () => {

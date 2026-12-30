@@ -49,18 +49,19 @@ describe('一開始的資料已經用掉的，`for` 和起點也要試（D585 (7
 		}
 	})
 
-	it('沒有寫起始值、不會變的名詞可能就是它：`recoverability` 要每一種都回得去，`reachability` 只要有一種', async () => {
+	it('沒有寫起始值、不會變的名詞可能就是它：`recoverability` 要每一種都回得去', async () => {
 		const spec = [...base(), listed('o', TEXT, { initial: [{ id: 'ab' }] }), noun('fixed', TEXT, { ...SYSTEM, outside: 'fixed' })]
 		const space = await at(spec, { back: back(same('last', 'fixed'), waiting), reached: reach(all(same('last', 'fixed'), not(waiting))) })
 		expect(space.ask('back')).toBe('fails')
-		expect(space.ask('reached')).toMatch(/^holds/u)
+		// 有關的名詞現在存著的，挑不挑得到有兩種讀法（D587 (13) 和 D585 (7)），兩邊都不說。
+		expect(space.ask('reached')).toBe('undecided value_unknown(pick done fixed)')
 	})
 
 	it('整數也試；編號之間當成不會重複，所以只到沒有查完（D559）', async () => {
 		const start = cmp('eq', n('last'), int(77))
 		const spec = [noun('q', NUMBER), noun('z', NUMBER), noun('last', NUMBER, { ...SYSTEM, initial: '77' }), ...does('pick', { last: n('z') }, { when: start, ...fresh('z') }), listed('o', NUMBER, { initial: [{ id: '5' }] })]
 		const space = await at(spec, { reached: reach(same('last', 'q'), Q), back: back(same('last', 'q'), start, Q) })
-		for (const key of ['reached', 'back']) expect(space.ask(key)).toBe('undecided not_found_in_range(names_apart)')
+		for (const key of ['reached', 'back']) expect(space.ask(key)).toMatch(/^undecided not_found_in_range\(names_apart\)/u)
 	})
 
 	it('不同型別的識別值不擋：整數的 5 不是文字', async () => {
@@ -74,11 +75,12 @@ describe('一開始的資料已經用掉的，`for` 和起點也要試（D585 (7
 	it('排在前面的那一個放不進型別時，換下一個放得下的', async () => {
 		const start = cmp('eq', n('last'), int(77))
 		const LARGE = { type: 'integer', min: '100' }
-		for (const [ids, answer] of [[['5', '500'], 'undecided not_found_in_range(names_apart)'], [['5'], 'holds']] as const) {
+		for (const [ids, answer] of [[['5', '500'], /^undecided not_found_in_range\(names_apart\)/u], [['5'], /^holds$/u]] as const) {
 			const spec = [noun('q', LARGE), noun('z', NUMBER), noun('last', NUMBER, { ...SYSTEM, initial: '77' }), noun('fixed', LARGE, { ...SYSTEM, outside: 'fixed' }), ...does('pick', { last: n('z') }, { when: start, ...fresh('z') }), listed('o', NUMBER, { initial: ids.map(id => ({ id })) })]
 			const space = await at(spec, { asked: back(same('last', 'q'), start, Q), fixed: back(same('last', 'fixed'), start) })
-			expect(space.ask('asked')).toBe(answer)
-			expect(space.ask('fixed')).toBe(answer)
+			expect(space.ask('asked')).toMatch(answer)
+			// `fixed` 自己存著的那一個，挑不挑得到有兩種讀法（D587 (13)）。
+			expect(space.ask('fixed')).toMatch(/^undecided /u)
 		}
 	})
 
@@ -209,9 +211,9 @@ describe('看不到的操作用掉值有限的文字（D585 (6)）', () => {
 		expect(space.limits('reached')).toEqual([])
 	})
 
-	it('`choices` 只剩一個值時，不是 `recoverability` 也列', async () => {
-		const spec = [noun('fixed', TEXT, { ...SYSTEM, outside: 'fixed' }), ...base(all(waiting, not(cmp('eq', n('fixed'), lit('text', 'zz'))))), predicated('choice', 'tmp:only', 'pick', 'done', same('z', 'fixed'))]
-		const claims = { c: { kind: 'invariant', assert: any(waiting, same('last', 'fixed')) } }
+	it('挑的值有 `choices` 的限制時，不是 `recoverability` 也列', async () => {
+		const spec = [...base(), predicated('choice', 'tmp:only', 'pick', 'done', cmp('neq', n('z'), lit('text', 'yy')))]
+		const claims = { c: { kind: 'invariant', assert: any(waiting, cmp('neq', n('last'), lit('text', 'yy'))) } }
 		expect((await at(spec, claims)).limits()).toEqual([])
 		const space = await at([...spec, ...lost.用fresh挑!], claims)
 		expect(space.ask()).toBe('holds')

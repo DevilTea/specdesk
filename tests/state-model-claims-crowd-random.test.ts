@@ -2,12 +2,13 @@ import { rm } from 'node:fs/promises'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { rng } from './support/random-spec'
+import { contradictions, opposed } from './support/opposed'
 import type { Verdict } from './support/random-claims'
+import { rng } from './support/random-spec'
 import { randomSubjects } from './support/random-subjects'
 import { claimSpace, type ClaimSpace } from './support/state-claim'
 
-// 好幾個主體互相影響的隨機小規格：引擎的結論和直接照 17 章寫的窮舉比（`support/random-subjects.ts`），同一份換一種寫法時答案也要一樣。只看有沒有說錯；沒有查完的不算錯，但是不能太多。
+// 好幾個主體互相影響的隨機小規格：引擎的結論和直接照 17 章寫的窮舉比（`support/random-subjects.ts`），同一份換一種寫法時答案也要一樣。同一件事用 `invariant` 和 `reachability` 各問一次，也不能互相矛盾（`support/opposed.ts`）。只看有沒有說錯；沒有查完的不算錯，但是不能太多。
 
 vi.setConfig({ testTimeout: 300_000 })
 
@@ -39,7 +40,13 @@ describe('好幾個主體的隨機規格不說錯', () => {
 			const spec = randomSubjects(rng(seed), undefined, 5, linked)
 			const other = randomSubjects(rng(seed), rng(seed + 1_000_000), 5, linked)
 			const spaces: ClaimSpace[] = []
-			for (const { operations, claims } of [spec, other]) spaces.push(await claimSpace(cleanup, operations, Object.fromEntries(claims.map((claim, index) => [`c${index}`, claim.json]))))
+			for (const { operations, claims } of [spec, other]) {
+				const asked = Object.fromEntries(claims.map((claim, index) => [`c${index}`, claim.json]))
+				const pairs = operations === spec.operations ? opposed(asked) : {}
+				const space = await claimSpace(cleanup, operations, { ...asked, ...pairs })
+				found.push(...contradictions(space, pairs, { maxTime: 1_000, maxStates: 10_000 }).map(item => `${seed}/${item}`))
+				spaces.push(space)
+			}
 			const verdicts = spec.verdicts()
 			for (const [index, claim] of spec.claims.entries()) {
 				const answers = spaces.map(space => space.ask(`c${index}`, { maxTime: 3_000, maxStates: 30_000 }))
