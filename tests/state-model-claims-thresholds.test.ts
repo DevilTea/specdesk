@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { all, any, claimSpace, does, FALSE, flag, happens, n, NATURAL, not, NUMBER, number, plus, SYSTEM, TRUE } from './support/state-claim'
-import { cmp, effect, failure, field, int, type Json, noun, operation, outcome, predicated, yes } from './support/state-model'
+import { cmp, effect, failure, field, int, type Json, noun, operation, outcome, predicated, rule, yes } from './support/state-model'
 
 // 碰得到門檻才算數（17 §5.1〔共識：D555 (10)、D564 (1)、D570 (7)、D571〕）。計畫 §3.3 列的每一題；答案照 17 章手推。
 
@@ -143,5 +143,43 @@ describe('前提（strictness 第 57 列：規則還沒定，先說沒有查完�
 	it('沒有被擋過時照樣是成立', async () => {
 		const space = await claimSpace(cleanup, [number('a', 0), ...does('inc', { a: plus('a', 1) }, { when: cmp('lt', n('a'), int(3)) })], { c: { kind: 'absence', after: cmp('gt', n('a'), int(3)), never: happens('inc') } })
 		expect(space.ask()).toBe('holds (premise)')
+	})
+})
+
+describe('比較寫在 Predicate 裡：照它是哪一個條件讀到的看', () => {
+	const many = cmp('gte', count('log'), int(100))
+	const few = cmp('lte', count('log'), int(100))
+	const spec = [LOG, flag('x'), ...does('add', { log: add(1) }), ...does('mark', { x: TRUE }), ...does('clear', { x: FALSE })]
+	const x = yes(n('x'))
+	/** 同一個比較的四種寫法。由 Predicate 算出的名詞自己也是一個比較（`isOwn = true`），所以位置的編號不同。 */
+	const cases: Readonly<Record<string, readonly [claim: (condition: Json) => Json, condition: Json, answer: RegExp]>> = {
+		assert: [assert => ({ kind: 'invariant', assert }), few, /^undecided threshold_not_reached\(log assert#\d\)$/u],
+		'recoverability 的 assert': [assert => ({ kind: 'recoverability', assert }), few, /^undecided threshold_not_reached\(log assert#\d\)/u],
+		when: [when => ({ kind: 'recoverability', when, assert: cmp('eq', count('log'), int(0)) }), many, /^undecided threshold_not_reached\(log when#\d\), threshold_not_reached\(log when\)$/u],
+		after: [after => ({ kind: 'absence', after, never: happens('add') }), many, /^undecided threshold_not_reached\(log after#\d\), threshold_not_reached\(log after\)$/u],
+		never: [never => ({ kind: 'absence', after: happens('mark'), never }), many, /^undecided threshold_not_reached\(log never#\d\)$/u],
+		// `until` 不看門檻（17 §5.1）：只列限定。
+		until: [until => ({ kind: 'absence', after: happens('mark'), until, never: all(x, not(x)) }), many, /^holds$/u],
+	}
+	const ways: Readonly<Record<string, (condition: Json) => readonly [readonly SemanticOperation[], Json]>> = {
+		直接寫: condition => [[], condition],
+		Predicate: condition => [[rule('tmp:own', { expression: { predicates: { own: { predicate: condition } } } })], { predicate: 'own' }],
+		Predicate再讀Predicate: condition => [[rule('tmp:own', { expression: { predicates: { own: { predicate: { predicate: 'inner' } }, inner: { predicate: condition } } } })], { predicate: 'own' }],
+		由Predicate算出的名詞: condition => [[rule('tmp:own', { expression: { predicates: { own: { predicate: condition } } } }), noun('isOwn', { type: 'boolean' }, { definedBy: { predicate: 'own' } })], yes(n('isOwn'))],
+	}
+
+	it.each(Object.entries(cases))('%s', async (_, [claim, condition, answer]) => {
+		for (const way of Object.values(ways)) {
+			const [extra, own] = way(condition)
+			const space = await claimSpace(cleanup, [...spec, ...extra], { c: claim(own) })
+			expect(space.ask()).toMatch(answer)
+			if (space.ask() === 'holds') expect(space.limits()).toEqual(['log<=2'])
+		}
+	})
+
+	it('同一個 Predicate 兩個條件都讀到時，要看門檻的那一個照樣看', async () => {
+		const [extra, own] = ways.Predicate!(many)
+		const space = await claimSpace(cleanup, [...spec, ...extra], { c: { kind: 'absence', after: happens('mark'), until: own, never: own }, d: { kind: 'absence', after: happens('mark'), until: all(own, x), never: all(own, not(x)) } })
+		for (const key of ['c', 'd']) expect(space.ask(key)).toMatch(/^undecided threshold_not_reached\(log never#\d\)$/u)
 	})
 })
