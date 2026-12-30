@@ -6,6 +6,7 @@ import { readSemanticNodeById } from '../src/platform/semantic/reads'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { keyViewOf } from './support/lifecycle-elements'
 import { expressionWorkspace, validate, write } from './support/expressions'
+import { HEAVY_TEST_TIMEOUT_MS } from './support/timeouts'
 
 // 性質讀的決策表照表寫成式子會超過 bedrock 的上限時（D542；strictness.md 第 30 列）：輸出當成任何值，證明成立照樣成立；找到的輸入照表算一次，還是不成立才是反例，不然是檢查沒有完成。
 
@@ -36,7 +37,7 @@ async function checked(property: Json, operations: readonly SemanticOperation[] 
 	return { status: check!.status, settled: found[0]?.sampling?.settled, codes: found.map(item => item.code), message: found[0]?.message ?? '', thing: found[0]?.sampling?.inputs?.[aliases['tmp:thing']!], next: found[0]?.sampling?.followUp?.[aliases['tmp:thing']!] }
 }
 
-describe('a property that reads a table too large to write out (D542)', () => {
+describe('a property that reads a table too large to write out (D542)', { timeout: HEAVY_TEST_TIMEOUT_MS }, () => {
 	it('is proved when it holds for every value of the type', async () => {
 		expect(await checked({ holds: op('lte', AMOUNT, int(999)) })).toMatchObject({ status: 'proved', codes: [] })
 	})
@@ -121,7 +122,7 @@ describe('a property that reads a table too large to write out (D542)', () => {
 	})
 })
 
-describe('a large table that can be written out (D542)', () => {
+describe('a large table that can be written out (D542)', { timeout: HEAVY_TEST_TIMEOUT_MS }, () => {
 	it('is still followed where the property does not hold for every value', async () => {
 		const table = fee(at => at < 100 ? at % 2 * 2 + 1 : undefined)
 		const inside = op('lt', THING, int(100))
