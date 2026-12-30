@@ -4487,7 +4487,34 @@ const free = { size: undefined, only: undefined, subjects: undefined, wide: unde
   const setP = one('set', ['p'], ['other', 'hit'], not(N('hit')), { other: N('p'), hit: L(true) }), later = claim({ kind: 'recoverability', when: all(N('hit'), eq(N('other'), L(5000)), not(pre('last'))), assert: all(pre('last'), eq(N('last'), L(5000))) }), seen = [far({ initial: [] }), noun('eye', B, { initial: false, ...sys }), ...one('see', [], ['eye'], isIn('far', N('other')), { eye: L(true) })]
   const now = [i, p, lastI, ...pickI, other({ initial: '1' }), noun('hit', B, { initial: false, ...sys }), ...setP, ...seen]
   tn('D587 無關的單一整數現在的值不擋 fresh', [...now, later], 'holds', free)
-  tn('D587 有關的單一整數現在的值照樣擋 fresh', [...now, ...tie, later], 'fails', free)
+  tn('D587 有關的單一整數現在的值照樣擋 fresh', [...now, ...keep, later], 'fails', free)
+  // (13) 有關的名詞現在存著什麼也要看，主張有沒有讀到它答案都一樣。tie 和主張無關，只讓 other 和挑的編號有關
+  //   set 把 p 存進 other，p 是 q 時 pick 挑不到 q，last 只能挑一次，回不去。整數靠「不同的編號之間不會重複」，所以是沒有查完（§5.3）
+  for (const [w, ty, want] of [['文字', T, 'fails'], ['整數', int(1), 'unfinished']]) for (const seen of [true, false]) {
+    const b = [noun('i', ty), noun('p', ty), noun('q', ty), noun('last', opt(ty), { initial: null, ...sys }), ...pickI, noun('other', opt(ty), { initial: null, ...sys }), noun('hit', B, { initial: false, ...sys }), ...setP, ...tie]
+    const nm = `D587 ${w}，${seen ? '主張讀到' : '主張沒讀到'}有關的名詞`
+    limit(nm, tn(nm, [...b, claim({ kind: 'recoverability', for: ['q'], when: all(N('hit'), ...(seen ? [pre('other'), eq(N('other'), N('q'))] : []), not(pre('last'))), assert: all(pre('last'), eq(N('last'), N('q'))) })], want, free), 'ids', w === '整數')
+  }
+  // 挑的值沒有地方讀到：不算被用掉，other 不用放，也不列限定（D585 (4)）
+  for (const [w, ty] of [['文字', T], ['整數', int(1)]]) {
+    const nm = `D587 ${w}，挑的值沒有拿去比`, r = tn(nm, [noun('i', ty), noun('p', ty), noun('last', opt(ty), { initial: null, ...sys }), noun('other', opt(ty), { initial: null, ...sys }), noun('hit', B, { initial: false, ...sys }), noun('did', B, { initial: false, ...sys }), ...setP, ...tie, ...one('pick', [], ['last', 'did'], not(N('did')), { last: N('i'), did: L(true) }, fr('i')), claim({ kind: 'recoverability', when: N('hit'), assert: N('did') })], 'holds', free)
+    limit(nm, r, 'ids', false)
+    if (r) check(`${nm}，不放 other`, !r.chosen.only.nouns.includes('other'), r.chosen)
+  }
+  // (13) burn 用 fresh 挑另一個名詞存進有關的 other：先挑走 q 就回不去；問走不走得到時，不去做 burn 就好
+  for (const [w, ty, want] of [['文字', T, 'fails'], ['整數', int(1), 'unfinished']]) {
+    const b = [noun('i', ty), noun('z2', ty), noun('q', ty), noun('last', opt(ty), { initial: null, ...sys }), ...pickI, noun('other', opt(ty), { initial: null, ...sys }), ...one('burn', [], ['other'], null, { other: N('z2') }, fr('z2')), ...tie], hit5 = all(pre('last'), eq(N('last'), N('q')))
+    tn(`D587 ${w}，別的操作挑走，存進有關的名詞`, [...b, claim({ kind: 'recoverability', for: ['q'], when: not(pre('last')), assert: hit5 })], want, free)
+    tn(`D587 ${w}，別的操作挑走，問走得到`, [...b, claim({ kind: 'reachability', for: ['q'], assert: hit5 })], 'holds', free)
+  }
+  // (13) reachability：pick 之前一定要先做 lay，它把 5000 存進 other，之後挑不到 5000。寫死的整數不避開，要看 other 現在的值
+  const lay = v => [...one('lay', [], ['other', 'hit'], not(N('hit')), { other: L(v), hit: L(true) }), ...one('pick', [], ['last'], all(N('hit'), not(pre('last'))), { last: N('i') }, fr('i'))]
+  for (const [v, a, b] of [[5000, 'fails', 'unfinished'], [4999, 'holds', 'holds']]) {
+    const base = [i, lastI, noun('other', opt(int(1)), { initial: null, ...sys }), noun('hit', B, { initial: false, ...sys }), ...lay(v), reach5([])]
+    tn(`D587 走到之前一定先存 ${v}，互相存入`, [...base, ...keep], a, free)
+    tn(`D587 走到之前一定先存 ${v}，只有比過`, [...base, ...tie], b, free)
+    tn(`D587 走到之前一定先存 ${v}，無關`, base, 'holds', free)
+  }
   // (6) 寫進單一名詞不算用掉
   limit('D587 存進單一名詞不算占住', tn('D587 存進單一名詞不算占住', [i, p, lastI, ...pickI, noun('memo', int(1), { initial: '1', ...sys }), ...one('note', ['p'], ['memo'], null, { memo: N('p') }), to], 'holds', free), 'ids', false)
 

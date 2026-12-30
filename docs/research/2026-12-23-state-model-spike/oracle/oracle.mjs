@@ -75,6 +75,7 @@ function* product(lists, i = 0, acc = []) {
 
 const CLAIM_PARTS = ['assume', 'when', 'assert', 'after', 'until', 'never']
 
+const slotNoun = s => s[0] === 'n' ? s.slice(2) : s.slice(2, s.lastIndexOf('/')) // 位置屬於哪一個名詞、哪一份清單
 class Shape {
   constructor(batch) {
     this.batch = batch
@@ -425,11 +426,136 @@ class Shape {
     const d = x.noun !== undefined ? this.nouns.get(x.noun)?.definedBy : null
     return d?.predicate !== undefined ? follow(this.preds, d.predicate) : d?.formula !== undefined ? follow(this.forms, d.formula) : inside(x)
   }
+  // ── 名字的分組（§5.1）──
+  // 位置（slot）= 純量名詞 'n:<key>' 或清單欄位 'f:<清單>/<欄位>'。互相比相等、互相存入、用 with 對上、ref 指到的，算同一組。
+  // 文字全部是一組。整數的組要當成名字：裡面有清單的識別欄位或 fresh 挑的名詞、只拿來比 eq／neq 和存入、沒有任何一個同時寫上下限。
+  // 只看現在問的這一條主張（D585 (7)）；沒有給就看全部
+  links(claim) {
+    const up = new Map(), types = new Map(), badS = new Set(), gapS = new Set(), lits = [], seeds = new Set() // gapS：和算出來的、會變的數比過，沒辦法用幾個數代表全部
+    const find = x => { while (up.get(x) !== x) x = up.get(x); return x }
+    const union = (a, b) => { if (up.has(a) && up.has(b)) up.set(find(a), find(b)) }
+    const add = (slot, t) => { up.set(slot, slot); types.set(slot, this.type(t)) }
+    for (const n of this.nouns.values()) {
+      const t = this.type(n.type)
+      if (t.type !== 'list') { add(`n:${n.key}`, t); continue }
+      for (const [f, ft] of Object.entries(t.fields)) add(`f:${n.key}/${f}`, ft)
+      if (t.identity) seeds.add(`f:${n.key}/${t.identity}`)
+    }
+    for (const [s, t] of types) if (t.type === 'ref') union(s, `f:${t.list}/${this.nounType(t.list).identity}`)
+    for (const [s, r] of this.flow) union(s, r) // 互相存入的，包括整份清單存的
+    for (const op of this.allOps) for (const o of op.outcomes) for (const c of o.choices ?? []) if (c.fresh) seeds.add(`n:${c.noun}`)
+    // 一個運算式的值可能直接來自哪些位置、哪些固定的值；bad = 算出來的
+    const atoms = (x, al, depth = 0) => {
+      const z = { slots: [], lits: [], bad: false }
+      if (depth > 50 || x === null || typeof x !== 'object' || x.absent) return z
+      const join = y => { z.slots.push(...y.slots); z.lits.push(...y.lits); z.bad ||= y.bad }
+      if (x.literal) { const { type, value } = x.literal; if (value !== undefined && value !== null) z.lits.push(type === 'integer' ? Number(value) : value) }
+      else if (x.op === 'if') { join(atoms(x.then, al, depth + 1)); join(atoms(x.else ?? null, al, depth + 1)) }
+      else if (x.op === 'add' || x.op === 'sub') { // 全部是固定的數就算得出來，當成寫出來的（§5.1「2000 + 3000」）；可能的數太多就當成算出來的（strictness 第 71 列）
+        const zs = x.args.map(y => atoms(y, al, depth + 1))
+        let vs = [null]
+        for (const y of zs) if (vs) vs = y.bad || y.slots.length || !y.lits.length || y.lits.some(v => typeof v !== 'number') ? null : uniq(vs.flatMap(a => y.lits.map(b => a === null ? b : x.op === 'add' ? a + b : a - b))).slice(0, 1001)
+        if (vs && vs.length <= 1000) z.lits.push(...vs); else z.bad = true
+      }
+      else if (x.op) z.bad = true
+      else if (x.formula !== undefined) join(atoms(this.forms.get(x.formula), al, depth + 1))
+      else if (x.field !== undefined) z.slots.push(`f:${al[x.of]}/${x.field}`)
+      else if (x.noun !== undefined) {
+        const d = this.nouns.get(x.noun)?.definedBy
+        if (d?.formula !== undefined) join(atoms(this.forms.get(d.formula), al, depth + 1)); else if (d) z.bad = true; else z.slots.push(`n:${x.noun}`)
+      }
+      return z
+    }
+    const link = (a, b) => {
+      const all = [...a.slots, ...b.slots]
+      for (const s of all.slice(1)) union(all[0], s)
+      if (all.length) for (const v of [...a.lits, ...b.lits]) lits.push([all[0], v])
+      if (a.bad || b.bad) for (const s of all) { badS.add(s); gapS.add(s) }
+    }
+    const slot = s => ({ slots: [s], lits: [], bad: false })
+    // 整份清單拿來比：可能是哪幾份，裡面每一個欄位各算一個比較（§5.1）
+    const wholes = (x, d = 0) => {
+      if (d > 50 || x === null || typeof x !== 'object') return []
+      if (x.op === 'if') return [...wholes(x.then, d + 1), ...wholes(x.else ?? null, d + 1)]
+      if (x.formula !== undefined) return wholes(this.forms.get(x.formula), d + 1)
+      if (x.noun === undefined) return []
+      const f = this.nouns.get(x.noun)?.definedBy?.formula
+      return f !== undefined ? wholes(this.forms.get(f), d + 1) : this.nounType(x.noun)?.type === 'list' ? [x.noun] : []
+    }
+    const see = (x, al) => this.visit(x, al, (y, a) => {
+      if (y.op === 'eq' || y.op === 'neq') {
+        link(atoms(y.args[0], a), atoms(y.args[1], a))
+        const ls = y.args.flatMap(z => wholes(z))
+        for (const l of ls.slice(1)) for (const f of Object.keys(this.nounType(l).fields)) if (up.has(`f:${ls[0]}/${f}`)) link(slot(`f:${ls[0]}/${f}`), slot(`f:${l}/${f}`))
+      }
+      else if (['lt', 'lte', 'gt', 'gte', 'add', 'sub'].includes(y.op)) {
+        const zs = y.args.map(z => atoms(z, a))
+        for (const z of zs) for (const s of z.slots) { badS.add(s); if (['add', 'sub'].includes(y.op) || zs.some(q => q !== z && (q.bad || q.slots.length))) gapS.add(s) }
+        // 比大小也是比過，寫死的那個數和它有關（§1.1）；比大小不會連成一組。只拿來加減的數不算
+        if (!['add', 'sub'].includes(y.op)) for (const [p, q] of [zs, [zs[1], zs[0]]]) for (const s of p.slots) for (const v of q.lits) lits.push([s, v])
+      }
+      else if (y.op === 'sum') for (const s of atoms(y.of, { ...a, [y.as]: y.list }).slots) { badS.add(s); gapS.add(s) }
+      else if (y.happens) for (const [k, e] of Object.entries(y.happens.with ?? {})) link(slot(`n:${k}`), atoms(e, a))
+    })
+    for (const x of [...this.preds.values(), ...this.forms.values()]) see(x, {})
+    for (const c of claim ? [claim] : this.claims.values()) for (const k of ['assume', 'when', 'assert', 'after', 'until', 'never']) if (c[k]) see(c[k], {}) // 只算現在問的這一條（D585 (7)）
+    for (const r of this.rules) {
+      for (const e of r.expression?.effects ?? []) for (const [n, v] of Object.entries(e.set)) {
+        for (const y of this.setExprs(n, v)) see(y.x, y.al)
+        if (!v.edit) { if (up.has(`n:${n}`)) link(slot(`n:${n}`), atoms(v, {})); continue }
+        for (const [f, y] of Object.entries(v.edit.change?.set ?? {})) link(slot(`f:${n}/${f}`), atoms(y, { [v.edit.change.as]: n }))
+        for (const y of v.edit.add ?? []) for (const [f, z] of Object.entries(y.record ?? {})) link(slot(`f:${n}/${f}`), atoms(z, {}))
+      }
+      for (const row of r.decisionTable?.rules ?? []) for (const [i, c] of Object.entries(row.when ?? {})) {
+        const a = atoms(this.inputExpr(i), {})
+        for (const y of Array.isArray(c) ? c : [c]) {
+          if (y !== null && typeof y === 'object') for (const s of a.slots) { badS.add(s); for (const v of Object.values(y)) if (/^-?\d+$/.test(v)) lits.push([s, Number(v)]) }
+          else link(a, { slots: [], lits: [/^-?\d+$/.test(y) && this.base(types.get(a.slots[0]))?.type === 'integer' ? Number(y) : y], bad: false })
+        }
+      }
+    }
+    for (const n of this.nouns.values()) if (has(n, 'initial') && n.initial !== null) {
+      const t = this.type(n.type), num = (v, ft) => this.base(ft)?.type === 'integer' ? Number(v) : v
+      if (t.type !== 'list') lits.push([`n:${n.key}`, num(n.initial, t)])
+      else for (const row of n.initial) for (const [f, ft] of Object.entries(t.fields)) if (row[f] !== null && row[f] !== undefined) lits.push([`f:${n.key}/${f}`, num(row[f], ft)])
+    }
+    const roots = new Map()
+    for (const s of up.keys()) { const r = find(s); if (!roots.has(r)) roots.set(r, []); roots.get(r).push(s) }
+    return { roots, types, badS, gapS, lits, seeds }
+  }
   // §6「哪些算相關」：反覆加，直到不再變多。
   // kinds 是主張說的和相關的名詞、Lifecycle 所屬的主體；hosts 另外加上相關的操作碰到的（不管透過哪一個名詞），建立它們的操作也相關
   cone(claim) {
     this.coneCache ??= new Map()
     if (this.coneCache.has(claim)) return this.coneCache.get(claim)
+    // 用不完的 fresh「有沒有比」只看和主張有關的，有比的又會讓更多東西相關（第 8 點，D587 (13)），所以反覆算到不再變多
+    for (const want = new Set(); ;) {
+      const c = this.coneFrom(claim, want), n = want.size
+      this.coneCache.set(claim, c)
+      this.seenCmp?.delete(claim)
+      for (const k of c.ops) if (this.info.has(k)) for (const x of this.openPicks(claim, this.info.get(k), true)) if (!want.has(x) && this.compared(claim, x)) want.add(x)
+      if (want.size === n) return c
+    }
+  }
+  // 和 fresh 挑的名詞 x 有關（同一組：比過、互相存入、with）的存下來的名詞和清單的欄位（§1.1）
+  kin(claim, x) {
+    this.kinCache ??= new Map()
+    if (!this.kinCache.has(claim)) this.kinCache.set(claim, [...this.links(claim).roots.values()])
+    return this.kinCache.get(claim).find(ms => ms.includes(`n:${x}`)).filter(s => this.storedAll.has(slotNoun(s)))
+  }
+  // 這個位置除了起始值，只會存進同一步用 fresh 挑的值：它存著的本來就都算以前挑過的
+  onlyPicked(slot) {
+    const n = slotNoun(slot), f = slot[0] === 'f' ? slot.slice(slot.lastIndexOf('/') + 1) : null, d = this.nouns.get(n)
+    if (!has(d, 'initial') || d.outside === 'free') return false
+    for (const m of this.info.values()) for (const o of m.outcomes) if ((o.changes ?? []).includes(n)) {
+      const mine = new Set((o.choices ?? []).filter(c => c.fresh).map(c => c.noun)), sets = m.sets.filter(s => s.outcome === o.key && s.noun === n)
+      const ok = x => x === undefined || x === null || !!x.absent || (x.op === 'if' ? ok(x.then) && ok(x.else) : x.literal ? x.literal.value === null : x.noun !== undefined && mine.has(x.noun))
+      if (!sets.length || !sets.every(({ x }) => f === null ? !x.edit && ok(x) : x.edit && (x.edit.add ?? []).every(r => r.record && ok(r.record[f])) && ok(x.edit.change?.set?.[f]))) return false
+    }
+    return true
+  }
+  // want：有地方拿去比的、用不完的 fresh 挑的名詞
+  coneFrom(claim, want) {
     const { nouns, lcs, ops } = this.reads(claim), kinds = new Set(this.about(claim)), hosts = new Set(kinds)
     // happens 在 eventually 的 assert 的非正面位置：時間往前走、做了有保證的事，都會讓它變成「沒有」，assert 可能因此成立
     if (claim.kind === 'eventually' && this.negHappens(claim.assert)) {
@@ -470,19 +596,21 @@ class Shape {
         for (const n of parts.nouns) nouns.add(n)
         for (const m of this.info.values()) if (this.picksIn(m, g) || m.outcomes.some(o => o.creates && parts.kinds.includes(this.kindOfLc(o.creates)))) ops.add(m.key)
       }
-      // 用不完的，recoverability 或挑的值有 choices 的限制時也看（D585 (5)）：組裡存下來的名詞存著什麼不影響挑不挑得到，只放識別欄位在那一組的清單
+      // 用不完的，recoverability 或挑的值有 choices 的限制時也看（D585 (5)）：識別欄位在那一組的清單，不管有沒有地方拿去比都放
       for (const g of new Set([...ops].flatMap(k => this.info.has(k) ? this.openPicks(claim, this.info.get(k)).map(x => this.flowN(x)) : []))) {
         const parts = this.flowParts(g)
         for (const n of parts.nouns) if (this.nounType(n)?.type === 'list' && this.flow.get(`f:${n}/${this.nounType(n).identity}`) === g) nouns.add(n)
         for (const m of this.info.values()) if (this.picksIn(m, g) || m.outcomes.some(o => o.creates && parts.kinds.includes(this.kindOfLc(o.creates)))) ops.add(m.key)
       }
+      // 有地方拿去比的，和它有關的名詞現在的值也要避開（§1.1），所以一起放；reachability 也是，走到目標之前可能一定要先占住那個值（D587 (13)）。
+      // 只會存進挑來的值的，reachability 不用放：挑過的本來就另外記著，別的操作先挑走則可以不去做
+      for (const k of [...ops]) if (this.info.has(k)) for (const x of this.openPicks(claim, this.info.get(k), true)) if (want.has(x)) for (const s of this.kin(claim, x)) if (this.openPicks(claim, this.info.get(k)).includes(x) || !this.onlyPicked(s)) nouns.add(slotNoun(s))
       // 第 6 點的前半：相關的名詞存著的 ref 指的清單
       for (const n of [...nouns]) if (this.storedAll.has(n)) for (const l of this.refLists(n)) nouns.add(l)
       // 第 7 點
       for (const e of this.envs) if (lcs.has(e.lc)) for (const x of e.exprs) see(x, {})
     }
     const c = { nouns, lcs, ops, kinds, hosts }
-    this.coneCache.set(claim, c)
     return c
   }
   refLists(n) { // 這個名詞存著的 ref 指到哪些清單
@@ -1058,7 +1186,7 @@ class Model extends Shape {
   constructor(batch, _options, cfg) { // options 只為了介面相容，文字只有一種寫法
     super(batch)
     this.cfg = cfg
-    if (cfg.shape) { this.breaks = cfg.shape.breaks ??= new Map(); this.coneCache = cfg.shape.coneCache ??= new Map(); this.crowds = cfg.shape.crowds ??= new Map(); this.seenCmp = cfg.shape.seenCmp ??= new Map() } // 同一份規格算過的
+    if (cfg.shape) { this.breaks = cfg.shape.breaks ??= new Map(); this.coneCache = cfg.shape.coneCache ??= new Map(); this.crowds = cfg.shape.crowds ??= new Map(); this.seenCmp = cfg.shape.seenCmp ??= new Map(); this.kinCache = cfg.shape.kinCache ??= new Map() } // 同一份規格算過的
     // 和主張相關的（§6）：限定、猜的起點、和時間有沒有關係，都只看這些
     this.rel = cfg.claim ? this.cone(cfg.claim) : null
     this.inc = this.nowKey !== null && (!cfg.only?.nouns || cfg.only.nouns.includes(this.nowKey)) ? this.nowKey : null
@@ -1233,100 +1361,8 @@ class Model extends Shape {
   }
   aboutIds(claim, f) { return Object.fromEntries(this.about(claim).map(k => [k, k[0] === 'L' ? 1 : f[k.slice(2)]])) }
 
-  // ── 名字的分組（§5.1）──
-  // 位置（slot）= 純量名詞 'n:<key>' 或清單欄位 'f:<清單>/<欄位>'。互相比相等、互相存入、用 with 對上、ref 指到的，算同一組。
-  // 文字全部是一組。整數的組要當成名字：裡面有清單的識別欄位或 fresh 挑的名詞、只拿來比 eq／neq 和存入、沒有任何一個同時寫上下限。
   compileGroups() {
-    const up = new Map(), types = new Map(), badS = new Set(), gapS = new Set(), lits = [], seeds = new Set() // gapS：和算出來的、會變的數比過，沒辦法用幾個數代表全部
-    const find = x => { while (up.get(x) !== x) x = up.get(x); return x }
-    const union = (a, b) => { if (up.has(a) && up.has(b)) up.set(find(a), find(b)) }
-    const add = (slot, t) => { up.set(slot, slot); types.set(slot, this.type(t)) }
-    for (const n of this.nouns.values()) {
-      const t = this.type(n.type)
-      if (t.type !== 'list') { add(`n:${n.key}`, t); continue }
-      for (const [f, ft] of Object.entries(t.fields)) add(`f:${n.key}/${f}`, ft)
-      if (t.identity) seeds.add(`f:${n.key}/${t.identity}`)
-    }
-    for (const [s, t] of types) if (t.type === 'ref') union(s, `f:${t.list}/${this.nounType(t.list).identity}`)
-    for (const [s, r] of this.flow) union(s, r) // 互相存入的，包括整份清單存的
-    for (const op of this.allOps) for (const o of op.outcomes) for (const c of o.choices ?? []) if (c.fresh) seeds.add(`n:${c.noun}`)
-    // 一個運算式的值可能直接來自哪些位置、哪些固定的值；bad = 算出來的
-    const atoms = (x, al, depth = 0) => {
-      const z = { slots: [], lits: [], bad: false }
-      if (depth > 50 || x === null || typeof x !== 'object' || x.absent) return z
-      const join = y => { z.slots.push(...y.slots); z.lits.push(...y.lits); z.bad ||= y.bad }
-      if (x.literal) { const { type, value } = x.literal; if (value !== undefined && value !== null) z.lits.push(type === 'integer' ? Number(value) : value) }
-      else if (x.op === 'if') { join(atoms(x.then, al, depth + 1)); join(atoms(x.else ?? null, al, depth + 1)) }
-      else if (x.op === 'add' || x.op === 'sub') { // 全部是固定的數就算得出來，當成寫出來的（§5.1「2000 + 3000」）；可能的數太多就當成算出來的（strictness 第 71 列）
-        const zs = x.args.map(y => atoms(y, al, depth + 1))
-        let vs = [null]
-        for (const y of zs) if (vs) vs = y.bad || y.slots.length || !y.lits.length || y.lits.some(v => typeof v !== 'number') ? null : uniq(vs.flatMap(a => y.lits.map(b => a === null ? b : x.op === 'add' ? a + b : a - b))).slice(0, 1001)
-        if (vs && vs.length <= 1000) z.lits.push(...vs); else z.bad = true
-      }
-      else if (x.op) z.bad = true
-      else if (x.formula !== undefined) join(atoms(this.forms.get(x.formula), al, depth + 1))
-      else if (x.field !== undefined) z.slots.push(`f:${al[x.of]}/${x.field}`)
-      else if (x.noun !== undefined) {
-        const d = this.nouns.get(x.noun)?.definedBy
-        if (d?.formula !== undefined) join(atoms(this.forms.get(d.formula), al, depth + 1)); else if (d) z.bad = true; else z.slots.push(`n:${x.noun}`)
-      }
-      return z
-    }
-    const link = (a, b) => {
-      const all = [...a.slots, ...b.slots]
-      for (const s of all.slice(1)) union(all[0], s)
-      if (all.length) for (const v of [...a.lits, ...b.lits]) lits.push([all[0], v])
-      if (a.bad || b.bad) for (const s of all) { badS.add(s); gapS.add(s) }
-    }
-    const slot = s => ({ slots: [s], lits: [], bad: false })
-    // 整份清單拿來比：可能是哪幾份，裡面每一個欄位各算一個比較（§5.1）
-    const wholes = (x, d = 0) => {
-      if (d > 50 || x === null || typeof x !== 'object') return []
-      if (x.op === 'if') return [...wholes(x.then, d + 1), ...wholes(x.else ?? null, d + 1)]
-      if (x.formula !== undefined) return wholes(this.forms.get(x.formula), d + 1)
-      if (x.noun === undefined) return []
-      const f = this.nouns.get(x.noun)?.definedBy?.formula
-      return f !== undefined ? wholes(this.forms.get(f), d + 1) : this.nounType(x.noun)?.type === 'list' ? [x.noun] : []
-    }
-    const see = (x, al) => this.visit(x, al, (y, a) => {
-      if (y.op === 'eq' || y.op === 'neq') {
-        link(atoms(y.args[0], a), atoms(y.args[1], a))
-        const ls = y.args.flatMap(z => wholes(z))
-        for (const l of ls.slice(1)) for (const f of Object.keys(this.nounType(l).fields)) if (up.has(`f:${ls[0]}/${f}`)) link(slot(`f:${ls[0]}/${f}`), slot(`f:${l}/${f}`))
-      }
-      else if (['lt', 'lte', 'gt', 'gte', 'add', 'sub'].includes(y.op)) {
-        const zs = y.args.map(z => atoms(z, a))
-        for (const z of zs) for (const s of z.slots) { badS.add(s); if (['add', 'sub'].includes(y.op) || zs.some(q => q !== z && (q.bad || q.slots.length))) gapS.add(s) }
-        // 比大小也是比過，寫死的那個數和它有關（§1.1）；比大小不會連成一組。只拿來加減的數不算
-        if (!['add', 'sub'].includes(y.op)) for (const [p, q] of [zs, [zs[1], zs[0]]]) for (const s of p.slots) for (const v of q.lits) lits.push([s, v])
-      }
-      else if (y.op === 'sum') for (const s of atoms(y.of, { ...a, [y.as]: y.list }).slots) { badS.add(s); gapS.add(s) }
-      else if (y.happens) for (const [k, e] of Object.entries(y.happens.with ?? {})) link(slot(`n:${k}`), atoms(e, a))
-    })
-    for (const x of [...this.preds.values(), ...this.forms.values()]) see(x, {})
-    for (const c of this.cfg.claim ? [this.cfg.claim] : this.claims.values()) for (const k of ['assume', 'when', 'assert', 'after', 'until', 'never']) if (c[k]) see(c[k], {}) // 只算現在問的這一條（D585 (7)）
-    for (const r of this.rules) {
-      for (const e of r.expression?.effects ?? []) for (const [n, v] of Object.entries(e.set)) {
-        for (const y of this.setExprs(n, v)) see(y.x, y.al)
-        if (!v.edit) { if (up.has(`n:${n}`)) link(slot(`n:${n}`), atoms(v, {})); continue }
-        for (const [f, y] of Object.entries(v.edit.change?.set ?? {})) link(slot(`f:${n}/${f}`), atoms(y, { [v.edit.change.as]: n }))
-        for (const y of v.edit.add ?? []) for (const [f, z] of Object.entries(y.record ?? {})) link(slot(`f:${n}/${f}`), atoms(z, {}))
-      }
-      for (const row of r.decisionTable?.rules ?? []) for (const [i, c] of Object.entries(row.when ?? {})) {
-        const a = atoms(this.inputExpr(i), {})
-        for (const y of Array.isArray(c) ? c : [c]) {
-          if (y !== null && typeof y === 'object') for (const s of a.slots) { badS.add(s); for (const v of Object.values(y)) if (/^-?\d+$/.test(v)) lits.push([s, Number(v)]) }
-          else link(a, { slots: [], lits: [/^-?\d+$/.test(y) && this.base(types.get(a.slots[0]))?.type === 'integer' ? Number(y) : y], bad: false })
-        }
-      }
-    }
-    for (const n of this.nouns.values()) if (has(n, 'initial') && n.initial !== null) {
-      const t = this.type(n.type), num = (v, ft) => this.base(ft)?.type === 'integer' ? Number(v) : v
-      if (t.type !== 'list') lits.push([`n:${n.key}`, num(n.initial, t)])
-      else for (const row of n.initial) for (const [f, ft] of Object.entries(t.fields)) if (row[f] !== null && row[f] !== undefined) lits.push([`f:${n.key}/${f}`, num(row[f], ft)])
-    }
-    const roots = new Map()
-    for (const s of up.keys()) { const r = find(s); if (!roots.has(r)) roots.set(r, []); roots.get(r).push(s) }
+    const { roots, types, badS, gapS, lits, seeds } = this.links(this.cfg.claim)
     this.groups = new Map(); this.groupById = new Map()
     this.near = new Map() // 每個位置：規格裡寫出來、跟它有關的值（同一組的，§1.1）。text 的名字全部放在一池，所以另外記
     for (const ms of roots.values()) { const g = new Set(); for (const x of ms) this.near.set(x, g) }
@@ -2773,6 +2809,9 @@ class Model extends Shape {
     // 用不完的整數 fresh 挑的那幾組（§1.1 的三種關係連成的組）
     const open = new Set([...this.info.values()].filter(m => c.ops.has(m.key)).flatMap(m => m.outcomes).flatMap(o => o.choices ?? []).filter(h => h.fresh && this.base(this.nounType(h.noun))?.type === 'integer' && !this.runsOut(h.noun)).map(h => this.flowN(h.noun)))
     if (!open.size) return this._mix = false
+    // 和挑的編號有關、值卻不會從一個流到另一個的名詞也放進來時（D587 (13)）：挑的編號拿去比相等，fresh 避開那個名詞現在的值，靠的就是這個前提。不會變、又寫了起始值的，照下面的寫死的數看
+    const leans = new Set()
+    for (const k of c.ops) if (this.info.has(k)) for (const x of this.openPicks(claim, this.info.get(k), true)) if (open.has(this.flowN(x)) && this.compared(claim, x) && this.kin(claim, x).some(s => c.nouns.has(slotNoun(s)) && (this.changed.has(slotNoun(s)) || !has(this.nouns.get(slotNoun(s)), 'initial')) && this.flow.get(s) !== this.flowN(x))) leans.add(this.flowN(x))
     const find = x => { while (up.get(x) !== x) x = up.get(x); return x }
     // 一個運算式的值可能直接來自哪些位置、哪些固定的數；算出來的沒有來源
     const ends = (x, al, hide, inClaim, d = 0) => {
@@ -2810,7 +2849,7 @@ class Model extends Shape {
       const flows = new Set(es.filter(e => !e.startsWith('for:') && isInt(e)).map(e => this.flow.get(e))), picked = [...flows].filter(g => open.has(g))
       if (!picked.length) return false
       const lits = new Set(es.flatMap(e => [...nums.get(e)]))
-      return flows.size > 1 || this.firstIds.at.some(([g, v]) => lits.has(v) && picked.some(p => p !== g))
+      return flows.size > 1 || picked.some(g => leans.has(g)) || this.firstIds.at.some(([g, v]) => lits.has(v) && picked.some(p => p !== g))
     })
   }
   // 起始值沒有寫的：看這個起點是什麼。記成以前挑過的整數；單一名詞的另外記是哪一組（of），有關的 fresh 才避開
