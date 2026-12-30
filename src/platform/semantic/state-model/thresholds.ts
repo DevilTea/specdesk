@@ -6,7 +6,7 @@ import { readsList } from '../noun-type'
 import type { Evaluator } from './evaluate'
 import { readPlaces, visitThrough, type Comparison, type Depth, type Facts } from './facts'
 import type { View } from './moment'
-import { textOf } from './names'
+import { FIXED_FROM, mapNames, textOf } from './names'
 import { numberOf, order, plus, type Rational } from './numbers'
 import { compilePatched, truthOf, type Patched } from './patched'
 import { mergeReads, type Reads } from './reads'
@@ -97,11 +97,23 @@ export function thresholdsOf(world: ExpressionWorld, facts: Facts, relevant: Rel
 		return [{ comparison, index, compiled: compile(world, comparison), lists: [...lists], numbers, direct: direct.filter(place => place.fields.length === 0).map(placeKey), perRow: direct.some(place => place.fields.length > 0), operations, kinds }]
 	})
 	const free = [...relevant.nouns.keys()].filter(noun => world.noun(noun)?.data[OUTSIDE_FIELD] === 'free' && !values.group(noun)).sort()
-	const rigid = [...relevant.nouns.keys()].filter((noun) => {
+	const still = [...relevant.nouns.keys()].filter((noun) => {
 		const { kind } = ownerOf(world, noun)
-		if (kind === 'none' || values.constant(noun) !== undefined || values.group(noun)) return false
+		if (kind === 'none' || values.constant(noun) !== undefined) return false
 		return world.noun(noun)?.data[OUTSIDE_FIELD] === 'fixed' || values.initial(noun) === undefined
 	}).sort()
+	const rigid = still.filter(noun => !values.group(noun))
+	/** 可以互換的名字每一步都重新編號，只看這幾個之間一不一樣，照先後寫。寫出來的、`for` 的不換，照原樣。 */
+	const stillIn = (state: State): readonly (string | undefined)[] => {
+		const names = new Map<string, string>()
+		return still.map(noun => state.nouns.has(noun)
+			? textOf(mapNames(values, noun, state.nouns.get(noun), (key, { index }) => {
+					if (index >= FIXED_FROM) return undefined
+					if (!names.has(key)) names.set(key, `\u0000${names.size}`)
+					return names.get(key)
+				}))
+			: undefined)
+	}
 	const marks = new Map<string, Readonly<{ to: readonly string[]; sure: readonly string[]; made: readonly Taken[]; marks: readonly Mark[] }>>()
 
 	const look = (probe: Probe, view: View) => {
@@ -139,7 +151,7 @@ export function thresholdsOf(world: ExpressionWorld, facts: Facts, relevant: Rel
 	const reasonAt = (index: number, by: Iterable<string>): Reason => ({ code: 'threshold_not_reached', comparison: placeOf(facts, index), nouns: [...by].sort() })
 	return {
 		groupOf: state => textOf(rigid.map(noun => state.nouns.get(noun))),
-		fixedIn: state => rigid.map(noun => state.nouns.has(noun) ? textOf(state.nouns.get(noun)) : undefined),
+		fixedIn: stillIn,
 		watch: (state, key, { to, sure: certain, made, blocked }, view) => {
 			if (probes.length === 0) return
 			const now = view(state)

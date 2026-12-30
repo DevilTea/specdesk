@@ -278,6 +278,13 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 		if (ORDERINGS.has(node.op) || node.op === 'matches' || node.op === 'foldCase' || node.op === 'min' || node.op === 'max') for (const place of operands(node, own, context)) if (kindOf(place) === 'text') odd.add(place.noun)
 	})
 	for (const { source, context } of facts.columns) calculated(source, undefined, context)
+	// 整數和小數比、存進小數：小數不當成名字，要試到剛好一樣的那個數，整數這一邊也照數字處理。
+	const isDecimal = (place: Place) => fieldValueType(place.type as StoredFieldType | undefined, world.lists)?.type === 'decimal'
+	for (const { args, items, context } of facts.comparisons) if (args.some(arg => operands(arg, items, context).some(isDecimal))) for (const arg of args) calculated(arg, items, context)
+	for (const [key, sources] of facts.sources) if (isDecimal(facts.places.get(key)!)) for (const source of sources) {
+		if (source.by === 'places') for (const place of source.places) counted.add(placeKey(place))
+		else calculated(source.value, source.items, source.context)
+	}
 	for (const key of links.uncertain) counted.add(key)
 	const given = new Set(facts.parts.flatMap(({ params, outcomes }) => [...params, ...outcomes.flatMap(({ outcome }) => (outcome.choices ?? []).map(choice => choice.noun))]))
 	for (const noun of [...given, ...relevant.nouns.keys(), ...relevant.claim.named, ...relevant.subjects.keys()]) for (const place of placesIn(nounPlace(world, noun))) touch(place)
@@ -302,7 +309,7 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 		}
 	}
 	// 有關的名詞現在存著的也挑不到（D587 (13)）：連成一組，才試得到剛好相同的時候。連起來的比較可能在和主張無關的操作裡。
-	for (const noun of fresh) if (sought.has(kindOf(nounPlace(world, noun)) ?? 'text')) join([noun, ...related(noun).filter(place => relevant.nouns.has(place.noun)).map(touch)])
+	for (const noun of fresh) if (relevant.pinned.has(noun) || sought.has(kindOf(nounPlace(world, noun)) ?? 'text')) join([noun, ...related(noun).filter(place => relevant.nouns.has(place.noun)).map(touch)])
 	/** enum 的值在這裡是元素的名稱，換成傳輸值。 */
 	const transported = enumTexts(world)
 	const word: Values['word'] = (type, value) => {

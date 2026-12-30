@@ -1,5 +1,5 @@
 import { isRecord } from '../../../domain/validation'
-import type { RuleClaim } from '../claim-format'
+import { claimSubjects, type RuleClaim } from '../claim-format'
 import type { ExpressionWorld } from '../expression-world'
 import { listChange, wholeFormula } from '../list-map'
 import { fieldValueType, refReferences, type StoredFieldType } from '../noun-type'
@@ -7,7 +7,7 @@ import { comparedPlaces } from './compared'
 import { factsOf } from './facts'
 import { alwaysFits } from './fits'
 import { flowsOf } from './flows'
-import { linkNames, relatedPlaces } from './links'
+import { linkNames, nameKind, relatedPlaces } from './links'
 import { environmentEvents, guardReads, operationParts, type EnvironmentEvent, type OperationParts, type OutcomePart } from './parts'
 import { INITIAL_FIELD, OUTSIDE_FIELD } from '../noun-state'
 import { nounUses } from '../operation-returns'
@@ -42,34 +42,66 @@ export type Relevant = Readonly<{
 	spent: ReadonlySet<SpentKind>
 	/** 哪幾種值，挑不到某一個就看得出來：`spent` 的，和 `reachability` 的，因為 `for` 的每一組、主張說的每一個主體都要走得到（D585 (7)）。 */
 	sought: ReadonlySet<SpentKind>
+	/** `invariant`、`absence` 裡，`fresh` 挑的要是某個指定的值時才會錯的那幾個名詞（{@link pinnedPicks}）：值被有關的名詞占住就挑不到，不能換成別的。 */
+	pinned: ReadonlySet<string>
 	/** 該寫 `per` 而沒有寫的名詞（§1.1「什麼時候要寫」）：主張牽連到的，和 `happens` 的操作看不出碰到誰時它碰到的。有任何一個就不往下查。 */
 	ownerMissing: ReadonlySet<string>
 }>
 
 export function relevantTo(world: ExpressionWorld, claim: RuleClaim): Relevant {
 	let found = spreadFrom(world, claim, new Map())
-	for (let related = relatedOf(world, claim, found); related.size > 0; related = relatedOf(world, claim, found)) found = spreadFrom(world, claim, new Map([...found.related, ...related]))
-	return found
+	for (;;) {
+		const pinned = pinnedPicks(world, claim, found)
+		const related = relatedOf(world, claim, found, pinned)
+		if (related.size === 0) return { ...found, pinned }
+		found = spreadFrom(world, claim, new Map([...found.related, ...related]))
+	}
+}
+
+/** 相關的操作用 `fresh` 挑的、用不完的名詞。 */
+const freshPicks = (world: ExpressionWorld, found: Spread): readonly string[] => [...new Set([...found.operations.keys()].flatMap(id => operationParts(world, id)?.outcomes ?? []).flatMap(({ outcome }) => outcome.choices ?? []).filter(({ noun, fresh }) => fresh && spentKind(world, world.noun(noun)?.type) !== undefined && !mayRunOut(world, noun)).map(({ noun }) => noun))]
+
+/**
+ * `invariant`、`absence` 的反例平常可以把挑到的值換成一個全新的，挑不到哪一個沒有差別。指定了某個值、和挑的連成一組時不能換（D587 (13)）：寫死的整數、`for` 的值、主張說的主體、`fixed` 和沒寫的起始值。寫死的文字本來就一定避開。
+ *
+ * 寫死的整數不分寫在主張或相關的操作的條件裡：「`last` 是 5 才做得到的 `mark`」和主張直接寫 5 一樣。
+ */
+function pinnedPicks(world: ExpressionWorld, claim: RuleClaim, found: Spread): ReadonlySet<string> {
+	const picks = claim.claim.kind === 'invariant' || claim.claim.kind === 'absence' ? freshPicks(world, found) : []
+	if (picks.length === 0) return new Set()
+	const links = linkNames(world, factsOf(world, found, claim), found.nouns.keys(), () => undefined)
+	const rootOf = (noun: string) => {
+		const key = links.touch(nounPlace(world, noun))
+		return key === undefined ? undefined : links.root(key)
+	}
+	const still = [...found.nouns.keys()].filter(noun => ownerOf(world, noun).kind !== 'none' && (world.noun(noun)!.data[OUTSIDE_FIELD] === 'fixed' || !Object.hasOwn(world.noun(noun)!.data, INITIAL_FIELD)))
+	const named = new Set([...claimSubjects(claim.claim), ...found.claim.subjects, ...still].filter(noun => world.noun(noun) !== undefined).map(rootOf))
+	const numbers = new Set([...links.members()].filter(([, keys]) => keys.some(key => nameKind(world, links.known.get(key)!.type) === 'integer' && (links.textsAt(key).size > 0 || links.uncertain.has(key)))).map(([root]) => root))
+	return new Set(picks.filter((noun) => {
+		const root = rootOf(noun)
+		return root !== undefined && (named.has(root) || numbers.has(root))
+	}))
 }
 
 /**
- * 和用不完的 `fresh` 有關、存下來、還沒有放進來的名詞（17 §6 第 8 點〔共識：D587 (13)〕）→ 是哪一個 `fresh`。值被用掉會改變答案（{@link Relevant.sought}），而且有地方拿去比時才放。
- * 只因為是 `reachability` 才要找的，走到之前不會一定要先占住某個值的不放（{@link freelyTaken}）。
+ * 和用不完的 `fresh` 有關、存下來、還沒有放進來的名詞（17 §6 第 8 點〔共識：D587 (13)〕）→ 是哪一個 `fresh`。值被用掉會改變答案（{@link Relevant.sought}），而且有地方拿去比時才放；`invariant`、`absence` 是指定了某個值時（{@link pinnedPicks}）。
+ * 只因為是 `reachability` 才要找的，走到之前不會一定要先占住某個值的文字不放（{@link freelyTaken}）。整數不避開規格裡寫死的數，起始值也可能就是要的那一個，照樣要放。
  */
-function relatedOf(world: ExpressionWorld, claim: RuleClaim, found: Relevant): ReadonlyMap<string, string> {
-	if (found.sought.size === 0) return new Map()
+function relatedOf(world: ExpressionWorld, claim: RuleClaim, found: Spread, pinned: ReadonlySet<string>): ReadonlyMap<string, string> {
+	if (found.sought.size === 0 && pinned.size === 0) return new Map()
 	const facts = factsOf(world, found, claim)
 	const links = linkNames(world, facts, found.nouns.keys(), () => undefined)
 	const places = relatedPlaces(world, claim)
 	const more = new Map<string, string>()
 	let compared: ReadonlySet<string> | undefined
-	for (const { outcomes } of facts.parts) for (const part of outcomes) for (const { noun, fresh } of part.outcome.choices ?? []) {
-		const kind = spentKind(world, world.noun(noun)?.type)
-		if (!fresh || kind === undefined || !found.sought.has(kind) || mayRunOut(world, noun)) continue
+	for (const noun of pinned) for (const place of places(noun)) if (!found.nouns.has(place.noun)) more.set(place.noun, noun)
+	for (const noun of freshPicks(world, found)) {
+		const kind = spentKind(world, world.noun(noun)?.type)!
+		if (!found.sought.has(kind)) continue
 		const own = links.touch(nounPlace(world, noun))
 		if (own === undefined) continue
 		compared ??= new Set(comparedPlaces(world, facts, links.known.values(), place => isIdentity(world, place)).flatMap(place => links.has(placeKey(place)) ? links.root(placeKey(place)) : []))
-		if (compared.has(links.root(own))) for (const place of places(noun)) if (!found.nouns.has(place.noun) && (found.spent.has(kind) || !freelyTaken(world, place.noun))) more.set(place.noun, noun)
+		if (compared.has(links.root(own))) for (const place of places(noun)) if (!found.nouns.has(place.noun) && (found.spent.has(kind) || kind === 'integer' || !freelyTaken(world, place.noun))) more.set(place.noun, noun)
 	}
 	return more
 }
@@ -84,7 +116,7 @@ function freelyTaken(world: ExpressionWorld, noun: string): boolean {
 	}) ?? false)
 }
 
-type Spread = Relevant & Readonly<{ /** 因為和 `fresh` 有關才放的名詞。 */ related: ReadonlyMap<string, string> }>
+type Spread = Omit<Relevant, 'pinned'> & Readonly<{ /** 因為和 `fresh` 有關才放的名詞。 */ related: ReadonlyMap<string, string> }>
 
 function spreadFrom(world: ExpressionWorld, claim: RuleClaim, related: ReadonlyMap<string, string>): Spread {
 	const about = claimSubjectsOf(world, claim)
