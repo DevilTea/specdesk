@@ -4474,6 +4474,20 @@ const free = { size: undefined, only: undefined, subjects: undefined, wide: unde
   const i = noun('i', int(1)), lastI = noun('last', opt(int(1)), { initial: null, ...sys }), pickI = one('pick', [], ['last'], not(pre('last')), { last: N('i') }, fr('i')), to = claim({ kind: 'recoverability', when: not(pre('last')), assert: all(pre('last'), eq(N('last'), L(5000))) }), p = noun('p', int(1)), far = init => noun('far', list('id', { id: int(1) }), { ...init, ...sys })
   limit('D587 沒有別的操作占住整數', tn('D587 沒有別的操作占住整數', [i, lastI, ...pickI, to], 'holds', free), 'ids', false)
   limit('D587 看不到的操作占住整數', tn('D587 看不到的操作占住整數', [i, p, lastI, ...pickI, far({ initial: [] }), ...one('burn', ['p'], ['far'], not(isIn('far', N('p'))), { far: add({ id: N('p') }) }), to], 'holds', free), 'ids', true)
+  // 整數的 fresh 避開哪些單一名詞，和文字同一個標準。other 只和別份清單 far 的編號比過，和 last 無關，它是 5000 不擋 pick。keep 把 fresh 挑的存進 other，就有關；只有比過（tie）也有關，但是 5000 成了別組的起始識別值，走不到不是確定的（§5.3）
+  const reach5 = more => claim({ kind: 'reachability', assert: all(pre('last'), eq(N('last'), L(5000)), ...more) }), other = x => noun('other', int(1), { ...x, ...sys }), seeFar = [far({ initial: [] }), noun('hit', B, { initial: false, ...sys }), ...one('see', [], ['hit'], isIn('far', N('other')), { hit: L(true) })], tie = [noun('tied', B, { initial: false, ...sys }), ...one('tie', [], ['tied'], eq(N('last'), N('other')), { tied: L(true) })], keep = one('keep', [], ['other'], pre('last'), { other: N('i') }, fr('i'))
+  for (const [how, x] of [['起始值', { initial: '5000' }], ['設定', { initial: '5000', outside: 'fixed' }]]) {
+    tn(`D587 無關的單一整數${how}不擋 fresh`, [i, lastI, ...pickI, other(x), ...seeFar, reach5([])], 'holds', free)
+    if (!x.outside) tn(`D587 有關的單一整數${how}照樣擋 fresh`, [i, lastI, ...pickI, other(x), ...seeFar, ...keep, reach5([])], 'fails', free)
+    limit(`D587 只有比過的單一整數${how}照樣擋 fresh`, tn(`D587 只有比過的單一整數${how}照樣擋 fresh`, [i, lastI, ...pickI, other(x), ...seeFar, ...tie, reach5([])], 'unfinished', free), 'ids', true)
+  }
+  // 沒有寫起始值：other 是 5000 的時候也一樣
+  tn('D587 無關的單一整數沒寫起始值，不擋 fresh', [i, lastI, ...pickI, other({ outside: 'fixed' }), ...seeFar, claim({ kind: 'recoverability', when: all(not(pre('last')), eq(N('hit'), L(false)), o('gte', N('other'), L(1))), assert: all(pre('last'), eq(N('last'), L(5000))) })], 'holds', { ...free, only: undefined })
+  // 現在的值：set 把 p 存進 other，p 是 5000 之後，還是挑得到 5000
+  const setP = one('set', ['p'], ['other', 'hit'], not(N('hit')), { other: N('p'), hit: L(true) }), later = claim({ kind: 'recoverability', when: all(N('hit'), eq(N('other'), L(5000)), not(pre('last'))), assert: all(pre('last'), eq(N('last'), L(5000))) }), seen = [far({ initial: [] }), noun('eye', B, { initial: false, ...sys }), ...one('see', [], ['eye'], isIn('far', N('other')), { eye: L(true) })]
+  const now = [i, p, lastI, ...pickI, other({ initial: '1' }), noun('hit', B, { initial: false, ...sys }), ...setP, ...seen]
+  tn('D587 無關的單一整數現在的值不擋 fresh', [...now, later], 'holds', free)
+  tn('D587 有關的單一整數現在的值照樣擋 fresh', [...now, ...tie, later], 'fails', free)
   // (6) 寫進單一名詞不算用掉
   limit('D587 存進單一名詞不算占住', tn('D587 存進單一名詞不算占住', [i, p, lastI, ...pickI, noun('memo', int(1), { initial: '1', ...sys }), ...one('note', ['p'], ['memo'], null, { memo: N('p') }), to], 'holds', free), 'ids', false)
 

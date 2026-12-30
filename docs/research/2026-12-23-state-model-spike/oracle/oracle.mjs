@@ -2744,12 +2744,13 @@ class Model extends Shape {
     const lc = this.lcOf(data, who)
     return m.env.flatMap(e => { const all = this.swap(m, e, lc); return [...all].flatMap(k => this.settle(data, m, k, params, who).map(i => ({ ...i, def: i.def && succAll && all.size === 1 && !all.unk }))) })
   }
-  // 規格寫的、一開始的資料裡的識別值，不管是哪一個名詞，和主張有沒有關係都算：整數，和文字的名字。
+  // 規格寫的、一開始的資料裡的識別值，和主張有沒有關係都算：整數，和文字的名字。
   // 由操作建立的主體一開始還沒有，它的名詞不算
   get firstIds() {
     if (this._first) return this._first
-    const out = this._first = { ints: new Set(), names: new Set(), at: [] }, ids = this.idSlots // at：[哪一組（§1.1 的三種關係）, 哪一個整數]。文字只算清單的識別欄位；單一名詞的起始值要和 fresh 挑的有關才避開（near）
-    const see = (slot, t0, v) => { const t = this.base(t0)?.type; if (v === null || v === undefined) return; if (this.freshKind(t0) === 'text') { if (ids.has(slot)) out.names.add(v) } else if (t === 'integer' && this.groups.get(slot)?.id1) { out.ints.add(Number(v)); out.at.push([this.flow.get(slot), Number(v)]) } }
+    const out = this._first = { ints: [], names: new Set(), at: [] }, ids = this.idSlots // ints：[哪一個整數, 單一名詞是哪一組（清單的識別欄位是 null，一律避開）]；at：[哪一組（§1.1 的三種關係）, 哪一個整數]，和哪一個 fresh 都無關的單一名詞不算。文字只算清單的識別欄位；單一名詞的起始值要和 fresh 挑的有關才避開（near）
+    const see = (slot, t0, v) => { const t = this.base(t0)?.type; if (v === null || v === undefined) return; if (this.freshKind(t0) === 'text') { if (ids.has(slot)) out.names.add(v) } else if (t === 'integer' && this.groups.get(slot)?.id1) { const g = this.groups.get(slot); out.ints.push([Number(v), ids.has(slot) ? null : g]); if (ids.has(slot) || picks.has(g)) out.at.push([this.flow.get(slot), Number(v)]) } }
+    const picks = new Set(this.allOps.flatMap(o => o.outcomes).flatMap(o => o.choices ?? []).filter(c => c.fresh).map(c => this.groupN(c.noun)))
     for (const n of this.nouns.values()) if (has(n, 'initial') && n.initial !== null && !n.definedBy && !this.kinds.get(this.nounKind.get(n.key))?.made) {
       const t = this.type(n.type)
       if (t.type !== 'list') see(`n:${n.key}`, t, n.initial); else for (const row of n.initial) for (const [f, ft] of Object.entries(t.fields)) see(`f:${n.key}/${f}`, ft, row[f])
@@ -2812,38 +2813,38 @@ class Model extends Shape {
       return flows.size > 1 || this.firstIds.at.some(([g, v]) => lits.has(v) && picked.some(p => p !== g))
     })
   }
-  // 起始值沒有寫的：看這個起點是什麼。記成以前挑過的整數
+  // 起始值沒有寫的：看這個起點是什麼。記成以前挑過的整數；單一名詞的另外記是哪一組（of），有關的 fresh 才避開
   firstPicked(vals, subs) {
     if (![...this.opm.values()].some(m => m.outcomes.some(o => (o.choices ?? []).some(c => c.fresh && this.base(this.nounType(c.noun))?.type === 'integer' && !this.runsOut(c.noun))))) return []
-    const open = (ks, v) => Object.fromEntries(ks.filter(k => !has(this.nouns.get(k), 'initial')).map(k => [k, v[k]])), s = new Set()
-    const see = v => { for (const [k, x] of Object.entries(v)) { if (x === null || x === undefined || isUnk(x)) continue; const t = this.nounType(k), one = (g, y) => { const n = g?.id1 ? this.trueInt(y) : null; if (n !== null) s.add(n) }
-      if (t.type !== 'list') one(this.groupN(k), x); else for (const f of Object.keys(t.fields)) for (const row of x) one(this.groupF(k, f), row[f]) } }
+    const open = (ks, v) => Object.fromEntries(ks.filter(k => !has(this.nouns.get(k), 'initial')).map(k => [k, v[k]])), s = new Map()
+    const see = v => { for (const [k, x] of Object.entries(v)) { if (x === null || x === undefined || isUnk(x)) continue; const t = this.nounType(k), one = (g, y, id) => { const n = g?.id1 ? this.trueInt(y) : null; if (n !== null) s.set(`${n} ${id ? '' : g.id}`, id ? { g: 'Z', v: n } : { g: 'Z', v: n, of: g.id }) }
+      if (t.type !== 'list') one(this.groupN(k), x, false); else for (const f of Object.keys(t.fields)) for (const row of x) one(this.groupF(k, f), row[f], this.idSlots.has(`f:${k}/${f}`)) } }
     see(open(this.sys, vals))
     for (const q of this.kinds.values()) if (!q.made) for (const i of subs[q.id] ?? []) if (i) see(open(q.nouns, i.v))
-    return [...s].sort((a, b) => a - b).map(v => ({ g: 'Z', v }))
+    return [...s.values()].sort((a, b) => a.v - b.v || `${a.of ?? ''}`.localeCompare(`${b.of ?? ''}`))
   }
   // fresh 不能用的值（§1.1「fresh 要和哪些值不同」）。回傳的 Set 多一個 unk：用過的值裡有幾個不知道是什麼，可能就是要挑的那一個
   freshBan(data, m, params, key) {
     const s = new Set(); s.unk = 0
     if (this.runsOut(key)) return this.usedInFlow(data, m, params, this.flowN(key), s)
     const g = this.groupN(key), t = this.base(this.nounType(key)).type
-    // 整數：真的數不管是哪一個名詞的都要避開；不避開規格裡寫死的。照名字處理的那幾組，寫死的數才是真的那個數，其他的可以是任何沒用過的數
+    // 整數：照真的數比，不避開規格裡寫死的。照名字處理的那幾組，寫死的數才是真的那個數，其他的可以是任何沒用過的數
     const num = t !== 'integer' ? () => {} : v => {
       const n = this.trueInt(v), x = n === null ? null : this.enc(g, n)
       if (x !== null && (typeof x === 'number' || this.litSet.has(x))) s.add(x)
     }
-    for (const n of this.firstIds.ints) num(n) // 一開始的資料裡的算以前挑過的，刪掉了也一樣
+    for (const [n, of] of this.firstIds.ints) if (of === null || of === g) num(n) // 一開始的資料裡的算以前挑過的，刪掉了也一樣
     if (g.text) { for (const v of this.near.get(`n:${key}`)) s.add(v); for (const v of this.firstIds.names) s.add(v) } // 有關的才避開（§1.1、D585 (7)），一開始的資料裡的都避開
     else if (t !== 'integer') for (const v of g.lits) s.add(t === 'instant' && this.dateIdx.has(v) ? data.dates[this.dateIdx.get(v)] : v) // 規格裡寫出來、跟它有關的
-    // 現在的值：文字只避開清單的識別欄位、由操作建立的主體的名字，和有關的名詞、欄位的；其他型別看同一組
+    // 現在的值：文字和整數只避開清單的識別欄位、由操作建立的主體的名字，和有關的名詞、欄位的；其他型別看同一組
     const kin = this.near.get(`n:${key}`)
-    this.eachValue(data, (h, v, start, slot, made) => { if (start) return; if (t === 'text' ? typeof v === 'string' && (made || this.idSlots.has(slot) || this.near.get(slot) === kin) : h === g && !this.openInt(key)) s.add(v); if (h?.id1) num(v) })
+    this.eachValue(data, (h, v, start, slot, made) => { if (start) return; if (t === 'text' ? typeof v === 'string' && (made || this.idSlots.has(slot) || this.near.get(slot) === kin) : h === g && !this.openInt(key)) s.add(v); if (h?.id1 && (made || this.idSlots.has(slot) || h === g)) num(v) })
     for (const p of m.params) {
       const b = this.base(this.nounType(p))?.type
       if (this.groupN(p) === g || (t === 'instant' && b === t) || (t === 'text' && this.freshKind(this.nounType(p)) === 'text')) s.add(params[p])
       if (b === 'integer') num(params[p])
     }
-    for (const x of data.picked) if (typeof x === 'string') { s.add(x); num(x) } else if (x.g === 'Z') num(x.v); else if (x.g === g.id || (t === 'text' && x.g[0] === 'F' && typeof x.v === 'string')) s.add(x.v)
+    for (const x of data.picked) if (typeof x === 'string') { s.add(x); num(x) } else if (x.g === 'Z') { if (x.of === undefined || x.of === g.id) num(x.v) } else if (x.g === g.id || (t === 'text' && x.g[0] === 'F' && typeof x.v === 'string')) s.add(x.v)
     if (this.hasUnk(data)) s.unk = Infinity
     return s
   }
