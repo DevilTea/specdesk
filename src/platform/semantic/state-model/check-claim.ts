@@ -291,7 +291,8 @@ class Search {
 		if (this.others.length === 0) return this.placed()
 		this.until = { time: this.maxTime * ALONE, states: this.maxStates * ALONE }
 		const alone = this.placed()
-		const unsure = alone.status === 'holds' && alone.vacuous === 'unsure'
+		const open = this.unsure
+		const unsure = alone.status === 'holds' && (alone.vacuous === 'unsure' || open.length > 0)
 		if (alone.status !== 'undecided' && !unsure) return alone
 		this.until = { time: this.maxTime, states: this.maxStates }
 		this.crowd = { ...this.crowd, placed: true }
@@ -299,13 +300,19 @@ class Search {
 		const placed = this.placed()
 		if (!unsure) return placed
 		// 成立已經查出來了，不確定的只有前提：真的放好幾個，看碰不碰得到。
-		return placed.status === 'holds' && placed.vacuous === undefined ? { ...alone, vacuous: undefined } : alone
+		if (placed.status === 'holds' && placed.vacuous === undefined) return { ...alone, vacuous: undefined }
+		if (open.length === 0) return alone
+		// 還是有一組的前提沒有確定成立過，而範圍擋下過操作：沒有查完（D586 (3)）。
+		return placed.status === 'holds' ? { rows: placed.rows, states: placed.states, status: 'undecided', reasons: open } : placed
 	}
+
+	/** 只放一個時，前提只有不知道、而範圍擋下過操作的那幾組的原因。加筆數多半沒有用，先真的放好幾個，看碰不碰得到。 */
+	private unsure: readonly Reason[] = []
 
 	/**
 	 * 只放一個時已經查出成立，不確定的只有前提碰不碰得到。真的放好幾個那一次只回答前提：
 	 *
-	 * - 答的都是只放一個時的結論和限定，那一次不管得到什麼都不會改。所以不用再多放一個找反例。
+	 * - 說成立時，答的都是只放一個時的結論和限定。所以不用再多放一個找反例。
 	 * - 前提是「有沒有碰到」，放 N 個時確定碰得到，再多放一個也照樣碰得到。
 	 */
 	private proven = false
@@ -487,6 +494,7 @@ class Search {
 					expanded: (state, key, moves) => {
 						thresholds?.watch(state, key, moves, view)
 						beyond.watch(state, key, moves)
+						stops ||= mayStop(state) || moves.blocked.some(({ after }) => mayStop(after))
 						if (kind === 'recoverability' && !counter) for (const { reached } of moves.blocked) {
 							const by = JSON.stringify([...reached.keys()].sort())
 							const known = stopped.get(by)
@@ -505,6 +513,9 @@ class Search {
 			assumed = true
 			const graph = createTransitionGraph(single.system, { maxStates: Math.max(1, most - this.states), stop: this.stop })
 			const own = claimFor(this.on, single, asked)
+			const mayStop = (state: State) => own.kind === 'absence' && own.until !== undefined && own.applies?.(state) !== false && own.until(state) !== false
+			/** `until` 在哪一個走到的時刻可能成立過，或被擋的一步做完就可能成立（差一步就翻面，D571 (3)）；不分那時有沒有在看，只會多看門檻。 */
+			let stops = false
 			const beyond = beyondOf(own)
 			const result = checkTransitions(graph, own, { limits: [...this.bounds, ...endless.map((kind): Reason => ({ code: 'not_found_in_range', detail: 'subjects', nouns: [kind] }))].map(reasonText) })
 			this.states += result.states
@@ -517,7 +528,7 @@ class Search {
 			if (single.overflow && !(kind === 'reachability' && result.status === 'holds')) return spent('starts')
 			if (thresholds && result.status === 'holds') {
 				const starts = [...single.system.starts].map(({ state }) => ({ key: single.system.key(state), group: thresholds.groupOf(state) }))
-				missed.push(...counter ? thresholds.stuck(starts, counter.again, counter.larger) : thresholds.missed(starts))
+				missed.push(...counter ? thresholds.stuck(starts, counter.again, counter.larger) : thresholds.missed(starts, stops))
 				// 被擋的一步做完就不成立：放大看得到那一步，附得出走法；放不大或重走時才看到的，是沒有查完。
 				for (const step of beyond.found(starts.map(item => item.key))) {
 					const by = [...step.by].sort()
@@ -540,12 +551,17 @@ class Search {
 		}
 		if (counter && missed.length > 0) return ended({ answer: wrap({ rows, states: 0, status: 'undecided', reasons: missedReasons(missed) }), blocked: lists(missed.map(item => item.reason)), spent: false })
 		if (kind !== 'reachability' && !counter) {
-			// `when`、`after` 一次都沒有成立，而範圍擋下過操作：成立的時刻可能就在範圍外面，不說成立（D586 (3)）。
+			// `when`、`after` 一次都沒有確定成立，而範圍擋下過操作：確定成立的時刻可能就在範圍外面，不說成立；只有不知道的也算（D586 (3)）。
 			const premise = kind === 'recoverability' ? 'when' : 'after'
-			for (const { result } of found) if (result.status === 'holds' && result.vacuous === 'premise' && result.omitted.length > 0) {
+			const unsure: Reason[] = []
+			for (const { result } of found) if (result.status === 'holds' && (result.vacuous === 'premise' || result.vacuous === 'unsure') && result.omitted.length > 0) {
 				const by = [...new Set(result.omitted.flatMap(text => reasonOf(text).nouns ?? []))].sort()
-				missed.push({ reason: { code: 'threshold_not_reached', nouns: by, detail: premise }, by, again: false, steps: [] })
+				const reason: Reason = { code: 'threshold_not_reached', nouns: by, detail: premise }
+				// 還可以真的放好幾個時，由 {@link answer} 決定。
+				if (result.vacuous === 'unsure' && this.others.length > 0 && !this.crowd.placed) unsure.push(reason)
+				else missed.push({ reason, by, again: false, steps: [] })
 			}
+			this.unsure = distinctReasons(unsure)
 			const covered = coverage.missed(() => this.stop() !== undefined)
 			const chosen = this.neverChosen(bounds, coverage, visited, seen, rows)
 			if (chosen === undefined) return spent('cpu')
