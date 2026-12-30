@@ -188,12 +188,14 @@ function genIds(seed) {
 const small = b => b.map(x => { const f = t => t.type === 'integer' ? { ...t, min: '1', max: '6' } : t.type === 'list' ? { ...t, fields: { id: f(t.fields.id) } } : t; return x.kind === 'noun' ? { ...x, data: { ...x.data, type: f(x.data.type) } } : x })
 // 專門給「會變的整數也要碰得到門檻」（17 章 §5.1，D555 (10)）：一兩個沒有上下限的整數，加減固定的數或設成固定的數。
 // 規格簡單，直接列出走得到的每一組數，照文字另外算一次結論（want），不經過驗算的程式
-function genNums(seed) {
+function genNums(seed, more = 0) { // more：上下限多放一些再算一次（eased 用）
   s0 = seed * 7919 + 13; for (let i = 0; i < 5; i++) rnd()
-  const b = [], sys = { per: 'system' }, int = { type: 'integer' }, two = P(0.6), start = [ri(3), ri(3)], names = two ? ['a', 'b'] : ['a'], cap = [2 + ri(5), 2 + ri(5)], low = P(0.3) ? -1 - ri(3) : null
+  const b = [], sys = { per: 'system' }, int = { type: 'integer' }, two = P(0.6), start = [ri(3), ri(3)], names = two ? ['a', 'b'] : ['a'], cap = [2 + ri(5), 2 + ri(5)]
+  let low = P(0.3) ? -1 - ri(3) : null
   const CM = { lt: (x, y) => x < y, lte: (x, y) => x <= y, gt: (x, y) => x > y, gte: (x, y) => x >= y, eq: (x, y) => x === y, neq: (x, y) => x !== y }
   const compare = () => { const op = pick(Object.keys(CM)), i = two ? ri(2) : 0, k = ri(10) - 3, other = two && P(0.5), plus = other && P(0.5) ? ri(4) : 0, f = v => other ? v[1 - i] + plus : k
     return { x: o(op, N(names[i]), other ? (plus ? o('add', N(names[1 - i]), L(plus)) : N(names[1 - i])) : L(k)), k, on: other ? [0, 1] : [i], eq: v => v[i] === f(v), is: v => CM[op](v[i], f(v)) } }
+  if (more) { cap[0] += more; cap[1] += more; if (low !== null) low -= more }
   names.forEach((k, i) => b.push({ kind: 'noun', data: { key: k, type: int, initial: String(start[i]), ...sys } }))
   const ops = []
   for (let i = 0; i < 1 + ri(3); i++) {
@@ -229,8 +231,13 @@ function genNums(seed) {
   // 比較裡有加減出來的整數時，另一個只會直接設成某個數的，每一種值自己一組，各自要碰到（D570 (7)）
   const self = j => rel.some(q => q.move[j]?.d !== undefined), kept = c => c.on.some(self) ? c.on.filter(j => moved(j) && !self(j)) : []
   const touched = (c, bs) => [...Map.groupBy(vs, v => kept(c).map(j => v[j]).join()).values()].every(vs => (vs.some(c.is) && !vs.every(c.is)) || vs.some(v => c.eq(v) && !bs.some(x => x.v === v) && c.on.every(j => !moved(j) || !shut.has(j) && !past(v.map((x, i) => i === j ? x + up[j] : x), j) && !past(v.map((x, i) => i === j ? x - down[j] : x), j))))
-  const want = seen.size >= 2000 ? null : vs.some(v => !ok(v)) ? 'fails' : cs.every(met) && !(plainOnly && stop.size) ? 'holds' : 'unfinished'
-  return { b, timed: false, kind, want, broken, two, loose: !plainOnly, r: { max: { a: cap[0], b: cap[1] }, min: low === null ? { a: -1000, b: -1000 } : { a: low, b: low } } }
+  let want = seen.size >= 2000 ? null : vs.some(v => !ok(v)) ? 'fails' : cs.every(met) && !(plainOnly && stop.size) ? 'holds' : 'unfinished'
+  // 被擋的一步做完會翻面，但是同一個方向在沒被擋的一步裡看過：放大重走之後可以說成立（D584 (1)）。驗算說什麼都收，主迴圈把上下限放大很多再算一次來比；做完主張就不成立的不算
+  const free = vs.flatMap(v => rel.filter(q => !q.guard || q.guard.is(v)).map(q => ({ v, w: v.map((x, j) => used.has(j) && q.move[j] ? q.move[j].to ?? x + q.move[j].d : x) }))).filter(({ w }) => ![0, 1].some(j => used.has(j) && past(w, j)))
+  const near = c => { const bs = above(c), turns = bs.filter(x => c.is(x.v) !== c.is(x.w)); return !bs.length || touched(c, bs) && turns.every(x => free.some(y => c.is(y.v) === c.is(x.v) && c.is(y.w) === c.is(x.w))) }
+  const eased = want === 'unfinished' && cs.every(near) && !(plainOnly && stop.size) && blocks.every(x => ok(x.w)), bigger = eased && !more ? () => [2, 12].map(n => genNums(seed, n).want) : undefined
+  if (bigger) want = null
+  return { b, timed: false, kind, want, bigger, broken, two, loose: !plainOnly, r: { max: { a: cap[0], b: cap[1] }, min: low === null ? { a: -1000, b: -1000 } : { a: low, b: low } } }
 }
 // eq、neq 比 boolean 換成等值的寫法：eq(x, true) 就是 x，eq(x, y) 就是 if x 則 y、否則 not y。x 和 y 有一個不知道或沒有值時，兩種寫法都是不知道
 const isBool = (b, x) => x?.literal?.type === 'boolean' || (x?.noun !== undefined && b.find(z => z.kind === 'noun' && z.data.key === x.noun)?.data.type.type === 'boolean') || x?.field === 'k' || x?.state !== undefined || x?.happens !== undefined || ['all', 'any', 'not', 'exists', 'eq', 'neq', 'lt', 'lte', 'gt', 'gte', 'isPresent'].includes(x?.op)
@@ -489,7 +496,8 @@ function genRefs(seed, more = 0) { // more：清單多放幾筆再算一次（ea
     const goal = new Set(all.filter(z => val(z, 'assert') === true)), maybe = new Set(all.filter(z => val(z, 'assert') !== false || z.broken)), back = (g, s) => { for (let n = -1; n !== g.size;) { n = g.size; for (const z of all) if (!g.has(z) && z.to.some(([y, k]) => (k || !s) && g.has(y))) g.add(z) } return g }
     back(goal, true); back(maybe, false)
     const lost = all.filter(z => z.sure && val(z, 'when') === true && !maybe.has(z)), okAll = all.every(z => val(z, 'when') === false || goal.has(z))
-    want = lost.length ? blocked.size ? null : 'fails' : broken || short || !okAll ? 'unfinished' : 'holds'
+    want = lost.length ? lc && broken ? 'unfinished' : blocked.size ? null : 'fails' : // 屬於主體的：沒放進來的另一個主體可能走到不知道會變成什麼，之後這一個也可能回得去（§5.1）
+      broken || short || !okAll ? 'unfinished' : 'holds'
     if (want === null && !lost.some(z => { const sub = grow([z], q => q.to.map(y => y[0])), was = new Set(blocked); blocked.clear(); for (const q of sub) steps(q.e); const hit = blocked.size > 0; was.forEach(k => blocked.add(k)); return !hit })) want = 'unfinished' // 每一個回不去的都是因為放不下
   }
   if (kind === 'eventually') { // 沒有任何保證：停著不做也行。確定不成立要一條一直確定不成立的圈
@@ -711,7 +719,8 @@ function genTried(seed) {
   }
   const at = [...seen.values()], real = [...good2.values()], tried = { ...numbers, v: [...new Set([...at.map(e => e.v), ...(few.has('v') ? live : []).flatMap(q => q.to.n === 'v' ? at.map(e => e.v + q.to.c) : q.to.n ? numbers[q.p].map(x => x + q.to.c) : [q.to.c])])] } // 存進去之前試過的值，被條件擋掉的也算
   // 會變的整數被上限擋下來過：還要符合 D564 (1)
-  const met = c => !c.reads.includes('v') || !hit || new Set(real.map(c.is)).size > 1 || real.some(e => !shut && e.v + up <= cap && c.x.c + (c.x.n ? e[c.x.n] : 0) === c.y.c + (c.y.n ? e[c.y.n] : 0))
+  // fixed 的每一種值各自看（§5.1「有沒有被擋下來過」和「差一步就翻面」）
+  const met = c => !c.reads.includes('v') || !hit || [...Map.groupBy(real, e => e.k).values()].every(real => new Set(real.map(c.is)).size > 1 || real.some(e => !shut && e.v + up <= cap && c.x.c + (c.x.n ? e[c.x.n] : 0) === c.y.c + (c.y.n ? e[c.y.n] : 0)))
   // v 至少要看到多少：和它比的數裡試過的最大的、起始值，再加 2（一次加不只一時加兩倍）；直接設成的數，再加一次也要放得下（D571 (4)）
   const others = all.flatMap(c => [[c.x, c.y], [c.y, c.x]].filter(([x, y]) => x.n === 'v' && y.n !== 'v').flatMap(([x, y]) => (y.n ? numbers[y.n] : [0]).map(n => n + y.c - x.c))), step = Math.max(0, ...live.filter(q => q.to.n === 'v').map(q => q.to.c)), puts = live.filter(q => q.to.n !== 'v').flatMap(q => (q.to.n ? numbers[q.p] : [0]).map(n => n + q.to.c)), short = hit && cap < Math.max(Math.max(v0, ...others) + (step > 1 ? 2 * step : 2), ...puts.map(n => n + step))
   const want = real.some(e => !good(e)) ? 'fails' : short || !cs.every(met) || all.some(c => open(c) && sidesOf(c, k => tried[k]).size < 2) || live.some(q => may.has(q) && !got.has(q) && q.guards.some(open)) ? 'unfinished' : 'holds'
