@@ -849,6 +849,7 @@ let shut = 0 // 說成立、其實有反例，可是反例要用到從來沒做�
 const stillFails = (b, never) => { const c = b.filter(x => !(x.kind === 'operation' && never.includes(x.data.key)) && !(x.data.anchors ?? []).some(a => never.includes(a.operationId))); return [1, 6].some(size => plain(c, { size, most: 1500, lim: 25 }).fails) }
 let grown = 0 // 照給的筆數沒有反例，多放一筆找到了（重放過）
 let fewText = 0
+let pre = 0 // 前提的門檻碰不到，或前提一次都沒有成立過，所以沒有查完
 const idStats = { listed: [0, 0], not: [0, 0] }
 const rep = (seed, msg, x) => { bad++; console.log(`種子 ${seed}：${msg}`, JSON.stringify(x)?.slice(0, 700)) }
 for (let i = 0; i < count && Date.now() - t00 < budgetMs; i++) {
@@ -937,6 +938,7 @@ for (let i = 0; i < count && Date.now() - t00 < budgetMs; i++) {
     if (k === '相反' || (k !== '相同' && process.env.SPLIT)) rep(seed, `合成的是 ${a.verdict}，拆開是 ${z.verdict}（${kind}）`, [a.reason, z.reason])
   }
   if (want === 'holds' && a.verdict === 'unfinished' && b.some(x => x.data.type?.type === 'text') && /只試了幾個/.test(a.reason)) { fewText++; continue } // 文字的 want 沒有算 D566，對的規格也可能被擋（§5.1）
+  if (['recoverability', 'absence', 'eventually'].includes(kind) && want === 'holds' && /^碰不到門檻/.test(a.reason)) { pre++; continue } // want 沒有算 when、after、until 的門檻，和前提一次都沒有確定成立的（D586 (2)(3)）
   if (loose && want === 'holds' && /^上限給得太小/.test(a.reason)) continue // 和另一個會變的數比，這裡沒有算最低要多少
   if (want === 'holds' && a.verdict === 'fails' && own.size && Object.entries(a.chosen?.size ?? {}).some(([k, n]) => n > own.size[k])) { grown++; continue } // 操作的條件要的筆數放不下，多放一筆再問（§5.1）
   if (want && a.complete !== false && a.verdict !== want) rep(seed, `照文字另外算是 ${want}，驗算是 ${a.verdict}（${kind}）`, [a.reason, own])
@@ -984,6 +986,7 @@ console.log('文字換寫法比過', swaps, '次，列出「當成用不完」�
 console.log('引用 Predicate 換寫法比過', refs, '次', Object.keys(wants).length ? `；另外算的 ${JSON.stringify(wants)}` : '')
 if (filled + unfilled) console.log('沒寫的 effect 每一種補法都比過', filled, '份，比不了', unfilled)
 if (grown) console.log('照給的筆數沒有反例，多放一筆找到的', grown, '份')
+if (pre) console.log('前提碰不到、所以沒有查完的', pre, '份')
 if (fewText) console.log('文字：對的規格因為只試了幾個值而沒有查完', fewText, '份')
 if (Object.keys(vals).length) console.log('驗算自己決定的值、上限', JSON.stringify(vals))
 if (Object.keys(plains).length) console.log('另外一步一步列出來的:驗算的', JSON.stringify(plains))
