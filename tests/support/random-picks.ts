@@ -116,8 +116,8 @@ export function randomPicks({ pick, chance, n: roll }: Rng, count = 5): PickSpec
 	]
 
 	// ---- 窮舉 ----
-	/** 帳號是文字、編號也是文字時，`q` 可能剛好是主張說的那個帳號的名字：`fresh` 要和這次的參數不同。 */
-	const mine = text && !only ? ['M'] : []
+	/** 編號是文字時，`q` 可能剛好是主張說的那個帳號的名字：`fresh` 要和這次的參數不同。照字面比，帳號是 enum 時也一樣（D587 (1)）。 */
+	const mine = text ? only ?? ['M'] : []
 	const SPECIAL = [START, WRITTEN, 'Q', 'F', ...(old ? [OLD] : []), ...mine]
 	/** 走一次：帳號不是只有兩個時，除了主張說的 `M`，最多動到兩個別的；還要再動一個的那一步沒有看，記在 `edge`。 */
 	const explore = (asked: Asked, burns: boolean): Readonly<{ states: readonly State[]; next: readonly (readonly number[])[]; edge: ReadonlySet<number>; whole: boolean }> => {

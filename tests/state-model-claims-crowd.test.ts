@@ -112,6 +112,15 @@ describe('第三個主體才會錯', () => {
 		expect((await at(voting(9), { three: always(cmp('lte', n('votes'), int(3))) })).ask('three')).toBe('undecided threshold_not_reached(car assert#0)')
 	})
 
+	it('`when`、`after` 也看個數（D587 (2)）', async () => {
+		const enough = cmp('gte', n('votes'), int(4))
+		const space = await at(voting(9), {
+			when: { kind: 'recoverability', when: enough, assert: cmp('eq', n('votes'), int(0)) },
+			after: { kind: 'absence', after: enough, never: happens('pass', 'done') },
+		})
+		for (const [key, part] of [['when', 'when'], ['after', 'after']] as const) expect(space.ask(key)).toMatch(new RegExp(`^undecided .*threshold_not_reached\\(car ${part}#0\\)`, 'u'))
+	})
+
 	it('要四個才會錯：看不到，說成立，寫出限定（strictness 第 55 列）', async () => {
 		const space = await at(voting(3), { c: always(not(yes(n('passed')))) })
 		expect(space.ask()).toBe('holds')

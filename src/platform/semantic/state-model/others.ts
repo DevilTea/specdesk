@@ -1,8 +1,10 @@
 import { claimConditions, happensWith, mapHappens, type RuleClaim } from '../claim-format'
 import type { ExpressionWorld } from '../expression-world'
 import { operationParts, type OperationParts, type OutcomePart } from './parts'
-import { keepsIdentity, spentKind, type Relevant } from './relevant'
+import { wordKind, type Relevant } from './relevant'
 import { environmentTouches, lifecycleSubject, mayRunOut, operationTouches, ownerOf } from './subjects'
+import { nounPlace } from './terms'
+import { isIdentity, placesIn } from './values'
 
 /**
  * 別的主體做的事有沒有關係（17 §5.1「要放幾個主體」〔共識：D555〕）：有的話，只放一個不能說成立，也不能說走不到。回答是哪幾種主體；空的是沒有關係。
@@ -56,15 +58,17 @@ const placed = (world: ExpressionWorld, relevant: Relevant, noun: string): boole
  *
  * - 用 `fresh` 挑值用得完的。
  * - 用不完的，被用掉就看得出來時（`relevant.ts` 的 `spent`）：用 `fresh` 挑、放進清單的識別欄位、當成建立的主體的名字，都算用掉。
+ *   照字面比，所以 enum 和文字算同一種（D587 (1)）。
  */
 function usesUp(world: ExpressionWorld, { spent }: Relevant, { outcome, changes }: Pick<OutcomePart, 'outcome' | 'changes'>): boolean {
-	const counts = (noun: string | undefined): boolean => {
-		const kind = noun === undefined ? undefined : spentKind(world, world.noun(noun)?.type)
+	const counted = (type: unknown): boolean => {
+		const kind = wordKind(world, type)
 		return kind !== undefined && spent.has(kind)
 	}
+	const counts = (noun: string | undefined): boolean => noun !== undefined && counted(world.noun(noun)?.type)
 	return (outcome.choices ?? []).some(({ noun, fresh }) => fresh && (mayRunOut(world, noun) || counts(noun)))
 		|| (outcome.creates !== undefined && counts(lifecycleSubject(world, outcome.creates)))
-		|| [...changes.keys()].some(noun => [...spent].some(kind => keepsIdentity(world, noun, kind)))
+		|| [...changes.keys()].some(noun => placesIn(nounPlace(world, noun)).some(place => isIdentity(world, place) && counted(place.type)))
 }
 
 /**

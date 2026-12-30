@@ -6,6 +6,7 @@ import { fieldValueType, refReferences, setElementType, type StoredFieldType, ty
 import { amountsOf, factsOf, fixedValues, wholeParts, type Comparison, type Facts, type Part } from './facts'
 import { numberOf, wholeText } from './numbers'
 import { environmentEvents } from './parts'
+import { ownerOf } from './subjects'
 import { nounPlace, placeKey, type Item, type Place } from './terms'
 
 /**
@@ -141,12 +142,8 @@ export function linkNames(world: ExpressionWorld, facts: Pick<Facts, 'comparison
 	}
 }
 
-/**
- * 規格裡寫出來、和這個名詞有關的文字：用不完的文字的 `fresh` 不會挑到（17 §1.1〔共識：D556 (3)、D585 (7)〕）。
- *
- * 看整份規格的操作和環境事件，和主張相不相關（§6）都算：會不會挑到，不因為問了哪一條主張、篩掉了什麼而不同。主張的比較只算現在問的這一條。
- */
-export function writtenTexts(world: ExpressionWorld, claim: RuleClaim, initial: (noun: string) => unknown): (noun: string) => ReadonlySet<string> {
+/** 整份規格的操作和環境事件，和現在問的這一條主張，把哪些地方連成一組；和主張相不相關（§6）都算（17 §1.1）。 */
+function wholeLinks(world: ExpressionWorld, claim: RuleClaim, initial: (noun: string) => unknown): NameLinks {
 	const nouns = new Map(world.nouns().filter(({ deleted }) => !deleted).map(({ id }) => [id, { point: 'claim' } as const]))
 	const of = (kind: string) => world.resources.filter(item => item.kind === kind && !item.deleted).map(({ id }) => id)
 	const facts = factsOf(world, {
@@ -154,7 +151,32 @@ export function writtenTexts(world: ExpressionWorld, claim: RuleClaim, initial: 
 		operations: new Map(of('operation').map(id => [id, { point: 'claim' } as const])),
 		environment: of('lifecycle').flatMap(id => environmentEvents(world, id)),
 	}, claim)
-	const links = linkNames(world, facts, nouns.keys(), initial)
+	return linkNames(world, facts, nouns.keys(), initial)
+}
+
+/**
+ * 存下來、和 `fresh` 挑的這個名詞有關的名詞和欄位：現在存著的值也要避開，文字和整數都是（17 §1.1〔共識：D587 (13)〕）。怎麼算有關和 {@link writtenTexts} 一樣。
+ */
+export function relatedPlaces(world: ExpressionWorld, claim: RuleClaim): (noun: string) => readonly Place[] {
+	let links: NameLinks | undefined
+	const found = new Map<string, readonly Place[]>()
+	return (noun) => {
+		links ??= wholeLinks(world, claim, () => undefined)
+		const key = links.touch(nounPlace(world, noun))
+		if (key === undefined) return []
+		const at = links.root(key)
+		if (!found.has(at)) found.set(at, (links.members().get(at) ?? []).map(item => links!.known.get(item)!).filter(place => ownerOf(world, place.noun).kind !== 'none'))
+		return found.get(at)!
+	}
+}
+
+/**
+ * 規格裡寫出來、和這個名詞有關的文字：用不完的文字的 `fresh` 不會挑到（17 §1.1〔共識：D556 (3)、D585 (7)〕）。
+ *
+ * 看整份規格的操作和環境事件，和主張相不相關（§6）都算：會不會挑到，不因為問了哪一條主張、篩掉了什麼而不同。主張的比較只算現在問的這一條。
+ */
+export function writtenTexts(world: ExpressionWorld, claim: RuleClaim, initial: (noun: string) => unknown): (noun: string) => ReadonlySet<string> {
+	const links = wholeLinks(world, claim, initial)
 	const found = new Map<string, Set<string>>()
 	return (noun) => {
 		const key = links.touch(nounPlace(world, noun))

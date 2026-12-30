@@ -1,14 +1,20 @@
+import { isRecord } from '../../../domain/validation'
 import type { RuleClaim } from '../claim-format'
 import type { ExpressionWorld } from '../expression-world'
 import { listChange, wholeFormula } from '../list-map'
 import { fieldValueType, refReferences, type StoredFieldType } from '../noun-type'
+import { comparedPlaces } from './compared'
+import { factsOf } from './facts'
 import { alwaysFits } from './fits'
 import { flowsOf } from './flows'
+import { linkNames, relatedPlaces } from './links'
 import { environmentEvents, guardReads, operationParts, type EnvironmentEvent, type OperationParts, type OutcomePart } from './parts'
+import { INITIAL_FIELD, OUTSIDE_FIELD } from '../noun-state'
 import { nounUses } from '../operation-returns'
 import { lifecycleTriggers } from '../operation-lifecycle'
 import type { Reads } from './reads'
 import { claimSubjectsOf, creatorsOf, environmentTouches, lifecycleSubject, mayRunOut, operationTouches, ownerOf, type ClaimSubjects } from './subjects'
+import { nounPlace, placeKey } from './terms'
 import { isIdentity } from './values'
 
 /**
@@ -41,6 +47,46 @@ export type Relevant = Readonly<{
 }>
 
 export function relevantTo(world: ExpressionWorld, claim: RuleClaim): Relevant {
+	let found = spreadFrom(world, claim, new Map())
+	for (let related = relatedOf(world, claim, found); related.size > 0; related = relatedOf(world, claim, found)) found = spreadFrom(world, claim, new Map([...found.related, ...related]))
+	return found
+}
+
+/**
+ * 和用不完的 `fresh` 有關、存下來、還沒有放進來的名詞（17 §6 第 8 點〔共識：D587 (13)〕）→ 是哪一個 `fresh`。值被用掉會改變答案（{@link Relevant.sought}），而且有地方拿去比時才放。
+ * 只因為是 `reachability` 才要找的，走到之前不會一定要先占住某個值的不放（{@link freelyTaken}）。
+ */
+function relatedOf(world: ExpressionWorld, claim: RuleClaim, found: Relevant): ReadonlyMap<string, string> {
+	if (found.sought.size === 0) return new Map()
+	const facts = factsOf(world, found, claim)
+	const links = linkNames(world, facts, found.nouns.keys(), () => undefined)
+	const places = relatedPlaces(world, claim)
+	const more = new Map<string, string>()
+	let compared: ReadonlySet<string> | undefined
+	for (const { outcomes } of facts.parts) for (const part of outcomes) for (const { noun, fresh } of part.outcome.choices ?? []) {
+		const kind = spentKind(world, world.noun(noun)?.type)
+		if (!fresh || kind === undefined || !found.sought.has(kind) || mayRunOut(world, noun)) continue
+		const own = links.touch(nounPlace(world, noun))
+		if (own === undefined) continue
+		compared ??= new Set(comparedPlaces(world, facts, links.known.values(), place => isIdentity(world, place)).flatMap(place => links.has(placeKey(place)) ? links.root(placeKey(place)) : []))
+		if (compared.has(links.root(own))) for (const place of places(noun)) if (!found.nouns.has(place.noun) && (found.spent.has(kind) || !freelyTaken(world, place.noun))) more.set(place.noun, noun)
+	}
+	return more
+}
+
+/** 起始值有寫，之後也只會存進同一步用 `fresh` 挑的值：挑的時候換一個就好，不會占住要的那一個（D587 (13)）。看不出來的都當成會。 */
+function freelyTaken(world: ExpressionWorld, noun: string): boolean {
+	const data = world.noun(noun)?.data
+	if (!data || !Object.hasOwn(data, INITIAL_FIELD) || data[OUTSIDE_FIELD] === 'free') return false
+	return [...nounUses(world).changes.get(noun) ?? []].every(operation => operationParts(world, operation)?.outcomes.every(({ outcome, changes }) => {
+		const effects = changes.get(noun)
+		return effects === undefined || (effects.length > 0 && effects.every(({ entry }) => isRecord(entry) && entry.follow === undefined && (outcome.choices ?? []).some(choice => choice.fresh && choice.noun === entry.noun)))
+	}) ?? false)
+}
+
+type Spread = Relevant & Readonly<{ /** 因為和 `fresh` 有關才放的名詞。 */ related: ReadonlyMap<string, string> }>
+
+function spreadFrom(world: ExpressionWorld, claim: RuleClaim, related: ReadonlyMap<string, string>): Spread {
 	const about = claimSubjectsOf(world, claim)
 	const nouns = new Map<string, RelevantWhy>()
 	const lifecycles = new Map<string, RelevantWhy>()
@@ -91,7 +137,7 @@ export function relevantTo(world: ExpressionWorld, claim: RuleClaim): Relevant {
 	}
 	/**
 	 * 把同一組的值用掉的都相關：`fresh` 的值用得完（算不出有幾個值的也照用得完的）時，和主張是 `recoverability`、或挑的值有 `choices` 的限制時（D585 (5)）。
-	 * 用不完的只要避開識別值、挑過的和主體的名字（§1.1），所以組裡別的名詞存著什麼沒有關係。
+	 * 用不完的，組裡別的名詞存著什麼也要避開（§1.1），在 {@link relatedOf} 另外放。
 	 */
 	const ofFresh = (noun: string, narrowed: boolean) => {
 		const runsOut = mayRunOut(world, noun)
@@ -105,6 +151,7 @@ export function relevantTo(world: ExpressionWorld, claim: RuleClaim): Relevant {
 		}
 	}
 
+	for (const [noun, fresh] of related) put(nouns, noun, 8, fresh)
 	putReads(about.reads, 'claim')
 	for (const operation of about.happens) put(operations, operation, 'claim')
 	for (const subject of about.subjects) put(subjects, subject, 'claim')
@@ -121,6 +168,7 @@ export function relevantTo(world: ExpressionWorld, claim: RuleClaim): Relevant {
 
 	const changed = [...operations.keys()].flatMap(id => operationParts(world, id)?.outcomes.flatMap(part => [...part.changes.keys()]) ?? [])
 	return {
+		related,
 		claim: about,
 		nouns,
 		lifecycles,
@@ -140,6 +188,11 @@ export function spentKind(world: ExpressionWorld, type: unknown): SpentKind | un
 	const own = fieldValueType(type as StoredFieldType | undefined, world.lists)
 	return own?.type === 'text' || own?.type === 'integer' ? own.type : undefined
 }
+/** 照字面是哪一種值，同一種的才會一樣：enum 和文字一種，能是整數的數字一種（D587 (1)）。其他的不會和 `fresh` 挑的文字、整數一樣，是 undefined。 */
+export function wordKind(world: ExpressionWorld, type: unknown): SpentKind | undefined {
+	const own = fieldValueType(type as StoredFieldType | undefined, world.lists)
+	return own?.type === 'enum' || own?.type === 'text' ? 'text' : own?.type === 'integer' || own?.type === 'decimal' ? 'integer' : undefined
+}
 
 /**
  * 哪幾種值，被別人用掉就看得出來：
@@ -157,14 +210,18 @@ function spentIn(world: ExpressionWorld, claim: RuleClaim, operations: readonly 
 export const limited = ({ limits }: OutcomePart, noun: string): boolean => limits.some(limit => limit.reads.given.has(noun))
 
 /**
- * 有沒有和主張無關的操作會用掉一個文字的編號：用 `fresh` 挑、放進清單的識別欄位、當成建立的主體的名字。相關的操作挑的和建立的都記著，只有不相關的操作，和放進沒有放值的清單的，看不到（17 §5.3〔共識：D585 (6)〕）。`only` 是只看相關的操作：和主張無關的可以都不做，`reachability` 不用看。
+ * 有沒有和主張無關的操作會用掉一個文字的編號，enum 也算（D587 (1)）：用 `fresh` 挑、放進清單的識別欄位、當成建立的主體的名字。相關的操作挑的和建立的都記著，只有不相關的操作，和放進沒有放值的清單的，看不到（17 §5.3〔共識：D585 (6)〕）。`only` 是只看相關的操作：和主張無關的可以都不做，`reachability` 不用看。
  */
 export function textsSpentUnseen(world: ExpressionWorld, relevant: Relevant, only?: 'relevant'): boolean {
-	const isText = (noun: string | undefined) => noun !== undefined && spentKind(world, world.noun(noun)?.type) === 'text'
+	const isText = (noun: string | undefined) => noun !== undefined && wordKind(world, world.noun(noun)?.type) === 'text'
+	const keepsIdentity = (noun: string): boolean => {
+		const type = world.noun(noun)?.type
+		return type?.type === 'list' && type.identity !== undefined && wordKind(world, type.fields.find(field => field.id === type.identity)?.type) === 'text'
+	}
 	return world.resources.some(({ kind, id, deleted }) => kind === 'operation' && !deleted && operationParts(world, id)?.outcomes.some(({ outcome, changes }) => {
 		const seen = relevant.operations.has(id)
 		if (only === 'relevant' && !seen) return false
-		return [...changes].some(([noun, effects]) => (!seen || !relevant.nouns.has(noun)) && keepsIdentity(world, noun, 'text') && (effects.length === 0 || effects.some(({ entry }) => writesIdentity(world, entry, noun))))
+		return [...changes].some(([noun, effects]) => (!seen || !relevant.nouns.has(noun)) && keepsIdentity(noun) && (effects.length === 0 || effects.some(({ entry }) => writesIdentity(world, entry, noun))))
 			|| (!seen && ((outcome.choices ?? []).some(({ noun, fresh }) => fresh && isText(noun)) || (outcome.creates !== undefined && isText(lifecycleSubject(world, outcome.creates)))))
 	}))
 }
@@ -174,12 +231,6 @@ function writesIdentity(world: ExpressionWorld, entry: unknown, noun: string): b
 	const type = world.noun(noun)?.type
 	const change = listChange(entry)
 	return !change || wholeFormula(entry) !== undefined || change.add.length > 0 || (type?.type === 'list' && type.identity !== undefined && Object.hasOwn(change.change?.set ?? {}, type.identity))
-}
-
-/** 清單的識別欄位是這一種值的。 */
-export function keepsIdentity(world: ExpressionWorld, noun: string, kind: SpentKind): boolean {
-	const type = world.noun(noun)?.type
-	return type?.type === 'list' && type.identity !== undefined && spentKind(world, type.fields.find(field => field.id === type.identity)?.type) === kind
 }
 
 /** 這些改法會讓清單少一筆：移除、改識別欄位（舊的值不在了）、整份換掉，和沒有寫 `effect`、不知道變成什麼的。 */

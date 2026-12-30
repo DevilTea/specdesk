@@ -150,7 +150,7 @@ describe('別人用 `fresh` 挑走的值，這一個就挑不到（D585 (4)(5)�
 			const burn = does('burn', { other: n('z') }, NEW)
 			const claims = { c: { ...back(same('last', 'q'), waiting), for: ['q'] } }
 			expect((await at(spec, claims)).ask()).toBe('holds')
-			expect((await at([...spec, ...burn], claims)).ask()).toMatch(type === TEXT ? /^fails burn\(z=\S+\):done$/u : /^undecided not_found_in_range\(names_apart\)$/u)
+			expect((await at([...spec, ...burn], claims)).ask()).toMatch(type === TEXT ? /^fails burn\(z=\S+\):done$/u : /^undecided not_found_in_range\(names_apart\)/u)
 		}
 	})
 

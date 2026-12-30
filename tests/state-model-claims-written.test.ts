@@ -116,8 +116,8 @@ describe('同一題的每一種寫法', () => {
 			'definedBy Predicate': [yes(n('fine')), [predicate(same), noun('fine', { type: 'boolean' }, { definedBy: { predicate: 'small' } })]],
 			決策表: [yes({ output: 'sorted.o' }), [predicate(same), table('small', { small: true })]],
 		}
-		// `note` 傳進來的名字還沒有當過識別值，`pick` 用 `fresh` 挑得到同一個。只能先 `note`，而且不能傳寫出來的 B。
-		const spec = [noun('t', TEXT), noun('rid', TEXT), flag('noted'), ...['s', 'v'].map((key, at) => noun(key, TEXT, { ...SYSTEM, initial: 'AB'[at]! })), ...does('note', { s: n('t'), noted: TRUE }, { params: ['t'], when: cmp('neq', n('t'), lit('text', 'B')) }), ...does('pick', { v: n('rid') }, { when: yes(n('noted')), extra: { choices: [{ noun: 'rid', fresh: true }] } })]
+		// `note` 傳進來的名字還沒有當過識別值；`pick` 再用一般的挑法挑同一個。只能先 `note`，而且不能傳寫出來的 B。
+		const spec = [noun('t', TEXT), noun('rid', TEXT), flag('noted'), ...['s', 'v'].map((key, at) => noun(key, TEXT, { ...SYSTEM, initial: 'AB'[at]! })), ...does('note', { s: n('t'), noted: TRUE }, { params: ['t'], when: cmp('neq', n('t'), lit('text', 'B')) }), ...does('pick', { v: n('rid') }, { when: yes(n('noted')), extra: { choices: [{ noun: 'rid' }] } })]
 		for (const [json, more] of Object.values(ways)) expect((await claimSpace(cleanup, [...spec, ...more], { c: always(not(json)) })).ask()).toMatch(/^fails note\(t=(\S+)\):done pick\(rid=\1\):done$/u)
 	})
 })

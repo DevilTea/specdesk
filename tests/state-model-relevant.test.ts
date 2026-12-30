@@ -251,7 +251,7 @@ describe('第 8 點：會用完的 fresh', () => {
 		expect(await about([noun('table', TEXT), ...picks('open', 'table'), ...picks('reserve', 'table')], CLAIM)).toEqual({ operations: 'open' })
 	})
 
-	it('`recoverability` 時用不完的也看：同一組挑走、放進清單、當成主體名字的操作放；存著的名詞和別組的不放（D585 (5)）', async () => {
+	it('`recoverability` 時用不完的也看：同一組挑走、放進清單、當成主體名字的操作放，有關、存著的名詞和改它的也放（D587 (13)）；別組的不放（D585 (5)）', async () => {
 		const NUMBER = { type: 'integer', min: '1' }
 		const operations = [
 			...['code', 'floor', 'used'].map(key => noun(key, NUMBER)), noun('last', NUMBER, { initial: '1', ...SYSTEM }), noun('kept', NUMBER, { initial: '1', ...SYSTEM }),
@@ -260,7 +260,7 @@ describe('第 8 點：會用完的 fresh', () => {
 			operation('arrive', [outcome('done', { creates: 'tmp:visit' })], ['code']), ...picks('climb', 'floor'),
 		]
 		const assert = cmp('eq', n('last'), int(5))
-		expect(await about(operations, { c: { kind: 'recoverability', assert } })).toEqual({ nouns: 'last taken', operations: 'arrive burn note open', subjects: 'code' })
+		expect(await about(operations, { c: { kind: 'recoverability', assert } })).toEqual({ nouns: 'kept last taken', operations: 'arrive burn keep note open', subjects: 'code' })
 		expect(await about(operations, always(assert))).toEqual({ nouns: 'last', operations: 'open' })
 	})
 
