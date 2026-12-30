@@ -524,23 +524,38 @@ function genUsed(seed) {
     const go = [o('not', N(`h${i}`)), ...(i > 1 ? [N(`h${i - 1}`)] : [])], flag = { [`h${i}`]: L(true) }, all = (...x) => o('all', ...x), m = pick(['made', 'made', 'pick', 'pick', 'list', 'near', 'other', 'none']); how.push(m)
     if (m === 'none') { op(`s${i}`, [], flag, all(...go)); continue }
     if (m === 'other') { const [t] = few(1); noun(`p${i}`, t); noun(`memo${i}`, opt(t), { initial: null, ...sys }); op(`s${i}`, [`p${i}`], { ...flag, [`memo${i}`]: N(`p${i}`) }, all(...go)); continue } // 存進無關的名詞，不算用掉
+    // chain：清單和有關的名詞多一步。via：值先存進 mid，再從 mid 轉存過去；drop：存了又拿掉；swap：拿掉再放另一個值
+    const chain = ['list', 'near'].includes(m) && P(0.5) ? pick(['via', 'drop', 'drop', 'swap']) : ''
     // 同一種用兩次時，第二次一定是另一個值：主體、清單的識別欄位和值有限的 fresh 都不會重複
-    const again = shared[m], [t, vs] = again ?? few(k === 2 ? 2 + ri(2) : 1 + ri(2)), one = !again && P(0.4), key = again ? again[2] : i
-    if (!again && ['made', 'pick', 'list'].includes(m)) shared[m] = [t, vs, i]
-    uses.push({ vs: one ? [vs[0]] : vs, by: ['near'].includes(m) ? `near${i}` : m })
+    const again = chain ? undefined : shared[m], [t, vs] = again ?? few(chain === 'swap' ? 3 : k === 2 ? 2 + ri(2) : 1 + ri(2)), one = !again && P(0.4), key = again ? again[2] : i
+    if (!again && !chain && ['made', 'pick', 'list'].includes(m)) shared[m] = [t, vs, i]
     const only = one ? [eq(N(`p${key}`), L(vs[0]))] : []
     // 值從哪裡來：參數、不是 fresh 的挑值，或直接寫死（只有一個值時）
-    const src = m === 'pick' ? '' : pick(['param', 'param', 'chosen', ...(one && m !== 'made' ? ['said'] : []), ...(m === 'made' ? ['fresh'] : [])]), ps = src === 'param' ? [`p${key}`] : [], val = src === 'said' ? L(vs[0]) : N(`p${key}`)
+    const src = m === 'pick' ? '' : pick(['param', 'param', 'chosen', ...(one && m !== 'made' ? ['said'] : []), ...(m === 'made' || chain ? ['fresh'] : [])]), ps = src === 'param' ? [`p${key}`] : [], val = src === 'said' ? L(vs[0]) : N(`p${key}`)
     const cs = src === 'chosen' ? { fresh: [`?p${key}`], where: only[0] } : src === 'fresh' ? { fresh: [`p${key}`], where: only[0] } : {}, guard = src === 'param' ? only : []
     if (src) how.push(src)
+    if (chain) how.push(chain)
+    // 不是 fresh 挑的，拿掉之後就不算用過（§1.1）。文字寫死的值（存進去的，或拿來和存進去的比的）和有關的名詞同一組，一直都要避開
+    const kept = !['drop', 'swap'].includes(chain) || src === 'fresh' || (text && one && m === 'near')
+    uses.push({ vs: one ? [vs[0]] : vs, by: chain || m === 'near' ? `${m}${i}` : m, kept })
+    if (chain === 'swap') uses.push({ vs: [VS[2]], by: `swap${i}`, kept: true })
+    const at = chain ? { [`m${i}`]: L(true) } : flag, turn = [N(`m${i}`), o('not', N(`h${i}`))], mid = `mid${i}`
+    if (chain) noun(`m${i}`, B, { initial: false, ...sys })
+    if (chain === 'via') noun(mid, opt(t), { initial: null, ...sys })
+    if (chain) go[0] = o('not', N(`m${i}`))
     if (m === 'made') { if (!again) { noun(`p${key}`, t); b.push({ kind: 'lifecycle', data: { key: `k${key}`, per: { nounId: `p${key}` }, initial: 'i', states: { i: { on: {} } } } }) } op(`s${i}`, ps, flag, all(...go, ...guard), { creates: `k${key}`, ...cs, ...(src === 'fresh' ? { sure: true } : {}) }) }
     if (m === 'pick') { if (!again) { noun(`p${key}`, t); noun(`had${key}`, opt(t), { initial: null, ...sys }) } op(`s${i}`, [], P(0.5) ? { ...flag, [`had${key}`]: N(`p${key}`) } : flag, all(...go), { fresh: [`p${key}`], where: one ? only[0] : undefined }) }
     if (m === 'list') {
       if (!again) { noun(`p${key}`, t); noun(`l${key}`, { type: 'list', identity: 'id', fields: { id: t } }, { initial: [], ...sys }) }
       const free = o('not', { op: 'exists', list: `l${key}`, as: 'r', holds: eq(F('id'), val) }) // 挑的值要寫在 choices 的限制，條件讀不到
-      op(`s${i}`, ps, { ...flag, [`l${key}`]: { edit: { add: [{ record: { id: val } }] } } }, all(...go, ...guard, ...(src === 'chosen' ? [] : [free])), src === 'chosen' ? { ...cs, where: all(...only, free) } : {})
+      const put = v => ({ [`l${key}`]: { edit: { add: [{ record: { id: v } }] } } })
+      if (chain) {
+        op(`s${i}`, ps, { ...at, ...(chain === 'via' ? { [mid]: val } : put(val)) }, all(...go, ...guard), cs)
+        if (chain === 'via') op(`u${i}`, [], { ...flag, ...put(N(mid)), ...(P(0.5) ? { [mid]: { absent: true } } : {}) }, all(...turn, o('isPresent', N(mid))))
+        else op(`u${i}`, [], { ...flag, [`l${key}`]: { edit: { remove: { as: 'r', where: eq(F('id'), F('id')) }, ...(chain === 'swap' ? { add: [{ record: { id: L(VS[2]) } }] } : {}) } } }, all(...turn))
+      } else op(`s${i}`, ps, { ...flag, ...put(val) }, all(...go, ...guard, ...(src === 'chosen' ? [] : [free])), src === 'chosen' ? { ...cs, where: all(...only, free) } : {})
     }
-    if (m === 'near') { tie = true; noun(`p${key}`, t); noun(`near${i}`, opt(Z), { initial: null, ...sys }); op(`s${i}`, ps, { ...flag, [`near${i}`]: val }, all(...go, ...guard), cs); noun(`t${i}`, B, { initial: false, ...sys }); op(`tie${i}`, [], { [`t${i}`]: L(true) }, all(o('isPresent', N(`near${i}`)), eq(N('last'), N(`near${i}`)))) }
+    if (m === 'near') { tie = true; noun(`p${key}`, t); noun(`near${i}`, opt(Z), { initial: null, ...sys }); op(`s${i}`, ps, { ...at, [chain === 'via' ? mid : `near${i}`]: val }, all(...go, ...guard), cs); if (chain) op(`u${i}`, [], { ...flag, [`near${i}`]: chain === 'via' ? N(mid) : chain === 'swap' ? L(VS[2]) : { absent: true }, ...(chain === 'via' && P(0.5) ? { [mid]: { absent: true } } : {}) }, all(...turn)); noun(`t${i}`, B, { initial: false, ...sys }); op(`tie${i}`, [], { [`t${i}`]: L(true) }, all(o('isPresent', N(`near${i}`)), eq(N('last'), N(`near${i}`)))) }
   }
   // 挑 z 的那一步：有時有一個參數，或同時挑另一個，只有一個值時一定占住它
   const side = pick(['', '', '', 'param', 'pick']), [st, sv] = few(1 + ri(2)), pre = o('all', N(`h${k}`), eq(N('last'), L(CD)))
@@ -549,21 +564,29 @@ function genUsed(seed) {
   how.push(side || '-')
   // 每一種用掉的方式
   let ways = [[]]
-  for (const { vs, by } of uses) ways = ways.flatMap(w => vs.filter(v => !w.some(x => x[0] === by && x[1] === v)).map(v => [...w, [by, v]]))
-  const kind = P(0.55) ? 'reachability' : 'recoverability', hit = v => (side && sv.length === 1 && sv[0] === v) || (kind === 'reachability' ? ways.every(w => w.some(x => x[1] === v)) : ways.some(w => w.some(x => x[1] === v)))
+  for (const { vs, by, kept } of uses) ways = ways.flatMap(w => vs.filter(v => !w.some(x => x[0] === by && x[1] === v)).map(v => [...w, [by, v, kept]]))
+  const kind = P(0.55) ? 'reachability' : 'recoverability', hit = v => (side && sv.length === 1 && sv[0] === v) || (kind === 'reachability' ? ways.every(w => w.some(x => x[2] && x[1] === v)) : ways.some(w => w.some(x => x[2] && x[1] === v)))
   const ask = (assert, x = {}) => [...b, { kind: 'rule', data: { expression: { claims: { c: { kind, ...x, ...(kind === 'recoverability' ? { when: pre } : {}), assert } } } } }]
   const forced = seed => {
     if (!ways.length) return // 走不到挑的那一步
     const run = (name, spec, gone) => {
       let a; try { a = truth(spec, 'c', {}, { maxStates: 20000, maxMs: 4000 }) } catch (e) { rep(seed, `例外 ${e.stack}`); return }
       const say = `${text ? '文字' : '整數'} ${kind} ${name} ${gone ? '用掉了' : '沒有'}:${a.verdict}${a.limits?.includes('ids') ? '+ids' : ''}`; forcedStats[say] = (forcedStats[say] ?? 0) + 1
-      const ids = a.limits?.includes('ids'), wrong = !gone ? a.verdict === 'fails' : text ? a.verdict === 'holds' : a.verdict === 'fails' || (a.verdict === 'holds' && (!name.startsWith('每一個') || !ids))
+      const ids = a.limits?.includes('ids'), wrong = !gone ? a.verdict === 'fails' || (text && a.verdict !== 'holds') : text ? a.verdict !== 'fails' : a.verdict === 'fails' || (a.verdict === 'holds' && (!name.startsWith('每一個') || !ids))
       if (wrong || !['holds', 'fails', 'unfinished'].includes(a.verdict)) rep(seed, `先用掉再挑（${how}，${kind}，${name}）：${gone ? '挑不到' : '都挑得到'}，驗算是 ${a.verdict}${ids ? '，有 ids' : ''}`, [a.reason, uses, sv])
       if (a.cex && a.verdict === (kind === 'reachability' ? 'holds' : 'fails')) { const p = replay(spec, 'c', {}, a.cex, {}); if (!p.ok) rep(seed, `先用掉再挑，重放不過（${name}）：${p.why}`, a.cex) }
     }
     run('每一個', ask(o('any', eq(N('last'), N('w')), eq(N('w'), L(CD))), { for: ['w'] }), VS.some(hit))
     // w 換成主張說的那個主體：沒有操作建立它，名字不算用過
     if (P(0.4)) run('每一個主體', [{ kind: 'lifecycle', data: { key: 'who', per: { nounId: 'w' }, initial: 'i', states: { i: { on: {} } } } }, ...ask(o('any', eq(N('last'), N('w')), eq(N('w'), L(CD)), o('not', { state: { lifecycleId: 'who' }, in: ['i'] })), {})], VS.some(hit))
+    // 反過來問「永遠不會是那個值」：挑得到就是不成立，反例裡挑的要真的挑得到；挑不到時文字是成立，整數不能說確定不成立
+    if (kind === 'reachability') for (const v of [...VS.slice(0, 2), text ? 'zz' : 9999]) {
+      const it = text ? N('one') : L(v), abs = P(0.5), spec = [{ kind: 'noun', data: { key: 'one', type: { type: 'enum', values: text ? [v] : ['-'] } } }, ...b, { kind: 'rule', data: { expression: { claims: { c: { ...(text ? { for: ['one'] } : {}), ...(abs ? { kind: 'absence', after: pre, never: eq(N('last'), it) } : { kind: 'invariant', assert: o('neq', N('last'), it) }) } } } } }]
+      let a; try { a = truth(spec, 'c', {}, { maxStates: 20000, maxMs: 4000 }) } catch (e) { rep(seed, `例外 ${e.stack}`); continue }
+      const gone = hit(v), ids = a.limits?.includes('ids'), say = `${text ? '文字' : '整數'} ${abs ? 'absence' : 'invariant'} ${gone ? '用掉了' : '沒有'}:${a.verdict}${ids ? '+ids' : ''}`; forcedStats[say] = (forcedStats[say] ?? 0) + 1
+      if (gone ? text ? a.verdict !== 'holds' : a.verdict === 'fails' || !ids : text ? a.verdict !== 'fails' : a.verdict === 'holds') rep(seed, `先用掉再挑（${how}，${abs ? 'absence' : 'invariant'}，永遠不會是 ${v}）：${gone ? '挑不到' : '挑得到'}，驗算是 ${a.verdict}${ids ? '，有 ids' : ''}`, [a.reason, uses, sv, a.cex])
+      if (a.cex && a.verdict === 'fails') { const p = replay(spec, 'c', {}, a.cex, {}); if (!p.ok) rep(seed, `先用掉再挑，重放不過（永遠不會是）：${p.why}`, a.cex) }
+    }
     // 直接問：整數寫死。文字寫死的值本來就要避開（§1.1），一定挑不到，所以另外用只有那一個值的 enum 來問（照字面比，D587 (1)；寫法不同的兩個文字比不出相等，D564 (5)）
     for (const v of [...VS.slice(0, 2 + ri(2)), text ? 'zz' : 9999]) {
       if (!text || P(0.3)) run(text ? '寫死' : '直接問', ask(eq(N('last'), L(v))), text || hit(v))

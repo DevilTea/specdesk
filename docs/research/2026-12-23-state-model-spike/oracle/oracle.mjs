@@ -250,6 +250,7 @@ class Shape {
     if (!ops.some(m => m.outcomes.some(o => (o.choices ?? []).some(q => q.fresh && isText(q.noun) && !this.runsOut(q.noun) && this.compared(claim, q.noun))))) return false
     return [...this.nouns.values()].some(n => idText(n.key) && !n.definedBy && this.storedAll.has(n.key) && !c.nouns.has(n.key) && (!has(n, 'initial') || n.outside === 'free' || ops.some(m => m.outcomes.some(o => (o.changes ?? []).includes(n.key) && !m.sets.some(s => s.outcome === o.key && s.noun === n.key)))))
   }
+  picksNoun(m, x) { return m.outcomes.some(o => (o.choices ?? []).some(c => c.fresh && c.noun === x)) }
   picksIn(m, g) { return m.outcomes.some(o => (o.choices ?? []).some(c => c.fresh && this.flowN(c.noun) === g)) }
 
   // ── 主體（§1.1）──
@@ -533,15 +534,39 @@ class Shape {
       const c = this.coneFrom(claim, want), n = want.size
       this.coneCache.set(claim, c)
       this.seenCmp?.delete(claim)
-      for (const k of c.ops) if (this.info.has(k)) for (const x of this.openPicks(claim, this.info.get(k), true)) if (!want.has(x) && this.compared(claim, x)) want.add(x)
+      for (const k of c.ops) if (this.info.has(k)) for (const x of this.askedPicks(claim, this.info.get(k), c)) if (!want.has(x) && this.compared(claim, x)) want.add(x)
       if (want.size === n) return c
     }
   }
+  // 用不完的 fresh，有關的名詞現在存著什麼會影響答案的（§6 第 8 點，D587 (13)）：recoverability、reachability、挑的值有 choices 的限制，
+  // 和其他 kind 指定了某個值、又和挑的值連成一組的：反例裡的值不能換成全新的
+  askedPicks(claim, m, c) {
+    const open = this.openPicks(claim, m, true)
+    return [...open, ...m.outcomes.flatMap(o => (o.choices ?? []).filter(q => q.fresh && !this.runsOut(q.noun) && !open.includes(q.noun)).map(q => q.noun)).filter(x => this.pinned(claim, x, c))]
+  }
+  // 和 x 同一組的有沒有某一個特定的值：for、主張說的主體、不會變的名詞（fixed，或沒有操作改它、沒寫起始值的），和拿來比的寫死的整數。
+  // 文字寫死的本來就避開（§1.1），不用看。相關的操作和環境事件比的整數也算：主張可能是透過它問的
+  pinned(claim, x, c) {
+    const ms = this.group(claim, x), ks = [...(claim.for ?? []), ...this.about(claim).filter(k => k[0] === 'N').map(k => k.slice(2))]
+    if (ms.some(s => s[0] === 'n' && (ks.includes(s.slice(2)) || (this.storedAll.has(s.slice(2)) && !this.changed.has(s.slice(2)) && (this.nouns.get(s.slice(2)).outside || !has(this.nouns.get(s.slice(2)), 'initial')))))) return true
+    if (this.base(this.nounType(x))?.type !== 'integer') return false
+    let hit = false
+    const at = (y, al, d = 0) => d > 20 || !y || typeof y !== 'object' ? false : y.field !== undefined ? ms.includes(`f:${al[y.of]}/${y.field}`) : y.noun !== undefined ? ms.includes(`n:${y.noun}`) || at(this.forms.get(this.nouns.get(y.noun)?.definedBy?.formula), al, d + 1) : y.formula !== undefined ? at(this.forms.get(y.formula), al, d + 1) : y.op === 'if' && (at(y.then, al, d + 1) || at(y.else, al, d + 1))
+    const see = (e, al, hide) => this.visit(e, al, (y, a) => {
+      if (['eq', 'neq', 'lt', 'lte', 'gt', 'gte'].includes(y.op) && y.args.some(z => at(z, a)) && y.args.some(z => !at(z, a))) hit = true
+      if (y.happens) for (const [k, z] of Object.entries(y.happens.with ?? {})) if (ms.includes(`n:${k}`) && !at(z, a)) hit = true
+    }, hide)
+    for (const k of CLAIM_PARTS) if (claim[k]) see(claim[k], {})
+    for (const m of this.info.values()) if (c.ops.has(m.key)) for (const e of m.exprs) if (e.set === undefined || c.nouns.has(e.set)) { see(e.x, e.al, e.hide); if (e.cells && at(e.x, e.al)) hit = true }
+    for (const e of this.envs) if (c.lcs.has(e.lc)) for (const y of e.exprs) see(y, {})
+    return hit
+  }
   // 和 fresh 挑的名詞 x 有關（同一組：比過、互相存入、with）的存下來的名詞和清單的欄位（§1.1）
-  kin(claim, x) {
+  kin(claim, x) { return this.group(claim, x).filter(s => this.storedAll.has(slotNoun(s))) }
+  group(claim, x) {
     this.kinCache ??= new Map()
     if (!this.kinCache.has(claim)) this.kinCache.set(claim, [...this.links(claim).roots.values()])
-    return this.kinCache.get(claim).find(ms => ms.includes(`n:${x}`)).filter(s => this.storedAll.has(slotNoun(s)))
+    return this.kinCache.get(claim).find(ms => ms.includes(`n:${x}`))
   }
   // 這個位置除了起始值，只會存進同一步用 fresh 挑的值：它存著的本來就都算以前挑過的
   onlyPicked(slot) {
@@ -603,8 +628,8 @@ class Shape {
         for (const m of this.info.values()) if (this.picksIn(m, g) || m.outcomes.some(o => o.creates && parts.kinds.includes(this.kindOfLc(o.creates)))) ops.add(m.key)
       }
       // 有地方拿去比的，和它有關的名詞現在的值也要避開（§1.1），所以一起放；reachability 也是，走到目標之前可能一定要先占住那個值（D587 (13)）。
-      // 只會存進挑來的值的，reachability 不用放：挑過的本來就另外記著，別的操作先挑走則可以不去做
-      for (const k of [...ops]) if (this.info.has(k)) for (const x of this.openPicks(claim, this.info.get(k), true)) if (want.has(x)) for (const s of this.kin(claim, x)) if (this.openPicks(claim, this.info.get(k)).includes(x) || !this.onlyPicked(s)) nouns.add(slotNoun(s))
+      // 只會存進挑來的值的，只問有沒有一種走法時不用放：挑過的和起始值本來就另外記著（整數的起始值也是，見 firstIds），別的操作先挑走則可以不去做
+      for (const k of [...ops]) if (this.info.has(k)) for (const x of want) if (this.picksNoun(this.info.get(k), x)) for (const s of this.kin(claim, x)) if (this.openPicks(claim, this.info.get(k)).includes(x) || !this.onlyPicked(s)) nouns.add(slotNoun(s))
       // 第 6 點的前半：相關的名詞存著的 ref 指的清單
       for (const n of [...nouns]) if (this.storedAll.has(n)) for (const l of this.refLists(n)) nouns.add(l)
       // 第 7 點
@@ -1801,10 +1826,11 @@ class Model extends Shape {
     if (!claim || this.cfg.replay) return out
     const see = (t, sigs, far = false) => { t = this.base(t); if (t?.type === 'enum') { for (const v of t.values) out.values.add(v); if (t.more !== undefined && !(far && claim.kind === 'reachability')) out.short = true } // far：先用掉的，超過 64 個值時總有別的可以先用，reachability 不會因此走不到
       else if (this.freshKind(t) === 'text') sigs.add(t.sig ?? '') }
+    // 問的那個值要挑得到，不分哪一種主張：enum 的值也可以是文字的 fresh 挑的
+    if ([...this.info.values()].some(m => this.rel?.ops.has(m.key) && m.outcomes.some(o => (o.choices ?? []).some(c => c.fresh && !this.runsOut(c.noun) && this.freshKind(this.nounType(c.noun)) === 'text' && this.compared(claim, c.noun))))) for (const n of claim.for ?? []) if (this.base(this.nounType(n))?.type === 'enum') see(this.nounType(n), new Set())
     for (const m of this.info.values()) if (this.rel?.ops.has(m.key)) for (const x of this.openPicks(claim, m, true)) if (this.freshKind(this.nounType(x)) === 'text' && this.compared(claim, x)) {
       const sigs = new Set(), tight = m.outcomes.some(o => (o.choices ?? []).some(c => c.noun === x) && m.exprs.some(e => e.at === o.key)), read = this.readParams(m, claim, n => this.storedSet.has(n))
       see(this.nounType(x), sigs)
-      for (const n of claim.for ?? []) if (this.base(this.nounType(n))?.type === 'enum') see(this.nounType(n), sigs) // 問的那個值要挑得到
       for (const p of m.params) if (tight || read.has(p) || this.kinds.has(`N:${p}`) || this.howMany(p) === 1) see(this.nounType(p), sigs) // 只有一個值的，沒有地方讀也換不了別的
       for (const o of m.outcomes) if ((o.choices ?? []).some(c => c.noun === x)) for (const c of o.choices) see(this.nounType(c.noun), sigs)
       for (const k of this.stored) { const t = this.nounType(k); if (t.type === 'list' && t.identity && this.relevant(k)) see(t.fields[t.identity], sigs) }

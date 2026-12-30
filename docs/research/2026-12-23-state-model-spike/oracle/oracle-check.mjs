@@ -2456,7 +2456,7 @@ const If = (condition, then, other) => ({ op: 'if', condition, then, else: other
     t(`存下來的編號一開始是 1，換掉之後也不能再挑，${w}`, st1(last('1')), big.length ? 'unfinished' : 'holds', sz); t(`存下來的編號一開始沒有，1 挑得到，${w}`, st1(last(null)), yes1, sz)
     // 起始值沒有寫的：和主張無關的沒寫不影響（§1.2）；有關的不能說確定（§5.3）。一開始真的是 1 的那一種，之後也不會再挑到 1
     const loose = [noun('last', opt(int(1)), {}), op('keep', [], ok(['last'], fr('orderId'))), eff('keep', { last: N('orderId') })]
-    t(`存下來的編號一開始沒有寫，${w}`, st1(loose), yes1, sz)
+    t(`存下來的編號一開始沒有寫，${w}`, st1(loose), 'unfinished', sz) // 主張指定了 1，和 last 有關，所以 last 也相關，和下面主張讀得到的一樣（D587 (13)）
     t(`存下來的編號一開始沒有寫，主張讀得到，${w}`, st1(loose, 0, ord(int(1)), inv(not(all(pre('last'), hap('add', 'ok', one1))))), 'unfinished', sz)
     t(`存下來的編號一開始沒有寫，是 1 就不會再挑 1，${w}`, st1(loose, 0, ord(int(1)), abs(all(pre('last'), eq(N('last'), L(1))), hap('add', 'ok', one1))), big.length ? 'unfinished' : 'holds', sz) // 照數字時試的值會用完，keep 被擋下來、看不出 last 會不會變成 1：after 的比較也看門檻（D586 (2)）
     // 屬於主體的：一開始就全部都在的算（沒放進來的也算）；由操作建立的，一開始還沒有
@@ -4549,6 +4549,27 @@ const free = { size: undefined, only: undefined, subjects: undefined, wide: unde
     const n = noun('n', int(0, 100), { initial: '0', ...sys }), ge = inv(o('gte', N('n'), L(0)))
     tn('D587 m 沒寫起始值，別的操作設成 3', [n, noun('m', int(0), sys), op('b', [], ok(['n'])), eff('b', { n: N('m') }), op('a', [], ok(['m'])), eff('a', { m: L(3) }), ge], 'unfinished', free)
     tn('D587 改既有的那一筆，再加總', [n, noun('q', int(0)), noun('l', list('id', { id: { type: 'enum', values: ['A'] }, k: int(0) }), { initial: [{ id: 'A', k: '0' }], ...sys }), op('a', ['q'], ok(['l'])), eff('a', { l: { edit: { change: { as: 'r', set: { k: N('q') } } } } }), op('b', [], ok(['n'])), eff('b', { n: { op: 'sum', list: 'l', as: 'r', of: F('k') } }), ge], 'unfinished', free)
+  }
+  // (13) 主張指定了某個值，而且和挑的值連成一組：反例裡的值不能換成全新的，有關的名詞也要放。主張多讀一個 other，答案不能前後矛盾
+  const both = (nm, base, c, wants, x = {}) => { for (const more of [false, true]) { const v = truth([...base, c(more)], 'c', {}, { maxMs: 20000, ...x }); check(`${nm}${more ? '，多讀 other' : ''}`, wants(v), { got: v.verdict, limits: v.limits, reason: v.reason, cex: v.cex }) } }
+  { // 整數：other 一直是 5，和 last 比過，所以挑不到 5；靠的是「不同的編號之間不會重複」
+    const base = [i, noun('last', int(1), { initial: '77', ...sys }), noun('other', int(1), { initial: '5', ...sys }), ...one('pick', [], ['last'], null, { last: N('i') }, fr('i')), ...tie], also = [o('gte', N('other'), L(1))]
+    const unsure = v => ['holds', 'unfinished'].includes(v.verdict) && v.limits.includes('ids')
+    both('D587 (13) 整數 invariant 永遠不是 5', base, m => inv(all(o('neq', N('last'), L(5)), ...(m ? also : []))), unsure)
+    both('D587 (13) 整數 absence 永遠不會是 5', base, m => claim({ kind: 'absence', after: eq(N('last'), L(77)), never: all(eq(N('last'), L(5)), ...(m ? also : [])) }), unsure)
+    both('D587 (13) 整數走得到 5', base, m => claim({ kind: 'reachability', assert: all(eq(N('last'), L(5)), ...(m ? also : [])) }), v => v.verdict === 'unfinished' && v.limits.includes('ids'))
+  }
+  { // 文字：lay(p) 做完 other 就一直是 p，之後 pick 挑不到它
+    const base = [noun('z', T), noun('p', T), noun('q', T), noun('last', T, { initial: 'cd', ...sys }), noun('other', T, { initial: 'cd', ...sys }), noun('hit', B, { initial: false, ...sys }), ...one('lay', ['p'], ['other', 'hit'], not(N('hit')), { other: N('p'), hit: L(true) }), ...one('pick', [], ['last'], N('hit'), { last: N('z') }, fr('z')), ...tie]
+    both('D587 (13) 文字 absence 之後不會再挑到', base, m => claim({ kind: 'absence', for: ['q'], after: hap('lay', 'ok', { p: N('q') }), never: all(eq(N('last'), N('q')), o('neq', N('q'), L('cd')), ...(m ? [eq(N('other'), N('q'))] : [])) }), v => v.verdict === 'holds')
+    // 沒有指定值的照舊不放
+    const free1 = tn('D587 (13) 沒有指定值', [...base, inv(any(not(N('hit')), pre('last')))], 'holds', free)
+    if (free1) check('D587 (13) 沒有指定值，不放 other', !free1.chosen.only.nouns.includes('other'), free1.chosen)
+  }
+  // (9) 用不完、只拿來比相等的 fixed 文字也各自看：k 是 "ab" 時前提成立過，不能代表別的 k
+  {
+    const base = [noun('k', T, { outside: 'fixed', ...sys }), noun('other', B, { initial: false, ...sys }), noun('log', { type: 'list', fields: { v: B } }, { initial: [], ...sys }), noun('late', B, { initial: false, ...sys }), noun('lost', B, { initial: false, ...sys }), op('add', [], ok(['log'])), eff('add', { log: add({ v: L(true) }) }), ...one('sf', [], ['late', 'lost'], o('gte', count('log'), L(4)), { late: L(true), lost: L(true) })]
+    both('D587 (9) fixed 的文字各自看', base, m => claim({ kind: 'absence', after: any(eq(N('k'), L('ab')), N('late')), never: all(N('lost'), o('neq', N('k'), L('ab')), ...(m ? [not(N('other'))] : [])) }), v => v.verdict !== 'holds', { size: 2 })
   }
   // (6) 寫進單一名詞不算用掉
   limit('D587 存進單一名詞不算占住', tn('D587 存進單一名詞不算占住', [i, p, lastI, ...pickI, noun('memo', int(1), { initial: '1', ...sys }), ...one('note', ['p'], ['memo'], null, { memo: N('p') }), to], 'holds', free), 'ids', false)
