@@ -3,13 +3,13 @@ import type { RuleClaim } from '../claim-format'
 import { compiledName } from '../decision-table-compile'
 import type { ExpressionWorld } from '../expression-world'
 import { fieldValueType, refReferences, setElementType, type StoredFieldType, type StoredNounType } from '../noun-type'
-import { factsOf, type Comparison, type Facts } from './facts'
+import { factsOf, fixedValues, type Comparison, type Facts } from './facts'
 import { environmentEvents } from './parts'
 import { claimSubjectsOf } from './subjects'
-import { nounPlace, placeKey, visit, type Item, type Place } from './terms'
+import { nounPlace, placeKey, type Item, type Place } from './terms'
 
 /**
- * 哪些地方放的名字是同一組（17 §5.1「名字」）：互相比相等、存入、當 `with` 的值都連，`ref` 和它指的識別欄位也連。`texts` 是和每一個地方比過、存進去或一開始就在的固定的值。
+ * 哪些地方放的名字是同一組（17 §5.1「名字」）：互相比相等、存入、當 `with` 的值都連，`ref` 和它指的識別欄位也連。固定的值也記在它比過、存進去或一開始就在的那個地方，不管直接寫、寫在公式、`definedBy` 還是決策表的輸出裡（{@link fixedValues}）。
  */
 export type NameLinks = Readonly<{
 	/** 看過的每一個地方。 */
@@ -75,10 +75,9 @@ export function linkNames(world: ExpressionWorld, facts: Pick<Facts, 'comparison
 		const [first, ...rest] = keys.filter(key => key !== undefined)
 		for (const key of rest) parentOf.set(root(key), root(first!))
 	}
-	const literals = (value: unknown, items: Item | undefined, keys: readonly string[]) => visit(world, value, items, (node) => {
-		if (!isRecord(node.literal)) return
-		for (const item of Array.isArray(node.literal.values) ? node.literal.values : [node.literal.value]) if (node.literal.type === 'text' || node.literal.type === 'integer' || node.literal.type === 'set') noteText(keys, item)
-	})
+	const literals = (value: unknown, items: Item | undefined, context: Comparison['context'], keys: readonly string[]) => {
+		for (const { type, value: item } of fixedValues(world, value, items, context.given)) noteText(keys.filter(key => nameKind(world, known.get(key)!.type) === type), item)
+	}
 
 	for (const noun of nouns) eachScalar(world, world.noun(noun)?.type, initial(noun), noun, (type, value, key) => {
 		if (type?.type === 'text' || type?.type === 'integer') noteText([key], value)
@@ -88,7 +87,7 @@ export function linkNames(world: ExpressionWorld, facts: Pick<Facts, 'comparison
 		// `count` 的 `where` 裡的比較另外列在 `comparisons`，不和外面比的數連在一起。
 		const keys = args.flatMap(arg => operands(arg, items, context)).map(touch).filter(key => key !== undefined)
 		join(keys)
-		literals(args, items, keys)
+		literals(args, items, context, keys)
 	}
 	for (const [key, sources] of facts.sources) {
 		const own = touch(facts.places.get(key)!)
@@ -96,7 +95,7 @@ export function linkNames(world: ExpressionWorld, facts: Pick<Facts, 'comparison
 		for (const source of sources) {
 			const from = source.by === 'places' ? source.places : facts.parents(source.value, source.items, source.context).filter(item => !item.arithmetic).map(item => item.place)
 			join([own, ...from.map(touch)])
-			if (source.by === 'value') literals(source.value, source.items, [own])
+			literals(source.value, source.items, source.context, [own])
 		}
 	}
 	return {

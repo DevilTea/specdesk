@@ -1,14 +1,16 @@
+import { isRecord } from '../../src/domain/validation'
 import type { SemanticOperation } from '../../src/platform/semantic/batch'
 import type { Verdict } from './random-claims'
 import type { Rng } from './random-spec'
 import { all, any, does, FALSE, flag, n, not, SYSTEM, TRUE } from './state-claim'
-import { cmp, field, int, type Json, lit, noun, TEXT, yes } from './state-model'
+import { cmp, field, int, type Json, lit, noun, rule, TEXT, yes } from './state-model'
 
 /**
  * 用 `fresh` 挑的編號存下來、主張問得到是哪一個的隨機小規格（17 §1.1、D585 (4)(5)），另外附一支直接照 17 章寫的窮舉，和引擎的程式沒有共用。
  *
  * 形狀：每個帳號各有一個編號 `name`，整個系統有 `last`、`other`；有的操作用 `fresh` 挑一個值存進其中幾個，有的把傳進來的值存進去。主張多半是 `recoverability`，問的是 `for` 列的 `q`、寫死的值，或一直不變的 `fixed`。
  * 別的操作、別的帳號先挑走那一個值，就再也挑不到。有的規格另外有一份和主張無關的清單，一開始就有一個編號（D585 (7)）；有的有一個和主張無關的 `burn`，用 `fresh` 挑值有限的文字，引擎看不到，只能列成限定（D585 (6)）。
+ * 固定的值有的直接寫，有的寫在公式、`definedBy` 或決策表的輸出裡，意思都一樣（17 §5.1）。
  */
 type State = Readonly<{ names: Readonly<Record<string, string>>; used: Readonly<Record<string, boolean>>; last: string; other: string; open: boolean; gone: readonly string[] }>
 type Asked = Readonly<{ q: string; fixed: string; me: string }>
@@ -79,6 +81,26 @@ export function randomPicks({ pick, chance, n: roll }: Rng, count = 5): PickSpec
 		return { kind, main: asserted, when, own: asserted.own || when?.own === true, json: { ...json, ...(JSON.stringify(json).includes('"noun":"q"') ? { for: ['q'] } : {}) } }
 	})
 
+	// ---- 固定的值寫在哪裡（17 §5.1）：直接寫、公式、`definedBy`、決策表的輸出；意思都一樣，窮舉不用改 ----
+	const hide = chance(0.6) ? pick(text ? ['formula', 'defined'] as const : ['formula', 'defined', 'output', 'output'] as const) : undefined
+	// 存在 `fresh` 也存進去的地方，才是同一組、一定要避開。
+	for (const [at, op] of ops.entries()) if (op.from !== undefined && op.into.length > 0 && op.into.every(name => ops.some(other => other.takes === 'fresh' && other.into.includes(name))) && chance(0.5)) ops[at] = { ...op, from: WRITTEN }
+	const stored = ops.some(op => op.from === WRITTEN)
+	const place = (value: string): Json => hide === 'output' ? { output: `table.${value}` } : hide === 'defined' ? n(`${value}Kept`) : { formula: `${value}Text` }
+	const hidden = (json: unknown): unknown => {
+		if (hide === undefined) return json
+		if (Array.isArray(json)) return json.map(hidden)
+		if (!isRecord(json)) return json
+		for (const value of [START, WRITTEN]) if (JSON.stringify(json) === JSON.stringify(literal[value])) return place(value)
+		return Object.fromEntries(Object.entries(json).map(([key, value]) => [key, hidden(value)]))
+	}
+	const fixedAt: readonly SemanticOperation[] = hide === undefined ? [] : hide === 'output'
+		? [rule('tmp:table', { decisionTable: { key: 'table', inputs: ['open'], hitPolicy: 'unique', outputs: Object.keys(literal).map(key => ({ key, type })), rules: [true, false].map(on => ({ key: on ? 'yes' : 'no', when: { open: on }, then: { [START]: '77', [WRITTEN]: '5' } })) } })]
+		: [
+				rule('tmp:texts', { expression: { formulas: Object.fromEntries(Object.entries(literal).flatMap(([key, value]) => [[`${key}Text`, { type, expression: { formula: `${key}Inner` } }], [`${key}Inner`, { type, expression: value }]])) } }),
+				...(hide === 'defined' ? Object.keys(literal).map(key => noun(`${key}Kept`, type, { definedBy: { formula: `${key}Text` } })) : []),
+			]
+
 	// ---- 寫成規格 ----
 	const account = { per: { nounId: 'tmp:acc' } }
 	const initial = text ? 'zz' : '77'
@@ -87,10 +109,10 @@ export function randomPicks({ pick, chance, n: roll }: Rng, count = 5): PickSpec
 		...(old ? [noun('kept', { type: 'list', identity: 'id', fields: [field('id', type)] }, { ...SYSTEM, initial: [{ id: text ? 'ab' : '9' }] })] : []),
 		...(burn ? [noun('s', SHORT), noun('spare', SHORT, { ...SYSTEM, initial: 'aa' }), ...does('burn', { spare: n('s') }, { extra: { choices: [{ noun: 's', fresh: true }] } })] : []),
 		noun('acc', only ? { type: 'enum', values: only.map(value => ({ value })) } : TEXT), ...['q', 'p', 'z'].map(key => noun(key, type)), noun('fixed', type, { ...SYSTEM, outside: 'fixed' }),
-		noun('name', type, { ...account, initial }), flag('used', false, account), noun('last', type, { ...SYSTEM, initial }), noun('other', type, { ...SYSTEM, initial }), flag('open'),
+		noun('name', type, { ...account, initial }), flag('used', false, account), noun('last', type, { ...SYSTEM, initial }), noun('other', type, { ...SYSTEM, initial }), flag('open'), ...fixedAt,
 		...ops.flatMap(({ key, own, takes, into, from, used: mark, open: opens, when }) => does(key, {
-			...Object.fromEntries(into.map(name => [name, takes === 'fresh' ? n('z') : takes === 'given' ? n('p') : literal[from!]!])), ...(mark ? { used: TRUE } : {}), ...(opens === undefined ? {} : { open: opens ? TRUE : FALSE }),
-		}, { params: [...(own ? ['acc'] : []), ...(takes === 'given' ? ['p'] : [])], ...(when ? { when: when.json } : {}), extra: takes === 'fresh' ? { choices: [{ noun: 'z', fresh: true }] } : {} })),
+			...Object.fromEntries(into.map(name => [name, takes === 'fresh' ? n('z') : takes === 'given' ? n('p') : hidden(literal[from!]!)])), ...(mark ? { used: TRUE } : {}), ...(opens === undefined ? {} : { open: opens ? TRUE : FALSE }),
+		}, { params: [...(own ? ['acc'] : []), ...(takes === 'given' ? ['p'] : [])], ...(when ? { when: hidden(when.json) as Json } : {}), extra: takes === 'fresh' ? { choices: [{ noun: 'z', fresh: true }] } : {} })),
 	]
 
 	// ---- 窮舉 ----
@@ -167,7 +189,7 @@ export function randomPicks({ pick, chance, n: roll }: Rng, count = 5): PickSpec
 		return claims.map(({ kind, main, when, own, json }) => {
 			let counter = false
 			// 這條主張沒有寫到的值，和別的值沒有不同。
-			const seen = (value: string) => value !== WRITTEN || JSON.stringify(json).includes(JSON.stringify(literal[WRITTEN]))
+			const seen = (value: string) => value !== WRITTEN || stored || JSON.stringify(json).includes(JSON.stringify(literal[WRITTEN]))
 			for (const q of ['Q', START, WRITTEN, ...others].filter(seen)) for (const fixed of fixes.filter(seen)) for (const me of own ? only ?? ['M'] : ['M']) {
 				const asked = { q, fixed, me }
 				const holds = (test: Test | undefined, state: State) => test === undefined || test.holds(state, me, asked)
@@ -190,5 +212,5 @@ export function randomPicks({ pick, chance, n: roll }: Rng, count = 5): PickSpec
 			return { counter, open: !whole || edge.size > 0, lost: new Set() }
 		})
 	}
-	return { operations, claims, verdicts }
+	return { operations, claims: claims.map(claim => ({ ...claim, json: hidden(claim.json) as Json })), verdicts }
 }

@@ -4,12 +4,12 @@ import { isRecord } from '../../../domain/validation'
 import type { RuleClaim } from '../claim-format'
 import { compiledName } from '../decision-table-compile'
 import { compiledInputs } from '../expression-compile'
-import { worldOutputs, type ExpressionWorld } from '../expression-world'
+import type { ExpressionWorld } from '../expression-world'
 import { INITIAL_FIELD, initialSchemaValue, OUTSIDE_FIELD } from '../noun-state'
 import { fieldValueType, mayLack, setElementType, type StoredFieldType, type StoredNounType } from '../noun-type'
 import { valueSupply } from '../operation-choices'
 import { comparedPlaces } from './compared'
-import { ARITHMETIC_OPS, givenRead, isSetting, readPlaces, referenceOf, visitThrough, type Comparison, type Facts, type Source } from './facts'
+import { ARITHMETIC_OPS, fixedValues, givenRead, isSetting, outputValues, readPlaces, referenceOf, visitThrough, type Comparison, type Facts, type Source } from './facts'
 import { eachScalar, linkNames, nameKind, writtenTexts } from './links'
 import { boundsOf, difference, isNumeric, largest, linearOf, minus, numberOf, order, over, plus, smallest, spanOf, stepOf, times, whole, writeNumber, ZERO, type Linear, type NumericType, type Rational } from './numbers'
 import { limited, spentKind, type Relevant, type SpentKind } from './relevant'
@@ -99,10 +99,7 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 	}
 
 	/** 決策表的一個輸出寫死的每一個數；不是數字的輸出沒有。 */
-	const outputNumbers = (id: string): readonly Rational[] => {
-		const rows = worldOutputs(world).get(id)?.table.table.rules
-		return (Array.isArray(rows) ? rows : []).flatMap(row => numberOf(isRecord(row) && isRecord(row.then) ? row.then[id] : undefined) ?? [])
-	}
+	const outputNumbers = (id: string): readonly Rational[] => outputValues(world, id).flatMap(({ value }) => numberOf(value) ?? [])
 
 	// ---- 加減的式子 ----
 	const leafOf = (items: Item | undefined, context: Comparison['context'], substitute?: ReadonlyMap<string, Linear>, seen: readonly string[] = []) => (node: Readonly<Record<string, unknown>>): Linear | string | undefined => {
@@ -145,7 +142,7 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 		if (type && isNumeric(type)) literal({ type: type.type, value })
 	})
 	for (const { value, items, context } of facts.bodies) visit(world, value, items, (node, own) => {
-		if (isRecord(node.literal)) literal(node.literal)
+		if (isRecord(node.literal)) for (const item of fixedValues(world, node, own, context.given)) literal(item)
 		if (!ARITHMETIC_OPS.has(node.op)) return
 		const found = linearOf(node, leafOf(own, context))
 		if (!found) return
@@ -159,7 +156,7 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 		;(dated === 1 ? moments : spans).push(found.constant)
 	})
 	for (const { numbers: cells } of facts.columns) for (const cell of cells) numbers.push(numberOf(cell)!)
-	for (const value of facts.outputs) numbers.push(numberOf(value)!)
+	for (const item of facts.outputs) literal(item)
 	/** 互相比的值最多有幾個連在一起。 */
 	const compared = new Map<string, Set<string>>()
 	for (const comparison of facts.comparisons) {

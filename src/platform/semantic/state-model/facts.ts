@@ -34,7 +34,7 @@ export type Comparison = Readonly<{ op: string; args: readonly unknown[]; items:
 export type Scope = Readonly<Record<string, unknown>>
 
 /** 存進一個地方的一個式子。不是純量的式子（整份換掉的清單、一筆 `record`）時只知道 `places`，`computed` 是還有算出來的部分。 */
-export type Source = Readonly<{ context: Context; items: Item | undefined } & (Readonly<{ by: 'value'; value: unknown }> | Readonly<{ by: 'places'; places: readonly Place[]; computed: boolean }>)>
+export type Source = Readonly<{ context: Context; items: Item | undefined; value: unknown } & (Readonly<{ by: 'value' }> | Readonly<{ by: 'places'; places: readonly Place[]; computed: boolean }>)>
 
 export type Facts = Readonly<{
 	comparisons: readonly Comparison[]
@@ -47,8 +47,8 @@ export type Facts = Readonly<{
 	sourced: readonly Readonly<{ source: Readonly<Record<string, unknown>>; context: Context }>[]
 	/** 決策表的數字欄：來源和格子裡的每一個數。 */
 	columns: readonly Readonly<{ source: Readonly<Record<string, unknown>>; numbers: readonly string[]; context: Context }>[]
-	/** 決策表的輸出寫死的每一個數。 */
-	outputs: readonly string[]
+	/** 決策表的輸出寫死的每一個值；當成數字看時，不是數字的略過。 */
+	outputs: readonly Fixed[]
 	parts: readonly OperationParts[]
 	/** 一個讀值的節點讀到的地方；`given` 是這次給的。讀不出是哪裡的是空的。 */
 	placesOf: (node: unknown, items: Item | undefined, context: Context) => readonly Place[]
@@ -80,7 +80,7 @@ export function factsOf(world: ExpressionWorld, relevant: Pick<Relevant, 'operat
 	const bodies: { value: unknown; items: Item | undefined; context: Context; stored: boolean }[] = []
 	const sourced: { source: Readonly<Record<string, unknown>>; context: Context }[] = []
 	const columns: { source: Readonly<Record<string, unknown>>; numbers: readonly string[]; context: Context }[] = []
-	const outputs = new Set<string>()
+	const outputs = new Map<string, readonly Fixed[]>()
 	const sources = new Map<string, Source[]>()
 	const places = new Map<string, Place>()
 
@@ -113,7 +113,7 @@ export function factsOf(world: ExpressionWorld, relevant: Pick<Relevant, 'operat
 		for (const id of tables) {
 			const table = world.decisionTable(id)
 			if (!table) continue
-			for (const row of (Array.isArray(table.table.rules) ? table.table.rules : []) as readonly { then?: Readonly<Record<string, unknown>> }[]) for (const value of Object.values(row.then ?? {})) if (isDecimalString(value)) outputs.add(value)
+			for (const [output, own] of worldOutputs(world)) if (own.table.id === id) outputs.set(output, outputValues(world, output))
 			for (const { id: column, source } of tableColumns(table)) {
 				sourced.push({ source, context })
 				const rows = [...Array.isArray(table.table.rules) ? table.table.rules : [], ...Array.isArray(table.table.infeasible) ? table.table.infeasible : []] as readonly { when?: Readonly<Record<string, StoredCell>> }[]
@@ -153,7 +153,7 @@ export function factsOf(world: ExpressionWorld, relevant: Pick<Relevant, 'operat
 							const inner = steps.reduce<Place | undefined>((at, step: Step) => at && placeField(world, at, step), place)
 							let computed = false
 							const found = origins(world, value, items, steps, [], () => { computed = true })
-							if (inner) store(inner, { by: 'places', context, items, places: found, computed })
+							if (inner) store(inner, { by: 'places', context, items, value, places: found, computed })
 						}
 					}
 					const store = (place: Place, source: Source) => {
@@ -207,7 +207,7 @@ export function factsOf(world: ExpressionWorld, relevant: Pick<Relevant, 'operat
 		if (own?.kind === 'formula' && value.follow === undefined) return seen.includes(own.target) ? [] : parents(bodyOf(world, own.target), undefined, context, arithmetic, [...seen, own.target])
 		return placesOf(value, items, context).map(place => ({ place, arithmetic }))
 	}
-	return { comparisons, sources, places, bodies, sourced, columns, outputs: [...outputs], parts, placesOf, parents }
+	return { comparisons, sources, places, bodies, sourced, columns, outputs: [...outputs.values()].flat(), parts, placesOf, parents }
 }
 
 export type Reference = Readonly<{ kind: 'formula' | 'predicate' | 'output'; target: string }>
@@ -217,6 +217,33 @@ export function referenceOf(world: ExpressionWorld, node: Readonly<Record<string
 	for (const kind of ['formula', 'predicate', 'output'] as const) if (typeof node[kind] === 'string') return { kind, target: node[kind] }
 	const computed = typeof node.noun === 'string' && !given.has(node.noun) ? definitionGraph(world).computed(node.noun) : undefined
 	return computed && { kind: computed.kind, target: computed.target }
+}
+
+/** 一個固定的值；集合的每一項各自列。 */
+export type Fixed = Readonly<{ type: unknown; value: unknown }>
+
+function literalValues(literal: Readonly<Record<string, unknown>>): readonly Fixed[] {
+	return Array.isArray(literal.values) ? literal.values.map(value => ({ type: literal.of, value })) : [{ type: literal.type, value: literal.value }]
+}
+
+/**
+ * 一個式子裡寫死的每一個值，也走進公式、`definedBy`（公式再讀公式也算）和決策表的輸出。`if` 的條件、`where` 裡的也列：多試一個值不會說錯，少一個會。
+ */
+export function fixedValues(world: ExpressionWorld, value: unknown, items: Item | undefined, given: ReadonlySet<string>): readonly Fixed[] {
+	const found: Fixed[] = []
+	visitThrough(world, value, items, given, 'value', (node) => {
+		if (isRecord(node.literal)) found.push(...literalValues(node.literal))
+		const to = referenceOf(world, node, given)
+		if (to?.kind === 'output') found.push(...outputValues(world, to.target))
+	})
+	return found
+}
+
+/** 決策表的一個輸出，每一列寫死的值。 */
+export function outputValues(world: ExpressionWorld, id: string): readonly Fixed[] {
+	const output = worldOutputs(world).get(id)
+	const rows = output?.table.table.rules
+	return (Array.isArray(rows) ? rows : []).flatMap(row => isRecord(row) && isRecord(row.then) && row.then[id] !== undefined ? [{ type: output?.type?.type, value: row.then[id] }] : [])
 }
 
 /** 走進引用時走多深：`value` 只走公式（值從那裡來），`all` 連 Predicate 和決策表的每一欄也走。 */

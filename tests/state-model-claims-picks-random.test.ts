@@ -13,16 +13,17 @@ vi.setConfig({ testTimeout: 300_000 })
 const cleanup: string[] = []
 afterEach(async () => { await Promise.all(cleanup.splice(0).map(path => rm(path, { recursive: true, force: true }))) })
 
-/** 從 144 開始的 12 份抓得到：只把整數算成挑走（144、147、155）、看不到的操作用掉值有限的文字時不列限定（144）、`for` 的值不試一開始就用掉的（147）、用不完的不看同一組的別的操作（152）。 */
+/** 從 144 開始的 12 份抓得到：只把整數算成挑走（144、147、155）、看不到的操作用掉值有限的文字時不列限定（144）、`for` 的值不試一開始就用掉的（147）、用不完的不看同一組的別的操作（152）、寫在公式和 `definedBy` 裡的固定的值沒有試（146）。242 另外抓得到決策表輸出的整數沒有試。 */
 const FIRST = Number(process.env.SPECDESK_TEST_SEED ?? 144)
 const COUNT = Number(process.env.SPECDESK_TEST_COUNT ?? 12)
+const SEEDS = [...Array.from({ length: COUNT }, (_, at) => FIRST + at), ...(process.env.SPECDESK_TEST_SEED === undefined ? [242] : [])]
 
 describe('用 fresh 挑走值的隨機規格不說錯', () => {
-	it(`種子 ${FIRST} 開始的 ${COUNT} 份`, async () => {
+	it(`種子 ${FIRST} 開始的 ${COUNT} 份，共 ${SEEDS.length} 份`, async () => {
 		const found: string[] = []
 		let concluded = 0
 		let all = 0
-		for (let seed = FIRST; seed < FIRST + COUNT; seed++) {
+		for (const seed of SEEDS) {
 			const spec = randomPicks(rng(seed))
 			const space = await claimSpace(cleanup, spec.operations, Object.fromEntries(spec.claims.map((claim, index) => [`c${index}`, claim.json])))
 			const verdicts = spec.verdicts()

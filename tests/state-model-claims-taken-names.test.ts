@@ -71,6 +71,17 @@ describe('一開始的資料已經用掉的，`for` 和起點也要試（D585 (7
 		}
 	})
 
+	it('排在前面的那一個放不進型別時，換下一個放得下的', async () => {
+		const start = cmp('eq', n('last'), int(77))
+		const LARGE = { type: 'integer', min: '100' }
+		for (const [ids, answer] of [[['5', '500'], 'undecided not_found_in_range(names_apart)'], [['5'], 'holds']] as const) {
+			const spec = [noun('q', LARGE), noun('z', NUMBER), noun('last', NUMBER, { ...SYSTEM, initial: '77' }), noun('fixed', LARGE, { ...SYSTEM, outside: 'fixed' }), ...does('pick', { last: n('z') }, { when: start, ...fresh('z') }), listed('o', NUMBER, { initial: ids.map(id => ({ id })) })]
+			const space = await at(spec, { asked: back(same('last', 'q'), start, Q), fixed: back(same('last', 'fixed'), start) })
+			expect(space.ask('asked')).toBe(answer)
+			expect(space.ask('fixed')).toBe(answer)
+		}
+	})
+
 	it('同一類的一次只多試一個：值再多，狀態也一樣；要兩個不同的時候兩個都試', async () => {
 		const start = (...ids: readonly string[]) => listed('o', TEXT, { initial: ids.map(id => ({ id })) })
 		const many = Array.from({ length: 30 }, (_, index) => `s${index}`)

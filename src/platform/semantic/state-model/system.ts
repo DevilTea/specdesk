@@ -183,13 +183,13 @@ export function stateSystem({ world, relevant, values, stepper, evaluator, condi
 		return [...found].sort()
 	}
 	const fixed = (group: NameGroup): readonly string[] => [...asked.names, ...asked.given].filter(([noun, value]) => typeof value === 'string' && values.group(noun) === group).map(([, value]) => value as string)
-	/** 這一組可以給的名字：寫出來的、現在有的、這次已經用過的，`fresh` 挑不到的（每一類一個），和一個全新的。 */
-	const namesFor = (state: State, group: NameGroup, taken: Iterable<unknown>): Readonly<{ known: readonly string[]; barred: readonly string[]; next: string }> => {
+	/** 這一組可以給的名字：寫出來的、現在有的、這次已經用過的，`fresh` 挑不到的（每一類一個，要合 `noun` 的型別），和一個全新的。 */
+	const namesFor = (state: State, noun: string, group: NameGroup, taken: Iterable<unknown>): Readonly<{ known: readonly string[]; barred: readonly string[]; next: string }> => {
 		const own = [...taken].filter((item): item is string => typeof item === 'string' && (group.indexOf(item) !== undefined || group.barred.some(values => values.includes(item))))
 		const known = [...new Set([...group.reserved, ...fixed(group), ...inState(state, group), ...own])]
 		let index = 0
 		while (known.includes(group.generic(index))) index++
-		return { known, barred: group.barred.flatMap(own => own.find(value => !known.includes(value)) ?? []), next: group.generic(index) }
+		return { known, barred: group.barred.flatMap(own => own.find(value => !known.includes(value) && values.fits(noun, value)) ?? []), next: group.generic(index) }
 	}
 	const identities = { text: identitiesOf(world, 'text'), integer: identitiesOf(world, 'integer') }
 	const identitiesIn = (group: NameGroup) => identities[group.integers ? 'integer' : 'text']
@@ -208,7 +208,7 @@ export function stateSystem({ world, relevant, values, stepper, evaluator, condi
 	const hidden = (group: NameGroup): readonly string[] => crowd.placed ? [] : [...new Set(identitiesIn(group).filter(place => group.stored.some(item => item.noun === place.noun && textOf(item.fields) === textOf(place.fields)) && crowded(subjectOf(place.noun) ?? '')).map(place => place.noun))].sort()
 	/** `fresh` 可以挑的名字：現在有的、`for` 的值和寫出來的編號裡挑得到的，和一個全新的。 */
 	const newNames = (state: State, noun: string, group: NameGroup, taken: readonly unknown[]): readonly Readonly<{ value: string; sure: boolean }>[] => {
-		const { known, next } = namesFor(state, group, taken)
+		const { known, next } = namesFor(state, noun, group, taken)
 		const sure = hidden(group).length === 0
 		return [...known.filter(mayPick(state, noun, group, taken)).map(value => ({ value, sure })), { value: next, sure: true }]
 	}
@@ -225,8 +225,8 @@ export function stateSystem({ world, relevant, values, stepper, evaluator, condi
 		const absent = type && mayLack(type) ? [null] : []
 		const group = values.group(noun)
 		if (!group || type?.type === 'set') return values.domain(noun)
-		const { known, barred, next } = namesFor(state, group, taken)
-		const more = values.spent.has(group.integers ? 'integer' : 'text') ? barred.filter(value => values.fits(noun, value)) : []
+		const { known, barred, next } = namesFor(state, noun, group, taken)
+		const more = values.spent.has(group.integers ? 'integer' : 'text') ? barred : []
 		return { values: [...absent, ...known.filter(value => !group.reserved.includes(value) || values.written(noun).includes(value)), ...more, next], complete: true }
 	}
 
