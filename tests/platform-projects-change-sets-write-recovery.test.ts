@@ -883,6 +883,29 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		await expectKept(h2, resumeAt)
 	}, HEAVY_SERVER_SUITE_TIMEOUT_MS * 3)
 
+	it.each([
+		{ at: ['built'], earlier: false },
+		{ at: ['built', 'discarded', 'marked'], earlier: false },
+		{ at: ['built'], earlier: true },
+	] as const)('marks the content lost when what a rebuild moved to salvage/ is gone before it starts over, and keeps what it had built: $at, the journal is from 0.2.3: $earlier (D208, 23 §6)', async ({ at, earlier }) => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: '搬開的不見了' }, h.admin)
+		await backedUp(h, opened.id)
+		const lose = await losses['no backup, the clone is gone'].prepare(h, opened.id)
+		const h2 = await dieWhileRebuilding(h, opened.id, at, lose, async (step) => {
+			// 之後再中斷幾次，也不會忘記。
+			if (step !== 'built') return
+			await rm(join(h.layout.root, 'salvage'), { recursive: true })
+			if (!earlier) return
+			const path = join(h.layout.root, 'rebuilding', `${opened.id}.json`)
+			writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, 'utf8')) as object, moved: undefined }))
+		})
+		// 原位的是重建自己建的，不是搬開的那一個：看不出舊的裡面還有什麼。它可能是唯一一份，照樣採用。
+		await expectSafe(h2, opened.id, at.join(', '), true)
+		expect(await reasonsOf(h2)).toEqual(['interrupted_rebuild'])
+		await expectKept(h2, at.join(', '))
+	}, HEAVY_SERVER_SUITE_TIMEOUT_MS * 2)
+
 	it('finishes a rebuild whose refs were only partly created, without rebuilding it again (D208)', async () => {
 		const h = await harness()
 		const opened = await h.service.open(h.projectId, { title: '只建了一部分' }, h.admin)

@@ -18,6 +18,8 @@ export type RebuildJournal = Readonly<{
 	head: string
 	/** 舊的 worktree 要搬去（或已經搬到）的位置（專案資料目錄裡的相對路徑）；沒有舊的時是 null。 */
 	salvage: string | null
+	/** 舊的 worktree 已經搬到 `salvage`：之後原位的是重建自己建的。0.2.3 和更早的版本寫的紀錄沒有這一項，分不出搬了沒有。 */
+	moved?: boolean
 	/** 最後要做的 ref 更新。 */
 	updates: readonly RefUpdate[]
 	/** 之前中斷時留下過分不出來的東西：重建完要標丟失（D208）。 */
@@ -51,6 +53,7 @@ function isJournal(value: unknown): value is RebuildJournal {
 	const journal = value as Partial<RebuildJournal> | null
 	const text = (item: unknown, nullable: boolean) => typeof item === 'string' || (nullable && item === null)
 	return typeof journal === 'object' && journal !== null && text(journal.rebuildId, false) && text(journal.head, false) && typeof journal.unsure === 'boolean'
+		&& (journal.moved === undefined || typeof journal.moved === 'boolean')
 		&& (journal.salvage === null || (typeof journal.salvage === 'string' && /^salvage\/(?!\.{1,2}$)[^/\\]+$/u.test(journal.salvage)))
 		&& Array.isArray(journal.updates) && journal.updates.every(update => text(update?.ref, false) && text(update.commit, true) && text(update.expected, true))
 }

@@ -3329,7 +3329,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 	/**
 	 * 換上重建的結果（呼叫端持有 git 鎖）。每一步之間都可能中斷（git 失敗、伺服器關閉、程序被砍掉），所以先寫下進行中的紀錄（`rebuild-journal.ts`），
 	 * 下次由 {@link settleRebuild} 接著做完或從頭重來：
-	 * 1. 舊的 worktree 搬到 `salvage/`（上一次中斷時已經搬過的不動）；2. 建立新的 worktree；3. 記進資料庫（`save`），包括要不要標丟失；4. 搬開留下的 ref、建立新的 ref。
+	 * 1. 舊的 worktree 搬到 `salvage/`、記下已經搬開（上一次中斷時已經搬過的不動）；2. 建立新的 worktree；3. 記進資料庫（`save`），包括要不要標丟失；4. 搬開留下的 ref、建立新的 ref。
 	 * 變更集的 ref 最後才有：在那之前變更集一直是暫時無法使用，沒有人能寫；有了之後資料庫一定已經記好。
 	 */
 	async function installRebuilt(session: GitSession, context: ProjectContext, record: ChangeSetRecord, rebuilt: Readonly<{ head: string; updates: readonly RefUpdate[]; unsure: boolean; kept: string | null }>, save: (rebuildId: string, salvagedPath: string | null) => Promise<void>): Promise<void> {
@@ -3338,9 +3338,14 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		const worktree = worktreeOf(projectId, id)
 		const rebuildId = randomBytes(16).toString('hex')
 		const salvage = rebuilt.kept ?? (existsSync(worktree) ? salvagePathOf(id) : null)
-		await writeRebuildJournal(root, id, { rebuildId, head: rebuilt.head, salvage, updates: rebuilt.updates, unsure: rebuilt.unsure })
+		const journal = { rebuildId, head: rebuilt.head, salvage, moved: rebuilt.kept !== null, updates: rebuilt.updates, unsure: rebuilt.unsure }
+		await writeRebuildJournal(root, id, journal)
 		await options.onRebuildStep?.(id, 'marked')
-		if (salvage !== null && rebuilt.kept === null) await moveAside(projectId, id, '', salvage)
+		if (salvage !== null && rebuilt.kept === null) {
+			await moveAside(projectId, id, '', salvage)
+			// 建立新的 worktree 之前先記下：之後 `salvage/` 裡的不見了，才不會把原位新建的當成舊的（{@link settleRebuild}）。
+			await writeRebuildJournal(root, id, { ...journal, moved: true })
+		}
 		await options.onRebuildStep?.(id, 'moved')
 		await addWorktree(session, clone, worktree, rebuilt.head, context.persistence.workspacePath)
 		await removeStaleState(context, worktree)
@@ -3359,7 +3364,8 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 	 *   `git worktree add` 可能還活著，失敗時會刪掉原位的目錄；原位也可能還有別人留下的紀錄。
 	 *
 	 * 磁碟上可能是唯一一份的東西只搬到 `salvage/`，不刪；只有和重建的 head 完全相同的才刪。git 建到一半的和 Workspace 沒有改過的確定是重建自己建的，其他的
-	 * 分不出來（例如 clone 也不見了），由呼叫端標丟失（`unsure`，D208）；這件事也寫進紀錄，再中斷也不會忘記。
+	 * 分不出來（例如 clone 也不見了），由呼叫端標丟失（`unsure`，D208）；搬到 `salvage/` 的已經不見（例如被人刪掉）時也標，不知道裡面還有什麼。這件事也寫進
+	 * 紀錄，再中斷也不會忘記。
 	 */
 	async function settleRebuild(session: GitSession, store: ChangeSetStore, record: ChangeSetRecord): Promise<Readonly<{ finished: boolean; unsure: boolean; kept: string | null }>> {
 		const { projectId, id } = record
@@ -3384,9 +3390,10 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		}
 		const salvage = journal?.salvage ?? null
 		const kept = salvage !== null && existsSync(join(root, ...salvage.split('/'))) ? salvage : null
-		// 舊的還沒搬開：原位的就是它。
+		// 搬開的位置沒有、原位有：還沒搬開時，原位的就是舊的。已經搬開（或分不出搬了沒有）時是搬開的不見了，標丟失；原位的可能是剩下的唯一一份，照樣當成
+		// 留下來的內容，不丟掉。
 		const original = salvage !== null && kept === null && !unfinished && existsSync(worktree)
-		let unsure = journal === undefined || journal.unsure || (salvage !== null && kept === null && !original)
+		let unsure = journal === undefined || journal.unsure || (salvage !== null && kept === null && (!original || journal.moved !== false))
 		const remember = () => writeRebuildJournal(root, id, { rebuildId: '', head: '', updates: [], ...journal, salvage, unsure })
 		if (!original && existsSync(worktree)) {
 			const same = unfinished || journal === undefined ? undefined : await sameAsHead(session, projectId, worktree, journal.head)
