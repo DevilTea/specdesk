@@ -1,0 +1,140 @@
+import { isRecord } from '../../../domain/validation'
+import type { RuleClaim } from '../claim-format'
+import { compiledName } from '../decision-table-compile'
+import type { ExpressionWorld } from '../expression-world'
+import { fieldValueType, refReferences, setElementType, type StoredFieldType, type StoredNounType } from '../noun-type'
+import { factsOf, type Comparison, type Facts } from './facts'
+import { environmentEvents } from './parts'
+import { claimSubjectsOf } from './subjects'
+import { nounPlace, placeKey, visit, type Item, type Place } from './terms'
+
+/**
+ * 哪些地方放的名字是同一組（17 §5.1「名字」）：互相比相等、存入、當 `with` 的值都連，`ref` 和它指的識別欄位也連。`texts` 是和每一個地方比過、存進去或一開始就在的固定的值。
+ */
+export type NameLinks = Readonly<{
+	/** 看過的每一個地方。 */
+	known: ReadonlyMap<string, Place>
+	has: (key: string) => boolean
+	root: (key: string) => string
+	/** 記下一個地方；放的不是名字時是 undefined。 */
+	touch: (place: Place) => string | undefined
+	join: (keys: readonly (string | undefined)[]) => void
+	/** 這個地方直接連到的固定的值。 */
+	textsAt: (key: string) => ReadonlySet<string>
+	/** 連在一起的每一組。 */
+	members: () => ReadonlyMap<string, readonly string[]>
+}>
+
+export function nameKind(world: ExpressionWorld, type: StoredFieldType | StoredNounType | undefined): 'text' | 'integer' | undefined {
+	if (type?.type === 'set') return typeof type.of === 'string' ? undefined : nameKind(world, setElementType(type, world.universe, world.lists) as StoredFieldType | undefined)
+	const own = fieldValueType(type as StoredFieldType | undefined, world.lists)
+	return own?.type === 'text' || own?.type === 'integer' ? own.type : undefined
+}
+
+/** 一個值裡的每一個純量，和它的型別、放在哪裡（`placeKey`）。 */
+export function eachScalar(world: ExpressionWorld, type: StoredNounType | StoredFieldType | undefined, value: unknown, key: string, seen: (type: StoredFieldType | undefined, value: unknown, key: string) => void): void {
+	if (value === null || value === undefined || !type) return
+	const own = fieldValueType(type as StoredFieldType, world.lists)
+	if (own?.type === 'list') for (const row of Array.isArray(value) ? value : []) eachScalar(world, { type: 'record', fields: own.fields } as unknown as StoredNounType, row, key, seen)
+	else if (own?.type === 'record') for (const field of own.fields) eachScalar(world, field.type, isRecord(value) ? value[compiledName(field.id)] : undefined, `${key}/${field.id}`, seen)
+	else if (own?.type === 'set') {
+		const element = setElementType(own, world.universe, world.lists)
+		for (const item of Array.isArray(value) ? value : []) eachScalar(world, element as StoredFieldType, item, key, seen)
+	}
+	else seen(own as StoredFieldType | undefined, value, key)
+}
+
+/** `nouns` 是要看起始值的名詞。 */
+export function linkNames(world: ExpressionWorld, facts: Pick<Facts, 'comparisons' | 'sources' | 'places' | 'parents'>, nouns: Iterable<string>, initial: (noun: string) => unknown): NameLinks {
+	const parentOf = new Map<string, string>()
+	const known = new Map<string, Place>()
+	const texts = new Map<string, Set<string>>()
+	const noteText = (keys: Iterable<string>, text: unknown) => {
+		if (typeof text === 'string') for (const key of keys) texts.set(key, (texts.get(key) ?? new Set()).add(text))
+	}
+	const root = (key: string): string => {
+		let at = key
+		while (parentOf.get(at) !== at) at = parentOf.get(at)!
+		return at
+	}
+	const touch = (place: Place): string | undefined => {
+		if (nameKind(world, place.type) === undefined) return undefined
+		const key = placeKey(place)
+		if (!parentOf.has(key)) {
+			parentOf.set(key, key)
+			known.set(key, place)
+			for (const target of place.type?.type === 'ref' ? [place.type.list] : place.type?.type === 'set' ? refReferences(place.type).map(item => item.target) : []) {
+				const list = world.noun(target)?.type
+				const identity = list?.type === 'list' ? list.fields.find(field => field.id === list.identity) : undefined
+				if (identity) join([key, touch({ noun: target, fields: [identity.id], type: identity.type })])
+			}
+		}
+		return key
+	}
+	const join = (keys: readonly (string | undefined)[]) => {
+		const [first, ...rest] = keys.filter(key => key !== undefined)
+		for (const key of rest) parentOf.set(root(key), root(first!))
+	}
+	const literals = (value: unknown, items: Item | undefined, keys: readonly string[]) => visit(world, value, items, (node) => {
+		if (!isRecord(node.literal)) return
+		for (const item of Array.isArray(node.literal.values) ? node.literal.values : [node.literal.value]) if (node.literal.type === 'text' || node.literal.type === 'integer' || node.literal.type === 'set') noteText(keys, item)
+	})
+
+	for (const noun of nouns) eachScalar(world, world.noun(noun)?.type, initial(noun), noun, (type, value, key) => {
+		if (type?.type === 'text' || type?.type === 'integer') noteText([key], value)
+	})
+	const operands = (value: unknown, items: Item | undefined, context: Comparison['context']) => facts.parents(value, items, context).map(item => item.place)
+	for (const { args, items, context } of facts.comparisons) {
+		// `count` 的 `where` 裡的比較另外列在 `comparisons`，不和外面比的數連在一起。
+		const keys = args.flatMap(arg => operands(arg, items, context)).map(touch).filter(key => key !== undefined)
+		join(keys)
+		literals(args, items, keys)
+	}
+	for (const [key, sources] of facts.sources) {
+		const own = touch(facts.places.get(key)!)
+		if (own === undefined) continue
+		for (const source of sources) {
+			const from = source.by === 'places' ? source.places : facts.parents(source.value, source.items, source.context).filter(item => !item.arithmetic).map(item => item.place)
+			join([own, ...from.map(touch)])
+			if (source.by === 'value') literals(source.value, source.items, [own])
+		}
+	}
+	return {
+		known,
+		has: key => parentOf.has(key),
+		root,
+		touch,
+		join,
+		textsAt: key => texts.get(key) ?? new Set(),
+		members: () => {
+			const found = new Map<string, string[]>()
+			for (const key of parentOf.keys()) found.set(root(key), [...found.get(root(key)) ?? [], key])
+			return found
+		},
+	}
+}
+
+/**
+ * 規格裡寫出來、和這個名詞有關的文字：用不完的文字的 `fresh` 不會挑到（17 §1.1〔共識：D556 (3)、D585 (7)〕）。
+ *
+ * 看整份規格的操作和環境事件，和主張相不相關（§6）都算：會不會挑到，不因為問了哪一條主張、篩掉了什麼而不同。主張的比較只算現在問的這一條。
+ */
+export function writtenTexts(world: ExpressionWorld, claim: RuleClaim, initial: (noun: string) => unknown): (noun: string) => ReadonlySet<string> {
+	const nouns = new Map(world.nouns().filter(({ deleted }) => !deleted).map(({ id }) => [id, { point: 'claim' } as const]))
+	const of = (kind: string) => world.resources.filter(item => item.kind === kind && !item.deleted).map(({ id }) => id)
+	const facts = factsOf(world, {
+		nouns,
+		operations: new Map(of('operation').map(id => [id, { point: 'claim' } as const])),
+		environment: of('lifecycle').flatMap(id => environmentEvents(world, id)),
+		claim: claimSubjectsOf(world, claim),
+	}, claim)
+	const links = linkNames(world, facts, nouns.keys(), initial)
+	const found = new Map<string, Set<string>>()
+	return (noun) => {
+		const key = links.touch(nounPlace(world, noun))
+		if (key === undefined) return new Set()
+		const at = links.root(key)
+		if (!found.has(at)) found.set(at, new Set((links.members().get(at) ?? []).flatMap(item => [...links.textsAt(item)])))
+		return found.get(at)!
+	}
+}

@@ -32,7 +32,7 @@ async function spent(extra: readonly SemanticOperation[] = [], { also, type = TE
 	const space = await relevanceSpace(cleanup, spec, { c: { kind: 'recoverability', assert } })
 	const relevant = space.relevant()
 	expect([...relevant.spent]).toContain(type.type)
-	return [...valuesOf(space.world, factsOf(space.world, relevant, space.claim()), relevant).spent].join(' ')
+	return [...valuesOf(space.world, factsOf(space.world, relevant, space.claim()), relevant, space.claim()).spent].join(' ')
 }
 
 describe('沒有拿去比：不算用掉', () => {

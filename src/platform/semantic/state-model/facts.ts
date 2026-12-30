@@ -60,13 +60,21 @@ export const COMPARISON_OPS: ReadonlySet<unknown> = new Set(['eq', 'neq', 'gt', 
 export const ARITHMETIC_OPS: ReadonlySet<unknown> = new Set(['add', 'sub', 'mul', 'div', 'round'])
 const NONE: ReadonlySet<string> = new Set()
 
+/** 這次給的或挑的，讀不讀得到差別：條件、`choices` 的限制、相關的 `effect`，和主張的 `with` 讀到的（17 §5.1「沒有地方讀的參數」）。 */
+export function givenRead(facts: Pick<Facts, 'comparisons'>, relevant: Pick<Relevant, 'nouns'>, { operation, conditions, outcomes }: OperationParts): ReadonlySet<string> {
+	const found = new Set<string>()
+	for (const reads of [...conditions.map(part => part.reads), ...outcomes.flatMap(part => [...part.limits.map(limit => limit.reads), ...[...part.changes].flatMap(([changed, effects]) => relevant.nouns.has(changed) ? effects.map(effect => effect.reads) : [])])]) for (const id of reads.given) found.add(id)
+	for (const { args } of facts.comparisons) for (const arg of args) if (isRecord(arg) && typeof arg.with === 'string' && arg.operation === operation.id) found.add(arg.with)
+	return found
+}
+
 /** 整個執行中都不會變、而且寫了值的：設定（17 §4）。 */
 export function isSetting(world: ExpressionWorld, noun: string): boolean {
 	const data = world.noun(noun)?.data
 	return data !== undefined && Object.hasOwn(data, INITIAL_FIELD) && data[OUTSIDE_FIELD] !== 'free' && !nounUses(world).changes.has(noun)
 }
 
-export function factsOf(world: ExpressionWorld, relevant: Relevant, claim: RuleClaim): Facts {
+export function factsOf(world: ExpressionWorld, relevant: Pick<Relevant, 'operations' | 'nouns' | 'environment' | 'claim'>, claim: RuleClaim): Facts {
 	const parts = [...relevant.operations.keys()].flatMap(id => operationParts(world, id) ?? [])
 	const comparisons: Comparison[] = []
 	const bodies: { value: unknown; items: Item | undefined; context: Context; stored: boolean }[] = []

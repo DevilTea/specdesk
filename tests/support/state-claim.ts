@@ -17,7 +17,7 @@ export type ClaimSpace = RelevanceSpace & Readonly<{
 	 * 走得到（`reachability`）也附走法。
 	 */
 	ask: (claim?: string, options?: ClaimCheckOptions) => string
-	limits: (claim?: string) => readonly string[]
+	limits: (claim?: string, options?: ClaimCheckOptions) => readonly string[]
 }>
 
 export async function claimSpace(cleanup: string[], operations: readonly SemanticOperation[], claims: Json): Promise<ClaimSpace> {
@@ -58,8 +58,8 @@ export async function claimSpace(cleanup: string[], operations: readonly Semanti
 			if (found.status === 'undecided') return `undecided ${because(found.reasons)}`
 			return [found.status, found.vacuous && `(${found.vacuous})`, found.trace && path(found.trace)].filter(item => item !== undefined && item !== '').join(' ')
 		},
-		limits: (key) => {
-			const found = answer(key)
+		limits: (key, options) => {
+			const found = answer(key, options)
 			if (found.status !== 'holds') throw new Error(`Not holding: ${found.status}`)
 			return found.limits.map(limit).sort()
 		},

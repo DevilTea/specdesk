@@ -17,8 +17,7 @@ import { distinctReasons, reasonText, type Reason } from './reasons'
 import type { Relevant } from './relevant'
 import { IN_MOMENT, type Pick, type Picks, type Step, type Stepper } from './step'
 import { creatorsOf, environmentTouches, lifecycleSubject, operationTouches, ownerOf } from './subjects'
-import { nounPlace } from './terms'
-import { isIdentity, placesIn, valuesAt, type Bounds, type Domain, type NameGroup, type Values } from './values'
+import { identitiesOf, valuesAt, type Bounds, type Domain, type NameGroup, type Values } from './values'
 
 /**
  * 一份規格的起點和下一步（17 §1.2、§1.3、§5.1〔共識：D554、D555〕），交給 `bedrock/transitions` 走。主張說的那一個主體一定放；別的主體（{@link Crowd}）做的事有關係時，有兩種放法：
@@ -184,28 +183,29 @@ export function stateSystem({ world, relevant, values, stepper, evaluator, condi
 		return [...found].sort()
 	}
 	const fixed = (group: NameGroup): readonly string[] => [...asked.names, ...asked.given].filter(([noun, value]) => typeof value === 'string' && values.group(noun) === group).map(([, value]) => value as string)
-	/** 這一組可以給的名字：寫出來的、現在有的、這次已經用過的，和一個全新的。 */
-	const namesFor = (state: State, group: NameGroup, taken: Iterable<unknown>): Readonly<{ known: readonly string[]; next: string }> => {
-		const own = [...taken].filter((item): item is string => typeof item === 'string' && group.indexOf(item) !== undefined)
+	/** 這一組可以給的名字：寫出來的、現在有的、這次已經用過的，`fresh` 挑不到的（每一類一個），和一個全新的。 */
+	const namesFor = (state: State, group: NameGroup, taken: Iterable<unknown>): Readonly<{ known: readonly string[]; barred: readonly string[]; next: string }> => {
+		const own = [...taken].filter((item): item is string => typeof item === 'string' && (group.indexOf(item) !== undefined || group.barred.some(values => values.includes(item))))
 		const known = [...new Set([...group.reserved, ...fixed(group), ...inState(state, group), ...own])]
 		let index = 0
 		while (known.includes(group.generic(index))) index++
-		return { known, next: group.generic(index) }
+		return { known, barred: group.barred.flatMap(own => own.find(value => !known.includes(value)) ?? []), next: group.generic(index) }
 	}
-	const identities = identitiesOf(world)
-	const dated = datedNames(world, values)
+	const identities = { text: identitiesOf(world, 'text'), integer: identitiesOf(world, 'integer') }
+	const identitiesIn = (group: NameGroup) => identities[group.integers ? 'integer' : 'text']
 	/**
-	 * `fresh` 挑得到這個名字（17 §1.1）：不是現在的識別值、一開始就有的識別值、以前挑過的、這次的參數。`text` 還要避開寫出來的，整數不用。
+	 * `fresh` 挑得到這個名字（17 §1.1）：不是現在的識別值、一定不會挑到的（{@link Values.barred}）、以前挑過的、這次的參數。
 	 * 存在別的地方、但不是上面這幾種的（傳進來記著的、刪掉的那一筆的），仍然挑得到。
 	 */
 	const mayPick = (state: State, noun: string, group: NameGroup, taken: readonly unknown[]): (value: string) => boolean => {
-		const present = new Set([...identities.flatMap(place => storedAt(state, place.noun).flatMap(value => valuesAt(value, place.fields))), ...[...state.others].filter(([subject]) => created(subject)).flatMap(([, all]) => all.map(one => one.name)), ...[...state.exists].filter(([subject, value]) => value !== false && created(subject)).map(([subject, value]) => about.has(subject) ? asked.names.get(subject) : value)])
+		const present = new Set([...identitiesIn(group).flatMap(place => storedAt(state, place.noun).flatMap(value => valuesAt(value, place.fields))), ...[...state.others].filter(([subject]) => created(subject)).flatMap(([, all]) => all.map(one => one.name)), ...[...state.exists].filter(([subject, value]) => value !== false && created(subject)).map(([subject, value]) => about.has(subject) ? asked.names.get(subject) : value)])
 		const written = new Set(values.written(noun))
 		const gone = new Set(state.picked.map(nameOf))
-		return value => (!group.reserved.includes(value) || (group.integers && written.has(value))) && !present.has(value) && !dated.has(value) && !gone.has(value) && !taken.includes(value)
+		const barred = values.barred(noun)
+		return value => (!group.reserved.includes(value) || written.has(value)) && !present.has(value) && !barred.has(value) && !gone.has(value) && !taken.includes(value)
 	}
 	/** 沒有放進來的主體可能存著的識別值：別的名字挑不挑得到就不一定。 */
-	const hidden = (group: NameGroup): readonly string[] => crowd.placed ? [] : [...new Set(identities.filter(place => group.stored.some(item => item.noun === place.noun && textOf(item.fields) === textOf(place.fields)) && crowded(subjectOf(place.noun) ?? '')).map(place => place.noun))].sort()
+	const hidden = (group: NameGroup): readonly string[] => crowd.placed ? [] : [...new Set(identitiesIn(group).filter(place => group.stored.some(item => item.noun === place.noun && textOf(item.fields) === textOf(place.fields)) && crowded(subjectOf(place.noun) ?? '')).map(place => place.noun))].sort()
 	/** `fresh` 可以挑的名字：現在有的、`for` 的值和寫出來的編號裡挑得到的，和一個全新的。 */
 	const newNames = (state: State, noun: string, group: NameGroup, taken: readonly unknown[]): readonly Readonly<{ value: string; sure: boolean }>[] => {
 		const { known, next } = namesFor(state, group, taken)
@@ -217,14 +217,17 @@ export function stateSystem({ world, relevant, values, stepper, evaluator, condi
 		const names = [...found, ...others].flatMap(([group, value]) => typeof value === 'string' ? [nameKey(group, value)] : [])
 		return names.length === 0 ? state.picked : [...new Set([...state.picked, ...names])].sort()
 	}
-	/** 一個值可以給哪些。 */
+	/**
+	 * 一個值可以給哪些。`fresh` 挑不到的，只有挑不到會少掉一條要有的路時（`relevant.ts` 的 `spent`）才試：不然換成一個全新的名字，做得到的事只會更多。`for` 和主張說的主體不能換，在 `asked` 裡另外試。
+	 */
 	const optionsFor = (state: State, noun: string, taken: Iterable<unknown>): Readonly<{ values: readonly unknown[]; complete: boolean }> => {
 		const type = world.noun(noun)?.type
 		const absent = type && mayLack(type) ? [null] : []
 		const group = values.group(noun)
 		if (!group || type?.type === 'set') return values.domain(noun)
-		const { known, next } = namesFor(state, group, taken)
-		return { values: [...absent, ...known.filter(value => !group.reserved.includes(value) || values.written(noun).includes(value)), next], complete: true }
+		const { known, barred, next } = namesFor(state, group, taken)
+		const more = values.spent.has(group.integers ? 'integer' : 'text') ? barred.filter(value => values.fits(noun, value)) : []
+		return { values: [...absent, ...known.filter(value => !group.reserved.includes(value) || values.written(noun).includes(value)), ...more, next], complete: true }
 	}
 
 	// ---- 起點 ----
@@ -505,7 +508,7 @@ export function stateSystem({ world, relevant, values, stepper, evaluator, condi
 			const { state: done, written, dropped } = write(state, seats, step, makes, born === undefined ? undefined : { subject: born, name: named(born) ? given.get(born) : undefined })
 			for (const [noun, value] of written) if (hasUnknown(value)) because(noun, step.why.get(noun) ?? [])
 			/** 沒有放進來的那一個主體用掉的名字：它叫什麼，和它的清單的識別值。 */
-			const used = [...born !== undefined && !ours && named(born) && !(crowd.placed && crowded(born)) ? [[values.group(born), given.get(born)] as const] : [], ...dropped.flatMap(([noun, value]) => identities.filter(place => place.noun === noun).flatMap(place => valuesAt(value, place.fields).map(item => [values.group(place), item] as const)))]
+			const used = [...born !== undefined && !ours && named(born) && !(crowd.placed && crowded(born)) ? [[values.group(born), given.get(born)] as const] : [], ...dropped.flatMap(([noun, value]) => [...identities.text, ...identities.integer].filter(place => place.noun === noun).flatMap(place => valuesAt(value, place.fields).map(item => [values.group(place), item] as const)))]
 			const exists = ours ? new Map([...state.exists, [born, about.has(born) || !named(born) ? true : given.get(born) ?? true]]) : state.exists
 			const after: State = { ...done, exists, picked: pickedBy(state, parts, step.outcome, picked, used) }
 			// 剛做的事是對誰做的（17 §2〔共識：D570 (6)〕）。
@@ -690,11 +693,6 @@ export function stateSystem({ world, relevant, values, stepper, evaluator, condi
 	}
 	return { system: { starts, next, key: keyOf }, momentOf, moments, here, apply, origins, starts: starts.length, overflow }
 }
-
-/** 每一份清單的識別值放在哪裡，不管和主張有沒有關係（17 §1.1）。 */
-const identitiesOf = (world: ExpressionWorld) => world.nouns().flatMap(({ id }) => ownerOf(world, id).kind === 'none' ? [] : placesIn(nounPlace(world, id)).filter(place => isIdentity(world, place)))
-/** 一開始的資料裡的識別值：算以前挑過的。 */
-export const datedNames = (world: ExpressionWorld, values: Values): ReadonlySet<unknown> => new Set(identitiesOf(world).flatMap(place => valuesAt(values.initial(place.noun), place.fields)))
 
 export function reasonsOf(reasons: readonly Reason[]): TransitionReasons {
 	const [first, ...rest] = [...new Set(reasons.map(reasonText))].sort()

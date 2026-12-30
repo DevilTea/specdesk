@@ -10,19 +10,19 @@ import { compileConditions, type ClaimConditions } from './conditions'
 import { constructsUsed, notCompared, type Construct } from './constructs'
 import { coverageOf, type Coverage } from './coverage'
 import { createEvaluator, type Evaluator } from './evaluate'
-import { factsOf, readPlaces, type Facts } from './facts'
+import { factsOf, givenRead, readPlaces, type Facts } from './facts'
 import type { View } from './moment'
 import { largest, minus as negated, order, over, plus, smallest, stepOf, whole, type NumericType } from './numbers'
 import { FIXED_FROM, mapNames, nameOf, NO_NAMES, normalise, rename, sameGroup, textOf, type Names, type Renaming } from './names'
 import { othersMatter } from './others'
 import { distinctReasons, reasonOf, reasonText, type Reason } from './reasons'
 import { relevantTo, textsSpentUnseen, type Relevant } from './relevant'
-import { datedNames, stateSystem, type Asked, type Crowd, type Label, type State, type System, type What } from './system'
+import { stateSystem, type Asked, type Crowd, type Label, type State, type System, type What } from './system'
 import { createStepper } from './step'
 import { creatorsOf, identifies, lifecycleSubject, mayRunOut, operationTouches, ownerOf } from './subjects'
 import { partialValues, type PartialValues } from './taint'
 import { thresholdsOf, unsolved, type Missed, type Stopped } from './thresholds'
-import { valuesOf, type Bounds, type Values } from './values'
+import { identitiesOf, valuesOf, type Bounds, type Values } from './values'
 
 /**
  * 回答一條主張（17 §2、§5〔共識：D501、D555〕）：走過範圍裡的每一個狀態。寧可說沒有查完，不能說錯（D523）。
@@ -114,7 +114,7 @@ export function checkClaim(world: ExpressionWorld, claim: RuleClaim, rule: strin
 	const conditions = compileConditions(world, evaluator, claim)
 	if (!conditions) early.push({ code: 'spec_invalid', rule })
 	if (early.length > 0) return undecided(early)
-	const values = valuesOf(world, facts, relevant)
+	const values = valuesOf(world, facts, relevant, claim)
 	if (values.unsupported.length > 0) return undecided(values.unsupported.map(noun => ({ code: 'values_not_covered', noun })))
 	return new Search({ world, claim, kind, relevant, facts, evaluator, conditions: conditions!, values }, options).answer()
 }
@@ -179,14 +179,12 @@ class Search {
 		const { world, relevant, facts } = this.on
 		const known = this.readParams.get(operation) ?? (() => {
 			const parts = facts.parts.find(item => item.operation.id === operation)
-			const found = new Set<string>()
+			const found = new Set(parts ? givenRead(facts, relevant, parts) : [])
 			if (parts) {
-				for (const reads of [...parts.conditions.map(part => part.reads), ...parts.outcomes.flatMap(part => [...part.limits.map(limit => limit.reads), ...[...part.changes].flatMap(([changed, effects]) => relevant.nouns.has(changed) ? effects.map(effect => effect.reads) : [])])]) for (const id of reads.given) found.add(id)
 				// `fresh` 要和這次的參數不同：同一組名字的會擋住它。
 				const fresh = parts.outcomes.flatMap(({ outcome }) => (outcome.choices ?? []).filter(choice => choice.fresh).map(choice => choice.noun))
 				for (const param of parts.params) if (fresh.length > 0 && this.on.values.group(param) !== undefined && fresh.some(item => this.on.values.group(item) === this.on.values.group(param))) found.add(param)
 			}
-			for (const { args } of facts.comparisons) for (const arg of args as readonly Readonly<{ with?: string; operation?: string }>[]) if (arg?.with !== undefined && arg.operation === operation) found.add(arg.with)
 			this.readParams.set(operation, found)
 			return found
 		})()
@@ -199,18 +197,17 @@ class Search {
 		const { world, relevant, facts, claim, values } = this.on
 		const listed = claimSubjects(claim.claim)
 		const subjects = [...relevant.claim.subjects].filter(subject => world.noun(subject) !== undefined && !listed.includes(subject)).sort()
-		const dated = datedNames(world, values)
-		/** 只由 `fresh` 挑出來的主體，不會叫這個名字：寫出來的文字、一開始就有的識別值（17 §1.1）。 */
+		/** 只由 `fresh` 挑出來的主體，不會叫這個名字（17 §1.1）。 */
 		const never = (noun: string, value: string): boolean => {
 			const made = facts.parts.flatMap(({ outcomes }) => outcomes.filter(({ outcome }) => outcome.creates !== undefined && lifecycleSubject(world, outcome.creates) === noun))
-			return relevant.claim.subjects.has(noun) && made.length > 0 && made.every(({ outcome }) => (outcome.choices ?? []).some(choice => choice.noun === noun && choice.fresh)) && (!values.group(noun)!.integers || dated.has(value))
+			return relevant.claim.subjects.has(noun) && made.length > 0 && made.every(({ outcome }) => (outcome.choices ?? []).some(choice => choice.noun === noun && choice.fresh)) && values.barred(noun).has(value)
 		}
 		let found: readonly ReadonlyMap<string, unknown>[] = [new Map()]
 		for (const noun of [...listed, ...subjects]) found = found.flatMap((chosen) => {
 			const group = values.group(noun)
 			const lacks = identifies(world, noun) ? [] : values.domain(noun).values.filter(value => value === null)
 			const own = group && world.noun(noun)?.type?.type !== 'set'
-				? [...new Set([...lacks, ...values.written(noun).filter(value => !never(noun, value)), ...[...chosen].filter(([other]) => values.group(other) === group).map(([, value]) => value).filter(value => value !== null), group.generic(FIXED_FROM + chosen.size)])]
+				? [...new Set([...lacks, ...[...values.written(noun), ...group.barred.flatMap(own => own.find(value => ![...chosen.values()].includes(value) && values.fits(noun, value)) ?? [])].filter(value => !never(noun, value)), ...[...chosen].filter(([other]) => values.group(other) === group).map(([, value]) => value).filter(value => value !== null), group.generic(FIXED_FROM + chosen.size)])]
 				: values.domain(noun).values.filter(value => value !== null || lacks.length > 0)
 			return own.map(value => new Map([...chosen, [noun, value]]))
 		})
@@ -258,9 +255,18 @@ class Search {
 			limits.push({ kind: 'names_apart' })
 			bounds.push({ code: 'not_found_in_range', detail: 'names_apart' })
 		}
-		// 文字的編號被和主張無關的操作用掉，這裡看不到（D585 (6)）。少看到的只會讓路變少，所以不影響「沒有路」的反例。
-		else if (values.spent.has('text') && textsSpentUnseen(world, relevant)) limits.push({ kind: 'names_apart' })
+		// 文字的編號可能已經用掉，這裡看不到（D585 (6)(7)）：被和主張無關的操作，或一開始就在、沒有寫起始值的清單。少看到的只會讓路變少，所以不影響「沒有路」的反例。
+		else if (values.sought.has('text') && (textsSpentUnseen(world, relevant, values.spent.has('text') ? undefined : 'relevant') || this.startUnseen())) limits.push({ kind: 'names_apart' })
 		return [limits, bounds]
+	}
+
+	/** 有清單的文字識別欄位一開始（或隨時）是哪些值不知道，又沒有另外列成限定。`free` 的隨時可能換成別的，寫了起始值也一樣。 */
+	private startUnseen(): boolean {
+		const { world, relevant, values } = this.on
+		return identitiesOf(world, 'text').some(({ noun }) => {
+			const outside = world.noun(noun)?.data[OUTSIDE_FIELD]
+			return outside === 'free' || (values.initial(noun) === undefined && (outside !== undefined || !relevant.nouns.has(noun)))
+		})
 	}
 
 	/** 用名詞指出來、值不照名字處理的主體，試的是哪幾個；`complete` 是全部都放得進來。種類太多、只當成一個不知道的值的（例如期間）放不完。 */

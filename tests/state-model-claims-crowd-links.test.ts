@@ -131,12 +131,14 @@ describe('別人用 `fresh` 挑走的值，這一個就挑不到（D585 (4)(5)�
 	const NEW = { extra: { choices: [{ noun: 'z', fresh: true }] } }
 	const types = [[TEXT, 'zz', lit('text', 'zz')], [NUMBER, '77', int(77)]] as const
 	const same = (left: string, right: string) => cmp('eq', n(left), n(right))
+	/** 自己的名字不問：`pick` 的參數就是它，本來就挑不到（17 §1.1，D585 (7)）。 */
+	const orOwn = (assert: Json, other: string) => any(assert, same(other, 'acc'))
 
 	it('`recoverability` 要的是某一個值：`for` 列的，或沒有寫起始值、不會變的那一個', async () => {
 		for (const [type, initial, start] of types) {
 			const waiting = cmp('eq', n('name'), start)
 			const spec = [noun('acc', TEXT), noun('q', type), noun('z', type), noun('fixed', type, { ...SYSTEM, outside: 'fixed' }), noun('name', type, { ...ACCOUNT, initial }), ...does('pick', { name: n('z') }, { params: ['acc'], when: waiting, ...NEW })]
-			const space = await at(spec, { asked: { ...back(same('name', 'q'), waiting), for: ['q'] }, kept: back(same('name', 'fixed'), waiting) })
+			const space = await at(spec, type === TEXT ? { asked: { ...back(orOwn(same('name', 'q'), 'q'), waiting), for: ['acc', 'q'] }, kept: { ...back(orOwn(same('name', 'fixed'), 'fixed'), waiting), for: ['acc'] } } : { asked: { ...back(same('name', 'q'), waiting), for: ['q'] }, kept: back(same('name', 'fixed'), waiting) })
 			for (const key of ['asked', 'kept']) expect(space.ask(key)).toMatch(/^undecided .*not_found_in_range\(acc subjects\)/u)
 		}
 	})
@@ -199,14 +201,14 @@ describe('別人用 `fresh` 挑走的值，這一個就挑不到（D585 (4)(5)�
 		const base = [noun('acc', TEXT), noun('q', TEXT), noun('z', TEXT), noun('fixed', TEXT, { ...SYSTEM, outside: 'fixed' }), noun('name', TEXT, { ...ACCOUNT, initial: 'zz' })]
 		const pick = (set: Json = {}) => does('pick', { name: n('z'), ...set }, { params: ['acc'], when: waiting, ...NEW })
 		const list = [...base, noun('kept', { type: 'list', fields: [field('code', TEXT)] }, { ...ACCOUNT, initial: [] }), ...pick({ kept: { edit: { add: [{ record: { code: n('z') } }] } } })]
-		expect((await at(list, { c: { ...back(any({ op: 'exists', list: 'kept', as: 'k', holds: cmp('eq', { field: 'code', of: 'k' }, n('q')) }, cmp('eq', n('q'), lit('text', 'zz'))), waiting), for: ['q'] } })).ask()).toMatch(/^undecided (?!budget)/u)
+		expect((await at(list, { c: { ...back(orOwn(any({ op: 'exists', list: 'kept', as: 'k', holds: cmp('eq', { field: 'code', of: 'k' }, n('q')) }, cmp('eq', n('q'), lit('text', 'zz'))), 'q'), waiting), for: ['acc', 'q'] } })).ask()).toMatch(/^undecided (?!budget)/u)
 		const shown = [...base, ...pick(), rule('tmp:copied', { expression: { formulas: { copied: { type: TEXT, expression: n('name') } } } }), noun('shown', TEXT, { definedBy: { formula: 'copied' } })]
-		expect((await at(shown, { c: { ...back(same('shown', 'q'), waiting), for: ['q'] } })).ask()).toMatch(/^undecided (?!budget)/u)
+		expect((await at(shown, { c: { ...back(orOwn(same('shown', 'q'), 'q'), waiting), for: ['acc', 'q'] } })).ask()).toMatch(/^undecided (?!budget)/u)
 		const table = [
 			...base, ...pick(), rule('tmp:isIt', { expression: { predicates: { isIt: { predicate: same('name', 'fixed') } } } }),
 			rule('tmp:sorted', { decisionTable: { key: 'sorted', inputs: ['isIt'], outputs: [{ key: 'o', type: { type: 'boolean' } }], hitPolicy: 'unique', rules: [{ key: 'on', when: { isIt: true }, then: { o: true } }, { key: 'off', when: { isIt: false }, then: { o: false } }] } }),
 		]
-		expect((await at(table, { c: back(yes({ output: 'sorted.o' }), waiting) })).ask()).toMatch(/^undecided (?!budget)/u)
+		expect((await at(table, { c: { ...back(orOwn(yes({ output: 'sorted.o' }), 'fixed'), waiting), for: ['acc'] } })).ask()).toMatch(/^undecided (?!budget)/u)
 	})
 
 	it('沒有地方拿去比的不算：照樣成立，不用放好幾個主體', async () => {
@@ -247,7 +249,7 @@ describe('文字的編號被和主張無關的操作用掉，看不到時列出�
 
 	it('沒有別的操作用得掉時不列：只移除或改別的欄位的、存進一般名詞的不算', async () => {
 		const harmless = [
-			list([{ id: 'a', done: false }]), noun('p', TEXT), noun('other', TEXT, { ...SYSTEM, initial: 'zz' }), ...does('keep', { other: n('p') }, { params: ['p'] }),
+			list([]), noun('p', TEXT), noun('other', TEXT, { ...SYSTEM, initial: 'zz' }), ...does('keep', { other: n('p') }, { params: ['p'] }),
 			...does('drop', { notes: { edit: { remove: { as: 'r', where: yes({ field: 'done', of: 'r' }) } } } }), ...does('finish', { notes: { edit: { change: { set: { done: TRUE } } } } }),
 		]
 		for (const spec of [base, [...base, ...harmless]]) expect((await at(spec, claims)).limits('c')).toEqual([])

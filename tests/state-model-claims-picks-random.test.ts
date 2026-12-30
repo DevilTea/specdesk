@@ -13,8 +13,8 @@ vi.setConfig({ testTimeout: 300_000 })
 const cleanup: string[] = []
 afterEach(async () => { await Promise.all(cleanup.splice(0).map(path => rm(path, { recursive: true, force: true }))) })
 
-/** 從 112 開始的 12 份：只把整數算成挑走（種子 118），或用不完的不看同一組的別的操作（種子 112），都抓得到。 */
-const FIRST = Number(process.env.SPECDESK_TEST_SEED ?? 112)
+/** 從 144 開始的 12 份抓得到：只把整數算成挑走（144、147、155）、看不到的操作用掉值有限的文字時不列限定（144）、`for` 的值不試一開始就用掉的（147）、用不完的不看同一組的別的操作（152）。 */
+const FIRST = Number(process.env.SPECDESK_TEST_SEED ?? 144)
 const COUNT = Number(process.env.SPECDESK_TEST_COUNT ?? 12)
 
 describe('用 fresh 挑走值的隨機規格不說錯', () => {
@@ -28,10 +28,10 @@ describe('用 fresh 挑走值的隨機規格不說錯', () => {
 			const verdicts = spec.verdicts()
 			for (const [index, { kind }] of spec.claims.entries()) {
 				const answer = space.ask(`c${index}`, { maxTime: 3_000, maxStates: 30_000 })
-				const { counter, open } = verdicts[index]!
+				const { counter, open, unseen } = verdicts[index]!
 				all++
 				if (!answer.startsWith('undecided')) concluded++
-				if ((answer.startsWith('holds') && counter) || (answer.startsWith('fails') && !counter && !open) || answer.includes('replay_mismatch')) found.push(`${seed}/c${index} ${kind}: ${answer}`)
+				if ((answer.startsWith('holds') && counter) || (answer.startsWith('fails') && !counter && !open) || answer.includes('replay_mismatch') || (answer.startsWith('holds') && unseen && !space.limits(`c${index}`, { maxTime: 3_000, maxStates: 30_000 }).includes('names_apart'))) found.push(`${seed}/c${index} ${kind}: ${answer}`)
 			}
 		}
 		expect(found).toEqual([])

@@ -34,6 +34,8 @@ export type Relevant = Readonly<{
 	unplaced: ReadonlySet<string>
 	/** 哪幾種值，被別人用掉就看得出來（{@link spentIn}）。 */
 	spent: ReadonlySet<SpentKind>
+	/** 哪幾種值，挑不到某一個就看得出來：`spent` 的，和 `reachability` 的，因為 `for` 的每一組、主張說的每一個主體都要走得到（D585 (7)）。 */
+	sought: ReadonlySet<SpentKind>
 	/** 該寫 `per` 而沒有寫的名詞（§1.1「什麼時候要寫」）：主張牽連到的，和 `happens` 的操作看不出碰到誰時它碰到的。有任何一個就不往下查。 */
 	ownerMissing: ReadonlySet<string>
 }>
@@ -127,6 +129,7 @@ export function relevantTo(world: ExpressionWorld, claim: RuleClaim): Relevant {
 		subjects,
 		unplaced: new Set(changed.filter(noun => !nouns.has(noun))),
 		spent: spentIn(world, claim, [...operations.keys()]),
+		sought: spentIn(world, claim, [...operations.keys()], ['recoverability', 'reachability']),
 		ownerMissing: new Set([...[...nouns.keys()].filter(noun => ownerOf(world, noun).kind === 'unwritten'), ...about.unwritten]),
 	}
 }
@@ -146,20 +149,21 @@ export function spentKind(world: ExpressionWorld, type: unknown): SpentKind | un
  *
  * 其他的只問有沒有一種走法，永遠挑得到一個新的，少一個可以挑的不會多出走法。
  */
-function spentIn(world: ExpressionWorld, claim: RuleClaim, operations: readonly string[]): ReadonlySet<SpentKind> {
-	return new Set(operations.flatMap(id => operationParts(world, id)?.outcomes ?? []).flatMap(part => (part.outcome.choices ?? []).flatMap(({ noun, fresh }) => fresh && (claim.claim.kind === 'recoverability' || limited(part, noun)) ? spentKind(world, world.noun(noun)?.type) ?? [] : [])))
+function spentIn(world: ExpressionWorld, claim: RuleClaim, operations: readonly string[], kinds: readonly unknown[] = ['recoverability']): ReadonlySet<SpentKind> {
+	return new Set(operations.flatMap(id => operationParts(world, id)?.outcomes ?? []).flatMap(part => (part.outcome.choices ?? []).flatMap(({ noun, fresh }) => fresh && (kinds.includes(claim.claim.kind) || limited(part, noun)) ? spentKind(world, world.noun(noun)?.type) ?? [] : [])))
 }
 
 /** 挑這個名詞的值有 `choices` 的限制：合適的可能只有幾個。 */
-const limited = ({ limits }: OutcomePart, noun: string): boolean => limits.some(limit => limit.reads.given.has(noun))
+export const limited = ({ limits }: OutcomePart, noun: string): boolean => limits.some(limit => limit.reads.given.has(noun))
 
 /**
- * 有沒有和主張無關的操作會用掉一個文字的編號：用 `fresh` 挑、放進清單的識別欄位、當成建立的主體的名字。相關的操作挑的和建立的都記著，只有不相關的操作，和放進沒有放值的清單的，看不到（17 §5.3〔共識：D585 (6)〕）。
+ * 有沒有和主張無關的操作會用掉一個文字的編號：用 `fresh` 挑、放進清單的識別欄位、當成建立的主體的名字。相關的操作挑的和建立的都記著，只有不相關的操作，和放進沒有放值的清單的，看不到（17 §5.3〔共識：D585 (6)〕）。`only` 是只看相關的操作：和主張無關的可以都不做，`reachability` 不用看。
  */
-export function textsSpentUnseen(world: ExpressionWorld, relevant: Relevant): boolean {
-	const isText = (noun: string | undefined) => noun !== undefined && spentKind(world, world.noun(noun)?.type) === 'text' && !mayRunOut(world, noun)
+export function textsSpentUnseen(world: ExpressionWorld, relevant: Relevant, only?: 'relevant'): boolean {
+	const isText = (noun: string | undefined) => noun !== undefined && spentKind(world, world.noun(noun)?.type) === 'text'
 	return world.resources.some(({ kind, id, deleted }) => kind === 'operation' && !deleted && operationParts(world, id)?.outcomes.some(({ outcome, changes }) => {
 		const seen = relevant.operations.has(id)
+		if (only === 'relevant' && !seen) return false
 		return [...changes].some(([noun, effects]) => (!seen || !relevant.nouns.has(noun)) && keepsIdentity(world, noun, 'text') && (effects.length === 0 || effects.some(({ entry }) => writesIdentity(world, entry, noun))))
 			|| (!seen && ((outcome.choices ?? []).some(({ noun, fresh }) => fresh && isText(noun)) || (outcome.creates !== undefined && isText(lifecycleSubject(world, outcome.creates)))))
 	}))
