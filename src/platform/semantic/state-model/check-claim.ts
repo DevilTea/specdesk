@@ -310,7 +310,7 @@ class Search {
 	 */
 	private proven = false
 
-	/** 先放 N 筆；差幾筆就有答案的，一次把一份清單加一筆再試（17 §5.1「筆數怎麼選」〔共識：D555、D571 (4)、D576〕）。 */
+	/** 先放 N 筆；差幾筆就有答案的，一次把一份清單加一筆再試（17 §5.1「筆數怎麼選」〔共識：D555、D571 (4)、D586〕）。 */
 	private placed(): ClaimAnswer {
 		const start = (noun: string): number => {
 			const initial = this.on.values.initial(noun)
@@ -335,7 +335,7 @@ class Search {
 		if (first.answer.status !== 'undecided' || first.spent || first.blocked.length === 0) return first.answer
 		const seeks = this.on.kind === 'reachability'
 		// 走不到時從最少的筆數開始，一次只加其中一份；其他的從這裡往上加。
-		// `recoverability` 也可以從最少的開始，但是那樣得到的「成立」會說錯（strictness 第 56 列，規則還沒定），所以只往上加。
+		// `recoverability` 也可以從最少的開始，但是那樣得到的「成立」會說錯，所以只往上加（D586 (1)）。
 		const queue: ReadonlyMap<string, number>[] = seeks ? [new Map([...least, ...kinds])] : [...grown(base, first.blocked)]
 		const seen = new Set([keyOf(base)])
 		let last = first
@@ -540,7 +540,7 @@ class Search {
 		}
 		if (counter && missed.length > 0) return ended({ answer: wrap({ rows, states: 0, status: 'undecided', reasons: missedReasons(missed) }), blocked: lists(missed.map(item => item.reason)), spent: false })
 		if (kind !== 'reachability' && !counter) {
-			// `when`、`after` 一次都沒有成立，而範圍擋下過操作：成立的時刻可能就在範圍外面（strictness 第 57 列，規則還沒定），不說成立。
+			// `when`、`after` 一次都沒有成立，而範圍擋下過操作：成立的時刻可能就在範圍外面，不說成立（D586 (3)）。
 			const premise = kind === 'recoverability' ? 'when' : 'after'
 			for (const { result } of found) if (result.status === 'holds' && result.vacuous === 'premise' && result.omitted.length > 0) {
 				const by = [...new Set(result.omitted.flatMap(text => reasonOf(text).nouns ?? []))].sort()

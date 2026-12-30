@@ -38,7 +38,7 @@ describe('清單的筆數', () => {
 	it('recoverability 的 assert 和 when 也看', async () => {
 		const space = await claimSpace(cleanup, [LOG, ...does('add', { log: add(1) })], {
 			low: { kind: 'recoverability', assert: cmp('lte', count('log'), int(100)) },
-			// strictness 第 57 列：前提要 100 筆才成立，看不到，不能說成立。
+			// D586 (2)：前提要 100 筆才成立，看不到，不能說成立。
 			when: { kind: 'recoverability', when: cmp('gte', count('log'), int(100)), assert: cmp('eq', count('log'), int(0)) },
 			after: { kind: 'absence', after: cmp('gte', count('log'), int(100)), never: happens('add') },
 		})
@@ -127,7 +127,7 @@ describe('每一組值各自要碰到（D570 (7)）', () => {
 	})
 })
 
-describe('前提（strictness 第 57 列：規則還沒定，先說沒有查完）', () => {
+describe('前提一次都沒有成立（D586 (3)）', () => {
 	it('範圍裡從來沒有成立過，而有操作被擋下來', async () => {
 		// `op0` 把 `a` 減到比 `b` 小之後改成加 `b`；`b` 超過 3 之後 `op1` 才能加 `a`：要走很久 `b < a` 才成立。
 		const spec = [

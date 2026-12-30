@@ -20,8 +20,8 @@ import { valuesAt, type Bounds, type Values } from './values'
 /**
  * 碰得到門檻才算數（17 §5.1〔共識：D555 (10)、D564 (1)、D570 (7)、D571〕）：主張拿清單的筆數、加總或會變的整數去比，而檢查的範圍擋下過會改到它的操作時，要看過兩邊剛好相等、而且還放得下，才能說成立。
  *
- * 每一個狀態記下每個比較的樣子，走完再照每一組值看。比規則寫的多看兩件事，都只會多說沒有查完：`recoverability` 的 `when`、`absence` 的 `after` 也看（strictness 第 57 列，規則還沒定）；
- * 逐筆的比較拿存下來的欄位分組時，分不出是哪一筆碰到的，當成沒有碰到。
+ * 每一個狀態記下每個比較的樣子，走完再照每一組值看。`recoverability` 的 `when`、`absence` 的 `after` 也看（D586 (2)）。
+ * 比規則寫的多看一件事，只會多說沒有查完：逐筆的比較拿存下來的欄位分組時，分不出是哪一筆碰到的，當成沒有碰到。
  */
 export type Thresholds = Readonly<{
 	watch: (state: State, key: string, moves: Readonly<{ to: readonly string[]; made: readonly Taken[]; blocked: readonly Blocked[] }>, view: (state: State) => View) => void
