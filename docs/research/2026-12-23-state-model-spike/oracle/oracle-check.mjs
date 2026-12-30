@@ -4571,6 +4571,23 @@ const free = { size: undefined, only: undefined, subjects: undefined, wide: unde
     const base = [noun('k', T, { outside: 'fixed', ...sys }), noun('other', B, { initial: false, ...sys }), noun('log', { type: 'list', fields: { v: B } }, { initial: [], ...sys }), noun('late', B, { initial: false, ...sys }), noun('lost', B, { initial: false, ...sys }), op('add', [], ok(['log'])), eff('add', { log: add({ v: L(true) }) }), ...one('sf', [], ['late', 'lost'], o('gte', count('log'), L(4)), { late: L(true), lost: L(true) })]
     both('D587 (9) fixed 的文字各自看', base, m => claim({ kind: 'absence', after: any(eq(N('k'), L('ab')), N('late')), never: all(N('lost'), o('neq', N('k'), L('ab')), ...(m ? [not(N('other'))] : [])) }), v => v.verdict !== 'holds', { size: 2 })
   }
+  // (1) 挑的是一般文字，拿去比的另一邊只有 ab：先挑 ab，再把 ab 存到別處，兩邊就一樣。永遠不會一樣是不成立，走得到一樣是成立
+  for (const [how, Y] of [['enum', { type: 'enum', values: ['ab'] }], ['樣式', { type: 'text', pattern: 'ab' }]]) {
+    const start = eq(N('last'), L('cd')), oth = noun('oth', opt(T), { initial: null, ...sys }), rows = noun('rows', list('id', { id: Y }), { initial: [], ...sys }), done = noun('done', B, { initial: false, ...sys }), base = [noun('z', T), noun('p', Y), noun('q', T), noun('last', T, { initial: 'cd', ...sys })], pick = one('pick', [], ['last'], start, { last: N('z') }, fr('z'))
+    const keep = one('lay', ['p'], ['oth'], null, { oth: N('p') }), fill = one('lay', ['p'], ['rows'], not(isIn('rows', N('p'))), { rows: add({ id: N('p') }) }), isQ = all(eq(N('last'), N('q')), o('neq', N('q'), L('cd'))), same = all(pre('oth'), eq(N('last'), N('oth')))
+    const hard = how === 'enum' ? 'fails' : 'unfinished' // 樣式和一般文字直接比，比不出相等（§5.1、D564 (5)）
+    const say = (nm, more, c, want) => tn(`D587 (1) ${how}，${nm}`, [...base, ...more, c], want, free)
+    say('先挑再存進名詞', [oth, ...pick, ...keep], inv(not(same)), 'fails'); say('先挑再存進名詞，走得到', [oth, ...pick, ...keep], claim({ kind: 'reachability', assert: same }), 'holds')
+    say('先挑再放進清單', [rows, ...pick, ...fill], inv(not(isIn('rows', N('last')))), hard)
+    say('先挑再做 lay(q)', [done, ...pick, ...one('lay', ['p'], ['done'], null, { done: L(true) })], claim({ kind: 'absence', for: ['q'], after: isQ, never: hap('lay', 'ok', { p: N('q') }) }), 'fails')
+    say('參數和 last 相等才做得到', [done, ...pick, ...one('go', ['p'], ['done'], eq(N('p'), N('last')), { done: L(true) })], inv(not(N('done'))), hard)
+    say('建立的主體', [Lc('kk', 'i', { i: {} }, perN('p')), ...pick, op('mk', ['p'], ok([], { creates: 'kk', whenExists: 'no' }), no())], inv(not(all(st('kk', 'i'), eq(N('last'), N('p'))))), hard)
+    say('放進清單、清空、再挑', [rows, done, ...one('lay', ['p'], ['rows'], all(not(N('done')), not(isIn('rows', N('p')))), { rows: add({ id: N('p') }) }), ...one('del', [], ['rows', 'done'], some('rows'), { rows: remove(), done: L(true) }), ...one('pick', [], ['last'], all(start, N('done')), { last: N('z') }, fr('z'))], claim({ kind: 'absence', for: ['q'], after: hap('lay', 'ok', { p: N('q') }), never: isQ }), 'fails')
+  }
+  { // 值太多試不完：不能說成立
+    const Y = { type: 'text', maxLength: 2 }
+    tn('D587 (1) 另一邊有限卻試不完', [noun('z', T), noun('p', Y), noun('last', T, { initial: 'cdcd', ...sys }), noun('done', B, { initial: false, ...sys }), ...one('pick', [], ['last'], eq(N('last'), L('cdcd')), { last: N('z') }, fr('z')), ...one('go', ['p'], ['done'], eq(N('p'), N('last')), { done: L(true) }), inv(not(N('done')))], 'unfinished', free)
+  }
   // (6) 寫進單一名詞不算用掉
   limit('D587 存進單一名詞不算占住', tn('D587 存進單一名詞不算占住', [i, p, lastI, ...pickI, noun('memo', int(1), { initial: '1', ...sys }), ...one('note', ['p'], ['memo'], null, { memo: N('p') }), to], 'holds', free), 'ids', false)
 

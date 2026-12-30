@@ -1826,8 +1826,13 @@ class Model extends Shape {
     if (!claim || this.cfg.replay) return out
     const see = (t, sigs, far = false) => { t = this.base(t); if (t?.type === 'enum') { for (const v of t.values) out.values.add(v); if (t.more !== undefined && !(far && claim.kind === 'reachability')) out.short = true } // far：先用掉的，超過 64 個值時總有別的可以先用，reachability 不會因此走不到
       else if (this.freshKind(t) === 'text') sigs.add(t.sig ?? '') }
-    // 問的那個值要挑得到，不分哪一種主張：enum 的值也可以是文字的 fresh 挑的
-    if ([...this.info.values()].some(m => this.rel?.ops.has(m.key) && m.outcomes.some(o => (o.choices ?? []).some(c => c.fresh && !this.runsOut(c.noun) && this.freshKind(this.nounType(c.noun)) === 'text' && this.compared(claim, c.noun))))) for (const n of claim.for ?? []) if (this.base(this.nounType(n))?.type === 'enum') see(this.nounType(n), new Set())
+    // 挑的文字有地方拿去比時，不分哪一種主張，同一組裡（比過、互相存入、with）值有限的另一邊都要挑得到（D587 (1)）
+    const ops = [...this.info.values()].filter(m => this.rel?.ops.has(m.key)), live = new Set([...claim.for ?? [], ...ops.flatMap(m => [...m.params, ...m.outcomes.flatMap(o => (o.choices ?? []).map(c => c.noun))]), ...[...this.rel?.hosts ?? []].filter(k => k[0] === 'N').map(k => k.slice(2)), ...this.rel?.nouns ?? []])
+    for (const x of new Set(ops.flatMap(m => m.outcomes.flatMap(o => (o.choices ?? []).filter(c => c.fresh && !this.runsOut(c.noun) && this.freshKind(this.nounType(c.noun)) === 'text').map(c => c.noun))))) if (this.compared(claim, x)) {
+      const sigs = new Set()
+      for (const s of this.group(claim, x)) if (live.has(slotNoun(s))) see(this.slotType(s), sigs)
+      if (sigs.size > 1) out.sigs.push(sigs)
+    }
     for (const m of this.info.values()) if (this.rel?.ops.has(m.key)) for (const x of this.openPicks(claim, m, true)) if (this.freshKind(this.nounType(x)) === 'text' && this.compared(claim, x)) {
       const sigs = new Set(), tight = m.outcomes.some(o => (o.choices ?? []).some(c => c.noun === x) && m.exprs.some(e => e.at === o.key)), read = this.readParams(m, claim, n => this.storedSet.has(n))
       see(this.nounType(x), sigs)
