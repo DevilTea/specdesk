@@ -313,7 +313,12 @@
 
 | 還有這個的 | 升級後會看到 | 怎麼改 |
 | --- | --- | --- |
-| Feature 沒有 `rank` | `semantic.required`（`/rank`），擋 merge | 升級後用 `update` 整份改寫，不寫 `rank`，由工具配發，放在同一章最後；要指定位置用 `move` 帶 `place`。升級前只有 `move` 會配發 |
+| Feature 沒有 `rank` | `semantic.required`（`/rank`），擋 merge | 升級後用 `update` 整份改寫，不寫 `rank`，由工具配發，放在同一章最後；要指定位置用 `move` 帶 `place`。同一章要一起改寫 `rank` 的 Feature 還和目標分支衝突時會被拒（`semantic.rank_conflicted`），先解決那個衝突。升級前只有 `move` 會配發 |
 | Feature 有 `mainScenario` | `semantic.unknown_field`，擋 merge | `update` 改寫成 `keyScenarios`。升級前後都能做；同時沒有 `rank` 的，升級後同一次 `update` 就一起修好（`move` 會先被 `mainScenario` 擋下） |
 | `workspace.json` 有 `partitions` | `workspace.unknown_field`，整份設定不合法：核准規則改用最後一份有效設定，沒有的話不能核准和 merge | 最好在升級前處理：在每個長期分支改一次設定就會清掉。升級後用變更集的 `replace`（只有 MCP 和 HTTP 有，Workbench 沒有）；沒有可用的最後一份有效設定時，變更集不能核准（`approval.rules_unavailable`）也不能 merge（`merge.target_unreadable`），只能直接在那個分支上改檔案、push |
 | 讀取工具帶頂層的 `changeSetId` | `malformed_payload`，訊息說改用 `at: { changeSetId }` | 改用 `at`，並重裝 skill。寫入、validate 這些以變更集為對象的工具照舊用 `changeSetId` |
+
+**修好的錯**
+
+- 同一組裡同時有 `rank` 相同的、內容不合法的，和沒有 `rank` 又內容不合法的 Feature（或 Rule）時，在中間建立或搬移一個，其他沒有 `rank` 的不會再跑到最前面。
+- 重建變更集到一半中斷，搬到 `salvage/` 的內容又在接著重建之前不見了（例如被人刪掉），現在會標「內容丟失」；以前當成什麼都沒少。升級的當下剛好有中斷的重建時，分不出搬了沒有，可能內容沒少也標。

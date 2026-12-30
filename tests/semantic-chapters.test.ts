@@ -289,6 +289,20 @@ describe('chapters (11 §6, D457, D460)', () => {
 		expect(await outlineTitles(engine)).toEqual(['B', 'X', 'A', 'Other'])
 	})
 
+	it('refuses to assign the missing rank while another Feature it would have to rewrite conflicts with the target branch (D230, D286)', async () => {
+		const { engine, root } = await setup()
+		const made = await write(engine, [feature('A'), feature('P'), feature('Q')])
+		const [p, q] = [made.aliases['tmp:P']!, made.aliases['tmp:Q']!]
+		for (const id of [p, q]) await edit(root, 'features', id, strip)
+		const repair = { operations: [{ op: 'update', id: q, data: { title: 'Q', summary: '改' } } as SemanticOperation], expectedRevisions: { [q]: await revisionOf(engine, q) } }
+		expect((await refusal(applySemanticBatch(engine, repair, { conflicted: new Set([p]) }))).diagnostics).toEqual([expect.objectContaining({ code: 'semantic.rank_conflicted', message: expect.stringContaining(p) })])
+		expect(await rankOf(engine, q)).toBeUndefined()
+		// 衝突解決之後就配得到。
+		await applySemanticBatch(engine, repair, {})
+		expect(await validate(engine)).toEqual([])
+		expect(await outlineTitles(engine)).toEqual(['A', 'P', 'Q'])
+	})
+
 	it('repairs several such Features one by one or in one batch, whatever state the others are in, and never writes the ones it was not asked to fix', async () => {
 		for (const together of [false, true]) {
 			const { engine, root } = await setup()
@@ -401,6 +415,27 @@ describe('chapters (11 §6, D457, D460)', () => {
 			expect((await refusal(write(g.engine, [g.node('Z', { after: g.id('B') })]))).diagnostics).toEqual([expect.objectContaining({ code: 'semantic.invalid_place', path: '/operations/0/place' })])
 			await g.add([g.node('Z')])
 			expect((await g.order()).at(-1)).toBe('Z')
+		})
+
+		it('keeps the order of the others when the same group also has one without a rank that cannot be rewritten', async () => {
+			// B、C、D 同值，插在 B 後面要改 B，B 不能改寫，所以整組重新配發；X 沒有 rank 又不能改寫，Y 只是沒有 rank。
+			const g = await group(['A', 'B', 'C', 'D', 'X', 'Y'])
+			await g.break_('A', (data) => { data.rank = 'a5' })
+			await g.break_('B', (data) => { data.rank = 'a7'; broken(data) })
+			for (const title of ['C', 'D']) await g.break_(title, (data) => { data.rank = 'a7' })
+			await g.break_('X', (data) => { strip(data); broken(data) })
+			await g.break_('Y', strip)
+			const bytes = () => Promise.all(['A', 'B', 'X'].map(title => readFile(join(g.root, `semantic/${directory}/${g.id(title)}.json`), 'utf8')))
+			const before = await bytes()
+			expect(await g.order()).toEqual(['A', 'B', 'C', 'D', 'X', 'Y'])
+			await g.add([g.node('N', { after: g.id('B') })])
+			expect(await g.order()).toEqual(['A', 'B', 'N', 'C', 'D', 'Y', 'X'])
+			expect(await bytes()).toEqual(before)
+			// 沒有位置時只說擋住的那兩個，不說 X：修好 X 也放不進去。
+			await g.break_('N', (data) => { data.rank = 'a7'; broken(data) })
+			const refused = (await refusal(write(g.engine, [g.node('Z', { after: g.id('B') })]))).diagnostics
+			expect(refused).toEqual([expect.objectContaining({ code: 'semantic.invalid_place', message: expect.stringContaining(g.id('B')) })])
+			expect(refused[0]!.message).not.toContain(g.id('X'))
 		})
 
 		it('refuses the single write behind one without a rank instead of putting it first', async () => {

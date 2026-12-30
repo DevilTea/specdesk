@@ -505,7 +505,7 @@ homelab 的工作階段在 `specdesk-spec` main（`8be5811`）的全部語意檔
 
 | 相容做法 | `specdesk-spec` 補了什麼 | 移除之後 | 來源 |
 | --- | --- | --- | --- |
-| 沒有 `rank` 的 Feature 照 ID 排在同組最前面，放置時只在必要時補 `rank` | 156 個 Feature 都有 `rank` | `rank` 必填，格式也照 Rule 檢查。建立 Feature 時照舊由工具配發，呼叫端不寫。存著的 Feature 沒有 `rank` 是 `semantic.required`（`/rank`），用 `update` 整份改寫時由工具配發，放在同一章最後，呼叫端照舊不能自己寫；也可以用 `move` 帶 `place`。旁邊有沒有 `rank` 的兄弟時，`create`、`move` 會替整組重新配發，內容不合法的不改寫、留在最後 | D460、D477 (1)、#283 |
+| 沒有 `rank` 的 Feature 照 ID 排在同組最前面，放置時只在必要時補 `rank` | 156 個 Feature 都有 `rank` | `rank` 必填，格式也照 Rule 檢查。建立 Feature 時照舊由工具配發，呼叫端不寫。存著的 Feature 沒有 `rank` 是 `semantic.required`（`/rank`），用 `update` 整份改寫時由工具配發，放在同一章最後，呼叫端照舊不能自己寫；也可以用 `move` 帶 `place`。旁邊有沒有 `rank` 的兄弟時，`create`、`move` 會替整組重新配發，內容不合法的不改寫、留在最後。同組要改寫的節點還和目標分支衝突時，`create`、`move` 和 `update` 補 `rank` 都會被拒（`semantic.rank_conflicted`，D286），先解決衝突 | D460、D477 (1)、#283 |
 | Feature 舊的 `mainScenario` 讀成一項的 `keyScenarios`，寫入帶 `mainScenario` 時拒絕 | 沒有 Feature 帶 `mainScenario` | `mainScenario` 是不認得的欄位（`semantic.unknown_field`），讀取不轉換；`semantic.main_scenario_replaced` 拿掉。用 `update` 整份改寫、不帶它就修好 | D460 (2)、#283 |
 | 讀取工具的頂層 `changeSetId` 是 `at: { changeSetId }` 的別名 | homelab 的 Agent 都改用 `at` | 只收 `at`。帶了頂層 `changeSetId`（單獨給，或和 `at` 一起給）回 `malformed_payload`，訊息說改用 `at: { changeSetId }`。以變更集為對象的工具照舊收頂層的 `changeSetId`（D223） | Issue #265、#281 |
 | Workspace 設定頂層的 `partitions` 讀到時忽略、提醒，下一次寫設定時拿掉 | `workspace.json` 沒有 `partitions` | `partitions` 是不認得的欄位（`workspace.unknown_field`），整份設定不合法；`workspace.ignored_field` 拿掉。用變更集的 `replace`（只有 MCP 和 HTTP 有，Workbench 沒有）換成不帶它的設定就修好；沒有可用的最後一份有效設定時，變更集不能核准（`approval.rules_unavailable`）也不能 merge（`merge.target_unreadable`），只能直接在那個分支上改檔案、push | D475 (8)、D481、#287 |

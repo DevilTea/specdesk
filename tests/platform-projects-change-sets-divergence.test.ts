@@ -240,11 +240,12 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		await backedUp(h, opened.id)
 		await database.db.updateTable('project_repositories').set({ change_set_backups: 0 }).where('project_id', '=', h.projectId).execute()
 		const newer = await writeMarker(h, opened.id, 'ja-JP')
-		await database.db.updateTable('project_repositories').set({ change_set_backups: 1 }).where('project_id', '=', h.projectId).execute()
 		// 資料庫來自比較舊、還沒有這個變更集的備份。
 		await database.db.deleteFrom('change_set_authors').where('change_set_id', '=', opened.id).execute()
 		await database.db.deleteFrom('change_sets').where('id', '=', opened.id).execute()
 		await h.close()
+		// 關掉之後才打開備份：寫入排的備份是延遲的，先打開的話，機器慢時會把比較新的內容推上去。
+		await database.db.updateTable('project_repositories').set({ change_set_backups: 1 }).where('project_id', '=', h.projectId).execute()
 		const h2 = await reopen(h)
 		const restored = await h2.service.restoreBackup(h2.projectId, opened.id, h2.admin)
 		const containing = git(h.clone, 'for-each-ref', '--contains', newer.changeSet.headCommit, '--format=%(refname)').trim().split('\n')
