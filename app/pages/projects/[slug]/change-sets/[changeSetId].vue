@@ -89,14 +89,18 @@ const evaluation = useResource(async () => (await $fetch<{ evaluation: ApprovalE
 const roles = useResource(async () => (await $fetch<{ roles: RoleView[] }>(context.api('/roles'), { cache: 'no-store' })).roles, t('roles.loadError'))
 /** 寫留言時 mention 的候選（27 §5）：成員和職責，整頁讀一次，傳給留言串和影響確認的每個表單。 */
 const mentions = useMentionCandidates(() => context.api('/members'), roles, t('changeSet.mentions.loadError'))
+/**
+ * 未初始化的專案只開放初始化變更集需要的介面，讀取內容、留言和交接都關閉（29 §8、D236）：不讀留言串、影響確認和大綱，也不顯示它們的區塊。
+ */
+const contentClosed = computed(() => context.refusal('content.read') !== undefined)
 /** 擋 merge 的留言串（22 §3、D126）：屬於這個變更集、阻擋性、`open` 或 `ready`。只要知道有幾個，讀一頁就夠。 */
 const blockers = useResource(async () => {
 	const id = changeSetId.value
 	const found = await $fetch<{ threads: ReviewThreadView[] }>(context.api('/review-threads'), { query: { changeSetId: id, blocking: 'true', states: 'open,ready', limit: 500 }, cache: 'no-store' })
 	return { changeSetId: id, count: blockingThreadCount(found.threads) }
 }, t('changeSet.threads.loadError'))
-/** 還沒讀到（或讀到的是另一個變更集的）時是 undefined：清單顯示載入中，不猜。 */
-const blockingThreads = computed(() => blockers.data.value?.changeSetId === changeSetId.value ? blockers.data.value.count : undefined)
+/** 還沒讀到（或讀到的是另一個變更集的）時是 undefined：清單顯示載入中，不猜。讀取關閉時留言也關閉，不會有留言串。 */
+const blockingThreads = computed(() => contentClosed.value ? 0 : blockers.data.value?.changeSetId === changeSetId.value ? blockers.data.value.count : undefined)
 const cs = computed(() => detail.data.value)
 /**
  * 影響確認（27 §3.1、22 §3）：`ImpactPanel.vue` 顯示，合併前的清單也用。只有開啟中的變更集讀得到。讀到的是另一個變更集的、
@@ -116,8 +120,8 @@ const impactCurrent = computed(() => {
 	const shown = cs.value
 	return read !== undefined && shown !== undefined && read.writeSequence === shown.writeSequence && read.baseCommit === shown.baseCommit && read.headCommit === shown.headCommit
 })
-/** 合併前清單的影響確認兩項：undefined 還沒讀到，null 讀不到。 */
-const impactState = computed(() => impactCurrent.value ? impactMergeState(impactData.value!) : impactConfirmations.error.value && !impactConfirmations.loading.value ? null : undefined)
+/** 合併前清單的影響確認兩項：undefined 還沒讀到，null 讀不到（包括讀取關閉）。 */
+const impactState = computed(() => contentClosed.value ? null : impactCurrent.value ? impactMergeState(impactData.value!) : impactConfirmations.error.value && !impactConfirmations.loading.value ? null : undefined)
 const open = computed(() => cs.value?.state === 'open')
 /**
  * 影響確認讀到的比頁面上的變更集新（兩次讀取之間有人寫入）：重新讀變更集，不然清單的那兩項會一直停在「還沒讀到」。每個寫入序號
@@ -133,8 +137,10 @@ const notFound = computed(() => detail.error.value?.statusCode === 404)
 
 async function refreshAll(): Promise<void> {
 	await detail.refresh()
-	if (open.value) await Promise.all([evaluation.refresh(), blockers.refresh(), impactConfirmations.refresh(), nodePins.refresh()])
+	if (open.value) await Promise.all([evaluation.refresh(), ...(contentClosed.value ? [] : [blockers.refresh(), impactConfirmations.refresh(), nodePins.refresh()])])
 }
+// 初始化變更集 merge 之後專案變成正常（例如結果不明的 merge 後來確認、別人 merge 的）：重新讀專案，讀取才會打開。
+watch(() => contentClosed.value && cs.value?.state === 'merged', (outdated) => { if (outdated) void context.refresh() })
 onMounted(() => { void refreshAll(); void mentions.refresh() })
 watch(changeSetId, () => { serverResult.value = undefined; checksPendingAt.value = undefined; void refreshAll() })
 
@@ -890,7 +896,7 @@ async function copyClaim(commit: string): Promise<void> {
             :base-api="path('/workspace?at=base')"
             :source-api="cs.kind === 'merge-change-set' ? path('/workspace?at=source') : undefined"
             :changes-api="path('/changes')"
-            :semantic-api="context.api('/semantic')"
+            :semantic-api="contentClosed ? undefined : context.api('/semantic')"
             :assets-api="path('/assets')"
             :change-set-id="cs.id"
             :version="contentVersion"
@@ -905,7 +911,7 @@ async function copyClaim(commit: string): Promise<void> {
             @pinned="(nodes) => { pinnedNodes = nodes }"
           />
           <ImpactPanel
-            v-if="open"
+            v-if="open && !contentClosed"
             :key="`impact-${cs.id}`"
             :api="path()"
             :threads-api="context.api('/review-threads')"
@@ -922,7 +928,7 @@ async function copyClaim(commit: string): Promise<void> {
             @retry="impactConfirmations.refresh()"
           />
           <ReadinessPanel
-            v-if="open"
+            v-if="open && !contentClosed"
             :key="`readiness-${cs.id}`"
             :api="path()"
             :semantic-api="context.api('/semantic')"
@@ -1250,6 +1256,7 @@ async function copyClaim(commit: string): Promise<void> {
             </p>
           </div>
           <ReviewThreadsPanel
+            v-if="!contentClosed"
             :key="cs.id"
             :api="context.api('/review-threads')"
             :target="{ changeSetId: cs.id }"
