@@ -42,8 +42,8 @@ const props = defineProps<{
 	sourceApi?: string
 	/** `…/change-sets/:id/changes`。 */
 	changesApi: string
-	/** `…/semantic`（讀節點名稱）。 */
-	semanticApi: string
+	/** `…/semantic`（讀節點名稱）；專案狀態不開放讀取時是 undefined，不讀。 */
+	semanticApi: string | undefined
 	/** `…/change-sets/:id/assets`（「改了什麼」裡的 Asset 顯示名稱）；沒給時只顯示 ID。 */
 	assetsApi?: string
 	changeSetId: string
@@ -132,7 +132,7 @@ async function loadNames(mine: number): Promise<void> {
 		const entries: SemanticOutlineView['entries'][number][] = []
 		let chapters: SemanticOutlineView['chapters'] = []
 		let cursor: string | undefined
-		for (let read = 0; read < READINESS_OUTLINE_PAGES; read++) {
+		for (let read = 0; props.semanticApi !== undefined && read < READINESS_OUTLINE_PAGES; read++) {
 			const page = await $fetch<SemanticOutlineView>(props.semanticApi, { query: { changeSetId: props.changeSetId, includeDeleted: 'true', limit: READINESS_OUTLINE_PAGE_SIZE, ...(cursor === undefined ? {} : { cursor }) }, cache: 'no-store' })
 			entries.push(...page.entries)
 			chapters = page.chapters ?? chapters

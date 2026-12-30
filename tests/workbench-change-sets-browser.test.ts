@@ -95,6 +95,8 @@ describe('approving and merging in the Workbench (P0-18 acceptance)', () => {
 		const owner = await signedIn(admin)
 		const other = await signedIn(reviewer)
 		try {
+			const refusedReads: string[] = []
+			owner.page.on('response', (response) => { if (response.status() === 409) refusedReads.push(new URL(response.url()).pathname) })
 			// 1. 未初始化的專案：在 Workbench 開初始化變更集（D56），直接打開它。
 			await go(owner.page, `/projects/${slug}`)
 			await owner.page.locator('[data-project-initialize-submit]').click()
@@ -132,6 +134,11 @@ describe('approving and merging in the Workbench (P0-18 acceptance)', () => {
 			// 4. 平台管理員（有專案設定職責，可以 merge）merge。
 			await owner.page.reload({ waitUntil: 'networkidle' })
 			await owner.page.locator('[data-checklist-item="merge.approvals"][data-checklist-status="ok"]').waitFor({ timeout: 15_000 })
+			// 未初始化時不開放讀取和留言（29 §8、D236）：狀態句照樣寫看得到的項目都達成了（D449 (4)），不去讀留言串和影響確認，也不顯示讀取失敗。
+			await owner.page.locator('[data-change-set-status="ready"]').waitFor({ timeout: 15_000 })
+			expect(await owner.page.locator('[data-checklist-status="unknown"]').count()).toBe(0)
+			expect(await owner.page.getByText(/Could not load/u).allInnerTexts()).toEqual([])
+			expect(refusedReads).toEqual([])
 			await owner.page.locator('[data-change-set-merge]').click()
 			await dialog(owner.page).getByText(/Merge into \u2068?main\u2069?\?/u).waitFor()
 			await owner.page.locator('[data-confirm-submit]').click()
@@ -144,6 +151,9 @@ describe('approving and merging in the Workbench (P0-18 acceptance)', () => {
 			expect((await (await api(admin, 'GET', `/api/projects/${slug}`)).json() as { project: { phase: string } }).project.phase).toBe('ready')
 			// 外殼跟著重新讀（不用重新整理）：狀態徽章變成正常，總覽不再提供初始化。
 			await owner.page.locator('[data-project-state="ready"]').waitFor({ timeout: 15_000 })
+			// 有了 Workspace 就開放讀取：討論跟著出現。
+			await owner.page.locator('[data-review-threads-panel] [data-threads-empty]').waitFor({ timeout: 15_000 })
+			expect(await owner.page.getByText(/Could not load/u).allInnerTexts()).toEqual([])
 			await owner.page.locator('[data-project-tab="overview"], [data-project-tabs] a').first().waitFor()
 			await owner.page.locator(`[data-project-tabs] a[href="/projects/${slug}"]`).click()
 			await owner.page.waitForURL(url => url.pathname === `/projects/${slug}`)
@@ -239,6 +249,21 @@ async function fakeChangeSet(page: Page, detail: () => Record<string, unknown>, 
 const painted = (page: Page) => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
 
 const detailPath = () => `/projects/${server.project.slug}/change-sets/${FAKE_ID}`
+
+describe('reads that fail in an initialized project (D236, D449)', () => {
+	it('still says the review threads and the impact confirmations could not be loaded', async () => {
+		const { context, page } = await signedIn(server.account)
+		try {
+			await fakeChangeSet(page, () => detailOf())
+			const failed = { status: 500, json: { status: 'refused', code: 'request.internal_error', message: 'Broken.' } }
+			await page.route(url => url.pathname.endsWith('/review-threads') || url.pathname.endsWith('/impact-confirmations'), route => route.fulfill(failed))
+			await go(page, detailPath())
+			await page.locator('[data-review-threads-panel]').getByText('Could not load the review threads').waitFor({ timeout: 15_000 })
+			await page.getByText('Could not load the impact confirmations').waitFor({ timeout: 15_000 })
+		}
+		finally { await close(context, page) }
+	}, 90_000)
+})
 
 describe('unusual change set states (D183, D216, D218, D219)', () => {
 	it('keeps writes and approvals waiting while a merge result is unknown, and still lets it be abandoned or merged again', async () => {
