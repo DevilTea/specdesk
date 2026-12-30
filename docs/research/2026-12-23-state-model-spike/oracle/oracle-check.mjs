@@ -626,7 +626,7 @@ const rn = (name, batch, cex, want, tickSeconds) => { if (sk(name)) return; cons
   const items = noun('items', list('id', { id: E('x', 'y') }), { initial: [] }), dup = [items, op('a', [], ok(['items'])), eff('a', { items: add({ id: { literal: { type: 'enum', value: 'x' } } }) }), claim({ kind: 'invariant', assert: o('lte', count('items'), L(1)) })]
   t('5.1 先算超出範圍，門檻放不下一筆', dup, 'unfinished', { size: 1 }) // 第四版：1 = 1 時清單滿了（原本是 holds）
   const all1 = [...dup.slice(0, -1), claim({ kind: 'invariant', assert: { op: 'forall', list: 'items', as: 'r', holds: eq(F('id'), { literal: { type: 'enum', value: 'x' } }) } })]
-  t('5.1 先算超出範圍', all1, 'holds', { size: 1 })
+  t('5.1 先算超出範圍', all1, 'unfinished', { size: 1 }) // 被擋的那一步做完是重複的編號，不合型別、不知道會變成什麼，所以不能說成立（D587 (10)）
   t('5.1 先算超出範圍，N 夠大就是重複', all1, 'unfinished', { size: 2 })
   t('5.1 N 夠大就是重複', dup, 'unfinished', { size: 2 })
   // N 從起始清單的筆數開始：起始 3 筆、給 N=2 → 用 3
@@ -1984,7 +1984,7 @@ const If = (condition, then, other) => ({ op: 'if', condition, then, else: other
   has2('挑的值不適用', [p, d, op('go', [], ok(['d'], { choices: [{ noun: 'p' }] })), choice('go', o('lt', N('p'), L(5))), eff('go', { d: L(true) }), any01], true)
   const boxP = [noun('cnt', B, { initial: false, ...perN('p') })]
   has2('用來指出主體不適用', [...boxP, p, d, op('go', ['p'], ok(['d', 'cnt']), no()), cond('go', o('lt', N('p'), L(5))), eff('go', { d: L(true), cnt: L(true) }), any01], true, S(2))
-  has2('會擋住 fresh 的不適用', [...go(o('lt', N('p'), L(5))).slice(0, 2), noun('x', int()), last, op('keep', ['p'], ok(['last'])), eff('keep', { last: N('p') }), op('keep2', ['x'], ok(['last'])), eff('keep2', { last: N('x') }), op('go', ['p'], ok(['d'], { choices: [{ noun: 'x', fresh: true }] }), no()), cond('go', o('lt', N('p'), L(5))), eff('go', { d: L(true) }), any01], true)
+  has2('會擋住 fresh 的不適用', [...go(o('lt', N('p'), L(5))).slice(0, 2), noun('x', int()), last, op('keep', ['p'], ok(['last'])), eff('keep', { last: N('p') }), op('keep2', ['x'], ok(['last'])), eff('keep2', { last: N('x') }), op('go', ['p'], ok(['d'], { choices: [{ noun: 'x', fresh: true }] }), no()), cond('go', o('lt', N('p'), L(5))), eff('go', { d: L(true) }), any01], true, {}, 'unfinished') // 照數字試的 x 會用完（D587 (5)）
   // fresh 的那一個自己有上下限，不算限定；算的是會擋住它的參數
   has2('會擋住 fresh 的不適用，fresh 有上下限', [p, d, noun('x', int(1, 9)), last, op('keep', ['p'], ok(['last'])), eff('keep', { last: N('p') }), op('keep2', ['x'], ok(['last'])), eff('keep2', { last: N('x') }), op('go', ['p'], ok(['d'], { choices: [{ noun: 'x', fresh: true }] }), no()), cond('go', o('lt', N('p'), L(5))), cond('go', not(N('d'))), eff('go', { d: L(true) }), any01], true)
   has2('同一個操作存進無關的名詞', [p, d, last, op('go', ['p'], ok(['d', 'last']), no()), cond('go', o('lt', N('p'), L(5))), eff('go', { d: L(true), last: N('p') }), any01], false)
@@ -2052,10 +2052,10 @@ const If = (condition, then, other) => ({ op: 'if', condition, then, else: other
   tu('做得到的事，外部決定的結果超出筆數', [log, d, op('w', [], ok(['d']), ext), eff('w', { d: o('gte', count('log'), L(0)) }), eff('w', { log: add({ k: L(true) }) }, 'ext'), must('w'), fine], [['w', 'log']])
   // 不相關的操作的保證不放（§6）
   tu('不相關的保證超出筆數', [log, d, op('w', [], ok(['log'])), eff('w', { log: add({ k: L(true) }) }), must('w'), op('x', [], ok(['d'])), eff('x', { d: L(true) }), fine], [], { only: undefined })
-  // 照數字處理的 fresh，試的值用完了，和超出筆數一樣
+  // 照數字處理的 fresh，試的值用完了，是沒有查完的原因（D587 (5)）
+  const free9 = {}
   const num = (...more) => [noun('x', int(1)), noun('top', int(0), { initial: '0', ...sys }), d, op('w', [], ok(['top', 'd'], { choices: [{ noun: 'x', fresh: true }] })), eff('w', { top: N('x'), d: o('gte', N('top'), L(0)) }), ...more, fine]
-  tu('保證的事把試的編號用完', num(must('w')), [['w', 'x']])
-  tu('沒有保證的事把試的編號用完', num(), [])
+  for (const [how, ...more] of [['保證的事', must('w')], ['沒有保證的事']]) { const a = tn(`${how}把試的編號用完`, num(...more), 'unfinished', free9); if (a) check(`${how}把試的編號用完：原因`, /^x 試的值用完了/.test(a.reason), a.reason) }
 }
 {
   // §5.1 主體的個數：名詞只有有限個值，而且每一個值都放進來，不算限定
@@ -2453,7 +2453,7 @@ const If = (condition, then, other) => ({ op: 'if', condition, then, else: other
     t(`起始那一筆的數量是 1、編號是 5，5 刪掉也不能再挑，${w}`, [...ord(int(1)), noun('olds', list('id', { id: int(1), qty: int(0) }), { initial: [{ id: '5', qty: '1' }] }), op('wipe2', [], ok(['olds'])), eff('wipe2', { olds: remove() }), inv(not(hap('add', 'ok', { orderId: L(5) })))], 'holds', { ...sz, numbers: { orderId: [1, 2, 5] } }) // 5 要在試的值裡，才看過相等的那一邊（D566）
     // 存下來的一個值，和編號同一組：一開始是 1，換掉之後也算挑過
     const last = i => [noun('last', opt(int(1)), { initial: i }), op('keep', [], ok(['last'], fr('orderId'))), eff('keep', { last: N('orderId') })]
-    t(`存下來的編號一開始是 1，換掉之後也不能再挑，${w}`, st1(last('1')), 'holds', sz); t(`存下來的編號一開始沒有，1 挑得到，${w}`, st1(last(null)), yes1, sz)
+    t(`存下來的編號一開始是 1，換掉之後也不能再挑，${w}`, st1(last('1')), big.length ? 'unfinished' : 'holds', sz); t(`存下來的編號一開始沒有，1 挑得到，${w}`, st1(last(null)), yes1, sz)
     // 起始值沒有寫的：和主張無關的沒寫不影響（§1.2）；有關的不能說確定（§5.3）。一開始真的是 1 的那一種，之後也不會再挑到 1
     const loose = [noun('last', opt(int(1)), {}), op('keep', [], ok(['last'], fr('orderId'))), eff('keep', { last: N('orderId') })]
     t(`存下來的編號一開始沒有寫，${w}`, st1(loose), yes1, sz)
@@ -2461,7 +2461,7 @@ const If = (condition, then, other) => ({ op: 'if', condition, then, else: other
     t(`存下來的編號一開始沒有寫，是 1 就不會再挑 1，${w}`, st1(loose, 0, ord(int(1)), abs(all(pre('last'), eq(N('last'), L(1))), hap('add', 'ok', one1))), big.length ? 'unfinished' : 'holds', sz) // 照數字時試的值會用完，keep 被擋下來、看不出 last 會不會變成 1：after 的比較也看門檻（D586 (2)）
     // 屬於主體的：一開始就全部都在的算（沒放進來的也算）；由操作建立的，一開始還沒有
     const sysOrd = ord(int(1)).map(b => ['orders', 'k'].includes(b.data.key) ? { ...b, data: { ...b.data, ...sys } } : b), who2 = made => [noun('who', T), noun('card', opt(int(1)), { initial: '1', ...perN('who') }), op('swap', ['who'], ok(['card'], fr('orderId')), no()), cond('swap', pre('card')), eff('swap', { card: N('orderId') }), ...(made ? [Lc('box', 'n', { n: {} }, perN('who')), op('reg', ['who'], ok([], { creates: 'box', whenExists: 'taken' }), { key: 'taken', kind: 'failure', changes: [] })] : [])]
-    tn(`每個人的卡號一開始都是 1，${w}`, st1(who2(false), 0, sysOrd), 'holds', sz)
+    tn(`每個人的卡號一開始都是 1，${w}`, st1(who2(false), 0, sysOrd), big.length ? 'unfinished' : 'holds', sz)
     tn(`有人建立才有的卡號，一開始還沒有，${w}`, st1(who2(true), 0, sysOrd), yes1, sz)
     // 別的名詞的參數、同一個結果挑的、以前挑過的 1，也都要避開
     const q = noun('q', int(1)), two = (ps, r) => [oid, q, noun('k', int(0), { initial: '0' }), op('two', ps, ok(['k'], r), no()), cond('two', o('lt', N('k'), L(2))), eff('two', { k: plus1('k') }), ...big], both1 = { q: L(1), ...one1 }
@@ -3568,7 +3568,7 @@ const If = (condition, then, other) => ({ op: 'if', condition, then, else: other
   const life = { ...lc('job', 'wait', { wait: { stop: 'done' }, done: {} }) }, trig = [...P(['q']), { ...life, data: { ...life.data, ...sys } }, op('go', ['q'], ok(), no(), { key: 'low', kind: 'failure', changes: [], events: [{ lifecycleId: 'job', event: 'stop', whenUnavailable: 'no' }] }), cond('go', lte(N('q'), L(5))), cond('go', lte(N('q'), L(5)), 'low'), inv(st('job', 'wait'))]
   why(u('只觸發事件的失敗沒選到', trig, 'unfinished', { q: [0, 9] }), NEVER)
   // fresh 因為重複而不能挑的候選值算試過：5 一開始就在清單裡
-  const dup = xs => [noun('n', int(1)), noun('ns', list('id', { id: int(1) }), { initial: xs, ...sys }), op('mk', [], ok(['ns'], { choices: [{ noun: 'n', fresh: true }] })), eff('mk', { ns: add({ id: N('n') }) }), op('t', ['n'], ok(), no()), cond('t', lt(N('n'), L(2))), inv(not(hap('mk', 'ok', { n: L(5) })))] // t 比大小，編號就照數字處理，不照名字
+  const dup = xs => [noun('n', int(1)), noun('ns', list('id', { id: int(1) }), { initial: xs, ...sys }), op('mk', [], ok(['ns'], { choices: [{ noun: 'n', fresh: true }] }), no()), cond('mk', lt(count('ns'), L(2))), eff('mk', { ns: add({ id: N('n') }) }), op('t', ['n'], ok(), no()), cond('t', lt(N('n'), L(2))), inv(not(hap('mk', 'ok', { n: L(5) })))] // 只挑得到一次，試的值不會用完。t 比大小，編號就照數字處理，不照名字
   u('fresh 重複而不能挑的算試過', dup([{ id: '5' }]), 'holds', { n: [1, 2, 5] }, { size: 2, only: undefined })
   u('fresh 沒試過 5', dup([{ id: '5' }]), 'unfinished', { n: [1, 2] }, { size: 2, only: undefined })
   // reachability 不用：走得到就附走法
@@ -4100,7 +4100,7 @@ const If = (condition, then, other) => ({ op: 'if', condition, then, else: other
   const lit = (type, value) => ({ literal: { type, value } }), sys = { per: 'system' }, inv = assert => claim({ kind: 'invariant', assert }), reach = assert => claim({ kind: 'reachability', assert }), Id = E('A', 'B', 'C'), R = opt({ type: 'ref', list: 'people' })
   const people = noun('people', list('id', { id: Id, k: B }), { initial: [{ id: 'A', k: false }, { id: 'B', k: false }], ...sys }), done = noun('done', B, { initial: false, ...sys }), on = noun('on', B, { initial: true, ...sys }), chosen = (v, t = R) => noun('chosen', t, { initial: v, ...sys })
   const isB = eq(F('id'), lit('enum', 'B')), drop = { edit: { remove: { as: 'r', where: isB } } }, go = (set, ps = []) => [op('go', ps, ok(['people', 'done', 'on'])), eff('go', { ...(set ? { people: set } : {}), done: L(true), on: L(true) })]
-  const both = (name, b, sure, x = {}) => { const r = { size: 3, ...x }; tn(`D573 ${name}：確定做得到`, [...b, reach(N('done'))], sure ? { v: 'holds', len: 1 } : 'unfinished', r); tn(`D573 ${name}：on 一直是 true`, [...b, inv(N('on'))], sure ? 'holds' : 'unfinished', r) }
+  const both = (name, b, sure, x = {}, always = sure) => { const r = { size: 3, ...x }; tn(`D573 ${name}：確定做得到`, [...b, reach(N('done'))], sure ? { v: 'holds', len: 1 } : 'unfinished', r); tn(`D573 ${name}：on 一直是 true`, [...b, inv(N('on'))], always ? 'holds' : 'unfinished', r) }
   // (1) 沒有寫 effect
   both('沒寫 effect，存著一筆', [people, done, on, chosen('A'), ...go()], false)
   both('沒寫 effect，是空的', [people, done, on, chosen(null), ...go()], true)
@@ -4108,7 +4108,7 @@ const If = (condition, then, other) => ({ op: 'if', condition, then, else: other
   // 寫了就看得出來
   both('移除別的', [people, done, on, chosen('A'), ...go(drop)], true); both('移除指到的那一筆', [people, done, on, chosen('B'), ...go(drop)], false)
   both('只改別的欄位', [people, done, on, chosen('B'), ...go(change({ k: L(true) }))], true)
-  both('只有新增', [people, done, on, chosen('B'), ...go(add({ id: lit('enum', 'C'), k: L(true) }))], true)
+  both('只有新增', [people, done, on, chosen('B'), ...go(add({ id: lit('enum', 'C'), k: L(true) }))], true, {}, false) // 再做一次會放進兩筆 C，不知道會變成什麼：被筆數擋下來，也不能說成立（D587 (10)）
   // 同一步把 ref 清空：做完是空的
   both('沒寫 effect，同一步清空', [people, done, on, chosen('A'), op('go', [], ok(['people', 'done', 'on', 'chosen'])), eff('go', { done: L(true), on: L(true), chosen: { absent: true } })], true)
   // 存的是哪一筆不知道（mess 沒寫 effect）：移除一筆也看不出來
@@ -4125,7 +4125,7 @@ const If = (condition, then, other) => ({ op: 'if', condition, then, else: other
   // 有操作會寫，別的主體才可能存著；從來沒有操作會寫、一開始又是空的，直接略過
   const wr = (...by) => [p, op('set', [...by, 'p'], ok(['lead'])), eff('set', { lead: N('p') })]
   both('主體存的，沒有人會寫，移除一筆', [people, done, on, car, lead, ...go(drop)], true, { subjects: 1 }); both('主體存的，沒有人會寫，沒寫 effect', [people, done, on, car, lead, ...go()], true, { subjects: 1 })
-  both('主體存的，移除一筆', [people, done, on, car, lead, ...wr(), ...go(drop)], false, { subjects: 1 }); both('主體存的，沒寫 effect', [people, done, on, car, lead, ...wr(), ...go()], false, { subjects: 1 }); both('主體存的，只有新增', [people, done, on, car, lead, ...go(add({ id: lit('enum', 'C'), k: L(true) }))], true, { subjects: 1 })
+  both('主體存的，移除一筆', [people, done, on, car, lead, ...wr(), ...go(drop)], false, { subjects: 1 }); both('主體存的，沒寫 effect', [people, done, on, car, lead, ...wr(), ...go()], false, { subjects: 1 }); both('主體存的，只有新增', [people, done, on, car, lead, ...go(add({ id: lit('enum', 'C'), k: L(true) }))], true, { subjects: 1 }, false)
   const acc = noun('acc', E('X', 'Y')), mine = noun('lead', R, { initial: null, per: { noun: 'acc' } })
   both('名詞指出來的，全部放進來', [people, done, on, acc, mine, ...go(drop)], true, { subjects: 2 }); both('名詞指出來的，只放一個', [people, done, on, acc, mine, ...wr('acc'), ...go(drop)], false, { subjects: 1 })
   // 全部放進來，其中一個不知道存的是哪一筆
@@ -4324,8 +4324,8 @@ const free = { size: undefined, only: undefined, subjects: undefined, wide: unde
   tn('D585 環境事件看的是別的車', [van, voted, gate, ...one('vote', ['van'], ['voted'], null, { voted: L(true) }), evCond('gate', 'open', N('voted')), claim({ kind: 'invariant', for: ['van'], assert: any({ state: { lifecycleId: 'gate' }, in: ['shut'] }, N('voted')) })], { v: 'fails', len: 2 }, free)
   // 別的帳號先挑走 q，這一個就挑不到了
   const z = noun('z', T), q = noun('q', T), name = noun('name', opt(T), { initial: null, ...pa }), pre = v => o('isPresent', N(v)), pickA = [acc, z, q, name, ...one('pick', ['acc'], ['name'], not(pre('name')), { name: N('z') }, fr('z'))]
-  const got = claim({ kind: 'recoverability', for: ['acc', 'q'], when: not(pre('name')), assert: all(pre('name'), eq(N('name'), N('q'))) }), ab = pickA.map(b => b === acc ? noun('acc', E('a', 'b')) : b)
-  tn('D585 別的帳號先挑走 q', [...ab, got], { v: 'fails', len: 1 }, free) // 帳號只有 a、b，全部放進來，沒有限定
+  const got = claim({ kind: 'recoverability', for: ['acc', 'q'], when: all(not(pre('name')), not(eq(N('q'), L('a'))), not(eq(N('q'), L('b')))), assert: all(pre('name'), eq(N('name'), N('q'))) }), ab = pickA.map(b => b === acc ? noun('acc', E('a', 'b')) : b)
+  tn('D585 別的帳號先挑走 q', [...ab, got], { v: 'fails', len: 1 }, free) // 帳號只有 a、b，全部放進來，沒有限定。q 是帳號的名字時本來就挑不到（D587 (1)），所以排除
   tn('D585 只有一個帳號，沒有人會先挑走', [...pickA.map(b => b === acc ? noun('acc', E('a')) : b), got], 'holds', free)
   tn('D585 別的帳號先挑走 q，帳號有無限多個', [...pickA, got], 'unfinished', { ...free, subjects: 2 }) // 「沒有路」的反例有個數的限定，不確定
   tn('D585 挑到什麼都好，別的帳號沒有差別', [...pickA, claim({ kind: 'recoverability', for: ['acc'], when: not(pre('name')), assert: pre('name') })], 'holds', free)
@@ -4413,6 +4413,95 @@ const free = { size: undefined, only: undefined, subjects: undefined, wide: unde
   tn('D586 整份清單比，一直不相等', [...same(eq(N('a'), N('b'))), inv], { v: 'fails', len: 2 }, free)
   tn('D586 整份清單比，走得到相等', [...same(eq(N('a'), N('b'))), can], { v: 'holds', len: 2 }, free)
   tn('D586 整份清單比，寫在 if 裡', [...same(eq({ op: 'if', condition: N('bad'), then: N('b'), else: N('a') }, N('b'))), can], { v: 'holds', len: 2 }, free)
+}
+
+// ═══ D587：照文件重做時文字有兩種讀法或漏寫的地方（17 章 §1.1、§5.1）═══
+{
+  const sys = { per: 'system' }, fr = n => ({ choices: [{ noun: n, fresh: true }] }), inv = assert => claim({ kind: 'invariant', assert }), V = v => ({ literal: { type: 'enum', value: v } }), pre = n => o('isPresent', N(n))
+  const one = (k, ps, ch, c, e, x) => [op(k, ps, ok(ch, x), no()), ...(c ? [cond(k, c)] : []), eff(k, e)], limit = (name, a, what, want) => { if (a) check(`${name}：限定`, a.limits.includes(what) === want, a.limits) }
+  const isIn = (l, v) => has(l, 'id', v), ls = (k, Id) => noun(k, list('id', { id: Id }), { initial: [], ...sys })
+
+  // (11) n 最多 100：存進去的值是從哪裡來的都要試到 101。q 可以是 101，存進去就不合型別
+  const n = noun('n', int(0, 100), { initial: '0', ...sys }), m = x => noun('m', int(0), { ...sys, ...x }), low = inv(o('gte', N('n'), L(0))), copy = one('b', [], ['n'], null, { n: N('m') }), q = t => noun('q', t), z = noun('z', T)
+  for (const [how, x] of [['fixed', { outside: 'fixed' }], ['free', { outside: 'free' }], ['沒寫起始值', {}]]) tn(`D587 存進 n 的是 ${how} 的 m`, [n, m(x), ...copy, low], 'unfinished', free)
+  const setM = [m({ initial: '0' }), ...one('a', ['q'], ['m'], null, { m: N('q') })]
+  tn('D587 q 先存進 m 再存進 n', [n, q(int(0)), ...setM, ...copy, low], 'unfinished', free)
+  tn('D587 q 最多 100，先存進 m 再存進 n', [n, q(int(0, 100)), ...setM, ...copy, low], 'holds', free)
+  const plus1 = one('b', [], ['n'], null, { n: o('add', N('m'), L(1)) })
+  tn('D587 存進 n 的是 m + 1', [n, q(int(0, 100)), ...setM, ...plus1, low], 'unfinished', free)
+  tn('D587 存進 n 的是 m + 1，q 沒有上限', [n, q(int(0)), ...setM, ...plus1, low], 'unfinished', free)
+  tn('D587 存進 n 的是 m + 1，q 最多 99', [n, q(int(0, 99)), ...setM, ...plus1, low], 'holds', free)
+  const k3 = [noun('k', int(0), { initial: '0', ...sys }), ...one('c', [], ['k'], null, { k: N('m') }), ...one('b', [], ['n'], null, { n: N('k') })]
+  tn('D587 q 經過 m、k 存進 n', [n, q(int(0)), ...setM, ...k3, low], 'unfinished', free)
+  const nums = noun('nums', list('id', { id: T, v: int(0) }), { initial: [], ...sys }), put = one('put', ['q'], ['nums'], null, { nums: add({ id: N('z'), v: N('q') }) }, fr('z')), total = one('b', [], ['n'], null, { n: { op: 'sum', list: 'nums', as: 'r', of: F('v') } })
+  tn('D587 q 先存進清單再加總', [n, z, q(int(0)), nums, ...put, ...total, low], 'unfinished', free)
+  tn('D587 下限也一樣', [n, noun('q', int(undefined, 100)), noun('m', int(undefined, 100), { initial: '0', ...sys }), ...one('a', ['q'], ['m'], null, { m: N('q') }), ...copy, low], 'unfinished', free)
+
+  // §1.1：文字的 fresh 只避開清單的識別欄位，和跟它有關的名詞、欄位。title 沒有人碰，和 last 沒有關係，每一個 w 都挑得到
+  const w = noun('w', T), last = noun('last', T, { initial: 'cd', ...sys }), pick = one('pick', [], ['last'], null, { last: N('z') }, fr('z')), every = claim({ kind: 'reachability', for: ['w'], assert: eq(N('last'), N('w')) })
+  tn('D587 沒有關係的起始值挑得到', [z, w, last, noun('title', T, { initial: 'mm', ...sys }), ...pick, every], 'holds', free)
+  tn('D587 title 也由 z 存進去，起始值就挑不到', [z, w, last, noun('title', T, { initial: 'mm', ...sys }), ...pick, ...one('ren', [], ['title'], null, { title: N('z') }, fr('z')), every], 'fails', free)
+  tn('D587 清單裡不是識別欄位的起始值挑得到', [z, w, last, noun('notes', list('id', { id: T, t: T }), { initial: [{ id: 'aa', t: 'mm' }], ...sys }), ...pick, claim({ kind: 'reachability', for: ['w'], assert: any(eq(N('w'), L('aa')), eq(N('last'), N('w'))) })], 'holds', free)
+  // 現在的值也一樣：set 把 p 存進 title，p 剛好是 w 時，pick 還是挑得到 w
+  const lastO = noun('last', opt(T), { initial: null, ...sys }), once = one('pick', [], ['last'], not(pre('last')), { last: N('z') }, fr('z')), titleO = noun('title', opt(T), { initial: null, ...sys })
+  tn('D587 沒有關係的名詞現在的值挑得到', [z, w, noun('p', T), lastO, titleO, ...once, ...one('set', ['p'], ['title'], not(pre('title')), { title: N('p') }), claim({ kind: 'recoverability', for: ['w'], when: all(pre('title'), not(pre('last'))), assert: all(pre('last'), eq(N('last'), N('w'))) })], 'holds', free)
+
+  // (1) 照字面比：帳號 a 用 fresh 挑名字，不會挑到 a，不管帳號是哪一種型別
+  const acc = t => [noun('acc', t), noun('q', T), z, noun('name', opt(T), { initial: null, per: { noun: 'acc' } }), ...one('pick', ['acc'], ['name'], not(pre('name')), { name: N('z') }, fr('z'))], got = claim({ kind: 'reachability', for: ['acc', 'q'], assert: all(pre('name'), eq(N('name'), N('q'))) })
+  tn('D587 帳號是 enum，名字挑不到自己', [...acc(E('a', 'b')), got], 'fails', free)
+  tn('D587 帳號是 [ab]，名字挑不到自己', [...acc({ type: 'text', pattern: '[ab]' }), got], 'fails', free)
+  tn('D587 帳號是 [a-z]+，名字挑不到自己', [...acc({ type: 'text', pattern: '[a-z]+' }), got], 'fails', free)
+  tn('D587 清單的識別欄位是 enum，起始值挑不到', [z, w, lastO, noun('codes', list('id', { id: E('a', 'b') }), { initial: [{ id: 'a' }], ...sys }), ...once, claim({ kind: 'reachability', for: ['w'], assert: all(pre('last'), eq(N('last'), N('w'))) })], 'fails', free)
+  // 每次呼叫都可以換一個 p，其實走得到；p 有 17,576 種，試不完，是沒有查完
+  const code = [z, w, noun('p', { type: 'text', pattern: '[a-z]{3}' }), lastO, ...one('pick', ['p'], ['last'], all(not(pre('last')), not(eq(N('p'), L('abc')))), { last: N('z') }, fr('z')), claim({ kind: 'reachability', for: ['w'], assert: all(pre('last'), eq(N('last'), N('w'))) })]
+  tn('D587 值有限卻試不完', code, 'unfinished', free)
+
+  // (2) 主體的個數也看 when：每輛車讓 cnt 加一。放 3 輛時最多到 3，少放一輛時沒有剛好到過 3
+  const van = noun('van', T), cnt = noun('cnt', int(0), { initial: '0', ...sys }), done = noun('done', B, { initial: false, per: { noun: 'van' } }), bad = noun('bad', B, { initial: false, ...sys }), go = one('go', ['van'], ['cnt', 'done'], not(N('done')), { cnt: o('add', N('cnt'), L(1)), done: L(true) })
+  tn('D587 主體個數的門檻也看 when', [van, cnt, done, bad, ...go, claim({ kind: 'recoverability', when: any(o('gte', N('cnt'), L(3)), eq(N('cnt'), L(1))), assert: not(N('bad')) })], 'unfinished', { ...free, subjects: 3 })
+  tn('D587 主體個數的門檻也看 after', [van, cnt, done, bad, ...go, claim({ kind: 'absence', after: any(o('gte', N('cnt'), L(3)), eq(N('cnt'), L(1))), never: N('bad') })], 'unfinished', { ...free, subjects: 3 })
+
+  // (4) 一步被 l 擋、另一步被 l 和 m 擋：併成一組，一起放大就做得到 stick，做完回不去
+  const Id = E('A', 'B', 'C'), x = noun('x', Id), g = noun('g', B, { initial: false, ...sys }), ab = l => all(isIn(l, V('A')), isIn(l, V('B')), not(isIn(l, V('C')))), c = { id: V('C') }
+  const fill = (l, most) => [ls(l, Id), ...one(`put_${l}`, ['x'], [l], all(not(isIn(l, N('x'))), ...(most ? [not(eq(N('x'), V('C')))] : [])), { [l]: add({ id: N('x') }) })], stick = (...ks) => one('stick', [], ['g', ...ks], all(...ks.map(ab)), { g: L(true), ...Object.fromEntries(ks.map(k => [k, add(c)])) })
+  tn('D587 包含在另一組裡的限定併成一組', [x, g, ...fill('l'), ...fill('m', true), ...stick('l', 'm'), claim({ kind: 'recoverability', assert: not(N('g')) })], { v: 'fails', len: 5 }, free)
+
+  // (5) 拿來比過大小的 fresh 整數照數字試，試的值用完是沒有查完的原因，不是操作被限定擋下來
+  const f = noun('f', int(0)), num = noun('num', int(0), { initial: '0', ...sys })
+  { const a = tn('D587 fresh 試的值用完', [f, num, ...one('next', [], ['num'], null, { num: N('f') }, fr('f')), inv(o('gte', N('num'), L(0)))], 'unfinished', free); if (a) { check('D587 fresh 試的值用完：原因', /fresh_not_exhausted/.test(a.reason), a.reason); check('D587 fresh 試的值用完：沒有擋下操作', !a.held, a.held) } }
+
+  // (7) 整數的編號：看不到的 burn 先占住 5000，pick 就挑不到
+  const i = noun('i', int(1)), lastI = noun('last', opt(int(1)), { initial: null, ...sys }), pickI = one('pick', [], ['last'], not(pre('last')), { last: N('i') }, fr('i')), to = claim({ kind: 'recoverability', when: not(pre('last')), assert: all(pre('last'), eq(N('last'), L(5000))) }), p = noun('p', int(1)), far = init => noun('far', list('id', { id: int(1) }), { ...init, ...sys })
+  limit('D587 沒有別的操作占住整數', tn('D587 沒有別的操作占住整數', [i, lastI, ...pickI, to], 'holds', free), 'ids', false)
+  limit('D587 看不到的操作占住整數', tn('D587 看不到的操作占住整數', [i, p, lastI, ...pickI, far({ initial: [] }), ...one('burn', ['p'], ['far'], not(isIn('far', N('p'))), { far: add({ id: N('p') }) }), to], 'holds', free), 'ids', true)
+  // (6) 寫進單一名詞不算用掉
+  limit('D587 存進單一名詞不算占住', tn('D587 存進單一名詞不算占住', [i, p, lastI, ...pickI, noun('memo', int(1), { initial: '1', ...sys }), ...one('note', ['p'], ['memo'], null, { memo: N('p') }), to], 'holds', free), 'ids', false)
+
+  // (8) 放大一次不夠，擋住的清單繼續一次加一筆：放 4 筆才看得到（17 章 §5.1 的例子，m 換成筆數）
+  const a = noun('a', int(), { initial: '0', ...sys }), safe = noun('safe', B, { initial: true, ...sys }), rows = noun('rows', list('id', { id: T }), { initial: [], ...sys }), row = add({ id: N('z') })
+  tn('D587 放大一次不夠，繼續加', [a, safe, z, rows, ...one('more', [], ['rows'], null, { rows: row }, fr('z')), ...one('off', [], ['safe'], not(some('rows')), { safe: L(false) }), ...one('inc', [], ['rows', 'a'], any(all(N('safe'), o('lte', N('a'), L(0))), all(not(N('safe')), eq(count('rows'), L(3)))), { rows: row, a: o('add', N('a'), L(1)) }, fr('z')), inv(any(N('safe'), o('lte', N('a'), L(0))))], 'fails', free)
+
+  // (9) k 是 false 時前提成立過，不能代表 k 是 true 時也看過：那時要做 stick，放 2 筆被擋
+  const good = noun('good', B, { initial: true, ...sys })
+  for (const [how, y] of [['fixed', { outside: 'fixed' }], ['沒寫起始值', {}]]) {
+    const b = [x, g, good, noun('k', B, { ...y, ...sys }), ...fill('l', true), ...stick('l')]
+    tn(`D587 ${how} 的 k 各自看，when`, [...b, claim({ kind: 'recoverability', when: any(not(N('k')), N('g')), assert: N('good') })], 'unfinished', { ...free, size: 2 })
+    tn(`D587 ${how} 的 k 各自看，after`, [...b, claim({ kind: 'absence', after: any(not(N('k')), N('g')), never: not(N('good')) })], 'unfinished', { ...free, size: 2 })
+    tn(`D587 ${how} 的 k 各自看，放得下`, [...b, claim({ kind: 'recoverability', when: any(not(N('k')), N('g')), assert: N('good') })], 'holds', { ...free, size: 3 })
+  }
+
+  // (10) 被擋的一步做完，主張變成不知道
+  const ext = noun('ext', B, { definedBy: { external: true } })
+  tn('D587 被擋的一步做完，主張不知道', [x, g, ext, ...fill('l', true), ...stick('l'), inv(any(not(N('g')), N('ext')))], 'unfinished', free)
+  tn('D587 被擋的一步做完，never 不知道', [x, g, ext, ...fill('l', true), ...stick('l'), claim({ kind: 'absence', after: some('l'), never: all(N('g'), N('ext')) })], 'unfinished', free)
+
+  // (3) 放大之後只有可能的反例：沒有查完
+  tn('D587 放大之後只有可能的反例', [x, g, ext, ...fill('l', true), ...stick('l'), cond('stick', N('ext')), inv(not(N('g')))], 'unfinished', free)
+
+  // D586 (2)：被擋的一步做完 until 就成立，也算可能成立過。放 2 筆時「滿 3 筆」沒有剛好碰到；「滿 100 筆」連被擋的一步也不會成立，不用看
+  const till = v => [x, g, ...fill('l'), claim({ kind: 'absence', after: some('l'), never: N('g'), until: o('gte', count('l'), L(v)) })]
+  tn('D586 被擋的一步做完 until 就成立', till(3), 'unfinished', { ...free, size: 2 })
+  tn('D586 until 滿 100 筆，被擋的一步也不會成立', till(100), 'holds', { ...free, size: 2 })
 }
 
 // ═══ 名字多準備 2 個有沒有差（和多準備 0、1 個比）═══

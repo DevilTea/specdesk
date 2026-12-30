@@ -469,7 +469,8 @@ function genRefs(seed) {
   // 會改到那份清單的操作，一路往上算（條件和存進去的讀到的，由誰改）：D571 (1)、(2)。差一步就翻面的當成沒有碰到：(3)
   const above = l => { const on = new Set([l]), mine = q => q.sets.some(y => on.has(y.n)) || (q.ev && on.has('c')); for (let n = -1; n !== on.size;) { n = on.size; for (const q of rel) if (mine(q)) for (const k of [...q.guard?.rd ?? [], ...q.sets.flatMap(y => on.has(y.n) ? y.rd : []), ...(q.ev ? ['c'] : [])]) if (!P0.has(k)) on.add(k) } return blocks.filter(x => mine(x.q)) }
   const stops = new Map(cnts.map(c => [c, above(c.l)])), flip = c => stops.get(c).some(x => x.lost || c.is(x.e) !== c.is(x.n))
-  const short = cnts.some(c => (flip(c) || stops.get(c).length) && (flip(c) || !all.some(z => c.met(z.e) && !stops.get(c).some(x => key({ ...x.e, act: null }) === key({ ...z.e, act: null })) && z.e[c.l].length + (Math.max(0, ...[...rel].flatMap(q => q.sets.filter(y => y.n === c.l).map(y => y.adds)))) <= cap[c.l])))
+  const lack = (c, turn) => (turn || stops.get(c).length) && (turn || !all.some(z => c.met(z.e) && !stops.get(c).some(x => key({ ...x.e, act: null }) === key({ ...z.e, act: null })) && z.e[c.l].length + (Math.max(0, ...[...rel].flatMap(q => q.sets.filter(y => y.n === c.l).map(y => y.adds)))) <= cap[c.l]))
+  const short = cnts.some(c => lack(c, flip(c))), eased = short && !cnts.some(c => lack(c, false)) // eased：只因為差一步就翻面。放大重走之後可以說成立（D584 (1)），這裡沒有另外算，不比
   const grow = (from, ok) => { const s = new Set(from), t = [...s]; while (t.length) for (const y of ok(t.pop())) if (!s.has(y)) { s.add(y); t.push(y) } return s }
   let want
   if (kind === 'invariant') want = all.some(z => z.sure && val(z, 'assert') === false) ? 'fails' : broken || short || all.some(z => val(z, 'assert') !== true) ? 'unfinished' : 'holds'
@@ -496,6 +497,7 @@ function genRefs(seed) {
     const no = loop(z => val(z, 'assert') === false, s => s), may = loop(z => val(z, 'assert') !== true, () => true)
     want = all.some(z => z.sure && val(z, 'when') === true && no.has(z)) ? 'fails' : broken || short || all.some(z => val(z, 'when') !== false && may.has(z)) ? 'unfinished' : 'holds'
   }
+  if (eased && want === 'unfinished') want = null
   return { b, timed: false, kind, want, r: { size: { L: cap.L, M: cap.M }, maxStates: 5000 }, seenForms: true }
 }
 // 換寫法：每一個布林的子運算式都搬成一個 Predicate 再引用；反過來把引用都展開。兩種結論和限定都要相同
@@ -849,6 +851,7 @@ let shut = 0 // 說成立、其實有反例，可是反例要用到從來沒做�
 const stillFails = (b, never) => { const c = b.filter(x => !(x.kind === 'operation' && never.includes(x.data.key)) && !(x.data.anchors ?? []).some(a => never.includes(a.operationId))); return [1, 6].some(size => plain(c, { size, most: 1500, lim: 25 }).fails) }
 let grown = 0 // 照給的筆數沒有反例，多放一筆找到了（重放過）
 let fewText = 0
+let past = 0 // 被限定擋下來的一步做完，主張就不成立或不知道
 let pre = 0 // 前提的門檻碰不到，或前提一次都沒有成立過，所以沒有查完
 const idStats = { listed: [0, 0], not: [0, 0] }
 const rep = (seed, msg, x) => { bad++; console.log(`種子 ${seed}：${msg}`, JSON.stringify(x)?.slice(0, 700)) }
@@ -938,7 +941,8 @@ for (let i = 0; i < count && Date.now() - t00 < budgetMs; i++) {
     if (k === '相反' || (k !== '相同' && process.env.SPLIT)) rep(seed, `合成的是 ${a.verdict}，拆開是 ${z.verdict}（${kind}）`, [a.reason, z.reason])
   }
   if (want === 'holds' && a.verdict === 'unfinished' && b.some(x => x.data.type?.type === 'text') && /只試了幾個/.test(a.reason)) { fewText++; continue } // 文字的 want 沒有算 D566，對的規格也可能被擋（§5.1）
-  if (['recoverability', 'absence', 'eventually'].includes(kind) && want === 'holds' && /^碰不到門檻/.test(a.reason)) { pre++; continue } // want 沒有算 when、after、until 的門檻，和前提一次都沒有確定成立的（D586 (2)(3)）
+  if (['recoverability', 'absence', 'eventually'].includes(kind) && want === 'holds' && /^碰不到門檻：when、after 一次都沒有|（(when|after|until|、)+ 的比較）/.test(a.reason)) { pre++; continue } // want 沒有算 when、after、until 的門檻，和前提一次都沒有確定成立的（D586 (2)(3)）
+  if (['invariant', 'absence'].includes(kind) && want === 'holds' && /擋下來的一步做完，主張就不成立或不知道/.test(a.reason)) { past++; continue } // want 沒有看被擋的那一步做完會怎樣（D584 (1)、D587 (10)）
   if (loose && want === 'holds' && /^上限給得太小/.test(a.reason)) continue // 和另一個會變的數比，這裡沒有算最低要多少
   if (want === 'holds' && a.verdict === 'fails' && own.size && Object.entries(a.chosen?.size ?? {}).some(([k, n]) => n > own.size[k])) { grown++; continue } // 操作的條件要的筆數放不下，多放一筆再問（§5.1）
   if (want && a.complete !== false && a.verdict !== want) rep(seed, `照文字另外算是 ${want}，驗算是 ${a.verdict}（${kind}）`, [a.reason, own])
@@ -986,6 +990,7 @@ console.log('文字換寫法比過', swaps, '次，列出「當成用不完」�
 console.log('引用 Predicate 換寫法比過', refs, '次', Object.keys(wants).length ? `；另外算的 ${JSON.stringify(wants)}` : '')
 if (filled + unfilled) console.log('沒寫的 effect 每一種補法都比過', filled, '份，比不了', unfilled)
 if (grown) console.log('照給的筆數沒有反例，多放一筆找到的', grown, '份')
+if (past) console.log('被擋的一步做完就不成立或不知道、所以沒有查完的', past, '份')
 if (pre) console.log('前提碰不到、所以沒有查完的', pre, '份')
 if (fewText) console.log('文字：對的規格因為只試了幾個值而沒有查完', fewText, '份')
 if (Object.keys(vals).length) console.log('驗算自己決定的值、上限', JSON.stringify(vals))
