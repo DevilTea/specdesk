@@ -906,6 +906,61 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		await expectKept(h2, at.join(', '))
 	}, HEAVY_SERVER_SUITE_TIMEOUT_MS * 2)
 
+	it.each([false, true])('does not take the content for missing when the server died after moving it and before noting that: salvage/ is gone as well: %s (D208, 23 §6)', async (gone) => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: '搬開了還沒記' }, h.admin)
+		await backedUp(h, opened.id)
+		const lose = await losses['no backup, the clone is gone'].prepare(h, opened.id)
+		const path = join(h.layout.root, 'rebuilding', `${opened.id}.json`)
+		const h2 = await dieWhileRebuilding(h, opened.id, ['moved'], lose, async () => {
+			const journal = JSON.parse(readFileSync(path, 'utf8')) as { moved?: boolean }
+			expect(journal.moved).toBe(true)
+			writeFileSync(path, JSON.stringify({ ...journal, moved: false }))
+			if (gone) await rm(join(h.layout.root, 'salvage'), { recursive: true })
+		})
+		await expectRecovered(h2, opened.id, gone)
+	}, HEAVY_SERVER_SUITE_TIMEOUT_MS * 2)
+
+	it.skipIf(process.getuid?.() === 0).each([false, true])('builds nothing when it cannot note that the content was moved, and starts over later: salvage/ is gone by then: %s (D208, 23 §6)', async (gone) => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: '記不下已搬開' }, h.admin)
+		await backedUp(h, opened.id)
+		const lose = await losses['no backup, the clone is gone'].prepare(h, opened.id)
+		await h.close()
+		await lose()
+		const journals = join(h.layout.root, 'rebuilding')
+		let refused = 0
+		const stuck = await reopen(h, { onRebuildStep: async (_id, step) => {
+			if (step !== 'marked') return
+			refused++
+			await chmod(journals, 0o555)
+		} })
+		try { await quietly(async () => { await stuck.fetcher.fetchNow(h.projectId) }) }
+		finally { await chmod(journals, 0o755) }
+		expect(refused).toBeGreaterThan(0)
+		expect(JSON.parse(readFileSync(join(journals, `${opened.id}.json`), 'utf8'))).toMatchObject({ moved: false })
+		expect(existsSync(join(h.layout.worktrees, opened.id))).toBe(false)
+		expect((await stuck.service.get(h.projectId, opened.id, h.admin)).available).toBe(false)
+		await stuck.close()
+		if (gone) await rm(join(h.layout.root, 'salvage'), { recursive: true })
+		const h2 = await reopen(h)
+		await quietly(async () => { for (let n = 0; n < 2; n++) await h2.fetcher.fetchNow(h.projectId) })
+		await expectRecovered(h2, opened.id, gone)
+	}, HEAVY_SERVER_SUITE_TIMEOUT_MS * 2)
+
+	/** 搬開的還在就完整接回；不見了就標丟失，變更集照樣能用。 */
+	async function expectRecovered(h: Awaited<ReturnType<typeof harness>>, id: string, gone: boolean) {
+		if (!gone) {
+			await expectSafe(h, id, 'salvage/ is still there', false)
+			await expectKept(h, 'salvage/ is still there')
+			return
+		}
+		const found = await h.service.get(h.projectId, id, h.admin)
+		expect(found.available).toBe(true)
+		expect(found.contentLostAt).not.toBeNull()
+		expect(await reasonsOf(h)).toHaveLength(1)
+	}
+
 	it('finishes a rebuild whose refs were only partly created, without rebuilding it again (D208)', async () => {
 		const h = await harness()
 		const opened = await h.service.open(h.projectId, { title: '只建了一部分' }, h.admin)
