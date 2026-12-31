@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { all, any, claimSpace, does, FALSE, flag, happens, n, not, number, NUMBER, SYSTEM, TRUE } from './support/state-claim'
-import { cmp, effect, failure, field, int, type Json, lamp, lit, noun, operation, outcome, rule, TEXT, yes } from './support/state-model'
+import { cmp, effect, failure, field, int, type Json, lamp, lit, noun, operation, outcome, predicated, rule, TEXT, yes } from './support/state-model'
 
 // 文字有兩種讀法、漏寫的地方（17 §1.1、§5.1〔共識：D587〕）：選不會說錯的那一種。答案照 D587 手推。
 
@@ -254,6 +254,158 @@ describe('指定了某個值的 `invariant`、`absence`，有關的名詞也要�
 		const space = await claimSpace(cleanup, [noun('z', TEXT), stored('last', TEXT, 'cd'), stored('other', TEXT, 'cd'), ...pick(), ...does('move', { other: n('last') }), ...TIE], { c: { kind: 'invariant', assert: cmp('eq', n('last'), lit('text', 'cd')) } })
 		expect(space.names(space.relevant('c').nouns.keys())).not.toContain('other')
 		expect(space.ask()).toMatch(/^fails pick/u)
+	})
+})
+
+describe('和整數的 `fresh` 有關的名詞是小數：5.0 就是 5（D587 (13)）', () => {
+	const DECIMAL: Json = { type: 'decimal', scale: 1 }
+	const FIVE = cmp('eq', n('last'), int(5))
+	const HIT = yes(n('hit'))
+	const claims = {
+		never: { kind: 'invariant', assert: not(FIVE) }, after: { kind: 'absence', after: happens('pick', 'done'), never: FIVE },
+		reach: { kind: 'reachability', assert: FIVE }, back: { kind: 'recoverability', when: cmp('eq', n('last'), int(77)), assert: FIVE },
+	}
+	/** `tie` 和主張無關，`first` 是挑之前要先做的。 */
+	const spec = (other: SemanticOperation, equal: Json, first: readonly SemanticOperation[] = []) => [
+		noun('z', NUMBER), number('last', 77), other, flag('hit'), flag('tied'), ...first,
+		...does('pick', { last: n('z') }, { extra: fresh('z'), ...(first.length > 0 ? { when: HIT } : {}) }), ...does('tie', { tied: TRUE }, { when: equal }),
+	]
+	const other = (start: string, extra: Json = {}) => noun('other', DECIMAL, { ...SYSTEM, initial: start, ...extra })
+	const list = (...values: readonly string[]) => stored('list', { type: 'list', fields: [field('x', DECIMAL)] }, values.map(x => ({ x })))
+	const SAME = cmp('eq', n('last'), n('other'))
+	const LISTED: Json = { op: 'exists', list: 'list', as: 'r', holds: cmp('eq', { field: 'x', of: 'r' }, n('last')) }
+	const lay = (set: Json, params: readonly string[] = []) => does('lay', { ...set, hit: TRUE }, { params, when: not(HIT) })
+	const add = (value: string): Json => ({ list: { edit: { add: [{ record: { x: lit('decimal', value) } }] } } })
+
+	it.each<readonly [string, (value: string) => readonly SemanticOperation[]]>([
+		['一直不變', value => spec(other(value), SAME)],
+		['挑之前先存進去', value => spec(other('1.5'), SAME, lay({ other: lit('decimal', value) }))],
+		['清單的欄位', value => spec(list(value), LISTED)],
+		['挑之前先放進清單', value => spec(list(), LISTED, lay(add(value)))],
+	])('%s：是 5.0 時挑不到 5，是 5.5 時照樣挑得到', async (_, at) => {
+		const held = await claimSpace(cleanup, at('5.0'), claims)
+		for (const key of ['never', 'after']) expect(held.ask(key)).toMatch(/^holds|^undecided /u)
+		for (const key of ['reach', 'back']) expect(held.ask(key)).toMatch(/^fails|^undecided /u)
+		const free = await claimSpace(cleanup, at('5.5'), claims)
+		for (const key of ['never', 'after']) expect(free.ask(key)).toMatch(/^fails .*pick\(z=5\)/u)
+		expect(free.ask('reach')).toMatch(/^holds/u)
+	})
+
+	it('隔著小數連到的整數也算', async () => {
+		const space = await claimSpace(cleanup, [...spec(other('5.5'), SAME), number('far', 5), ...does('join', { tied: TRUE }, { when: cmp('eq', n('far'), n('other')) })], claims)
+		expect(space.ask('never')).toMatch(/^holds|^undecided /u)
+		expect(space.ask('reach')).toMatch(/^fails|^undecided /u)
+	})
+
+	it('存的是參數或 `fixed`：要試到剛好一樣，照數字處理', async () => {
+		const given = await claimSpace(cleanup, [noun('p', DECIMAL), noun('q', NUMBER), ...spec(other('1.5'), SAME, lay({ other: n('p') }, ['p']))], {
+			after: { kind: 'absence', for: ['q'], after: happens('lay', 'done', { p: n('q') }), never: all(cmp('eq', n('last'), n('q')), not(cmp('eq', n('q'), int(77)))) },
+			back: { kind: 'recoverability', for: ['q'], when: all(HIT, cmp('eq', n('last'), int(77))), assert: cmp('eq', n('last'), n('q')) },
+		})
+		expect(given.ask('after')).toMatch(/^holds|^undecided /u)
+		expect(given.ask('back')).toMatch(/^fails|^undecided /u)
+		const still = await claimSpace(cleanup, spec(noun('other', DECIMAL, { ...SYSTEM, outside: 'fixed' }), SAME), claims)
+		expect(still.ask('back')).toMatch(/^fails|^undecided /u)
+		// 有不是 5 的起點，不能說永遠挑不到。
+		expect(still.ask('never')).toMatch(/^fails|^undecided /u)
+	})
+})
+
+describe('有關的名詞現在的值看不到，或不知道是什麼（D587 (13)、§1.5）', () => {
+	const DECIMAL: Json = { type: 'decimal', scale: 1 }
+	const FIVE = cmp('eq', n('last'), int(5))
+	const HIT = yes(n('hit'))
+	const PER: Json = { per: { nounId: 'tmp:acc' } }
+	const claims = { never: { kind: 'invariant', assert: not(FIVE) }, reach: { kind: 'reachability', assert: FIVE } }
+	const SAME = cmp('eq', n('last'), n('other'))
+	/** `lay` 之後才能挑；`tie` 和主張無關。 */
+	const spec = (first: readonly SemanticOperation[], equal: Json, params: readonly string[] = []) => [
+		noun('z', NUMBER), noun('acc', TEXT), number('last', 77), flag('hit'), flag('tied'), ...first,
+		...does('pick', { last: n('z') }, { when: HIT, extra: fresh('z') }), ...does('tie', { tied: TRUE }, { when: equal, params }),
+	]
+	/** `changes` 列了、沒有寫 `effect` 的，之後不知道是什麼。 */
+	const bare = (changes: readonly string[], params: readonly string[] = []) => [operation('lay', [failure('no'), outcome('done', { changes: [...changes, 'hit'] })], params), effect('tmp:le', 'lay', 'done', { hit: TRUE })]
+	const blocked = async (operations: readonly SemanticOperation[]) => {
+		const space = await claimSpace(cleanup, operations, claims)
+		expect(space.ask('never')).toMatch(/^holds|^undecided /u)
+		expect(space.ask('reach')).toMatch(/^fails|^undecided /u)
+	}
+	const free = async (operations: readonly SemanticOperation[]) => {
+		const space = await claimSpace(cleanup, operations, claims)
+		expect(space.ask('never')).toMatch(/^fails .*pick\(z=5\)/u)
+		expect(space.ask('reach')).toMatch(/^holds/u)
+	}
+	const NUMBERS: readonly (readonly [string, Json, (value: number) => Json, string])[] = [
+		['整數', NUMBER, int, '1'], ['小數', DECIMAL, value => lit('decimal', `${value}.0`), '1.5'],
+	]
+
+	it.each(NUMBERS)('%s每個主體一份：別的主體存了 5 就挑不到，存 6 照樣挑得到', async (_, type, at, start) => {
+		const each = (value: number) => spec([noun('other', type, { ...PER, initial: start }), ...does('lay', { other: at(value), hit: TRUE }, { params: ['acc'], when: not(HIT) })], SAME, ['acc'])
+		await blocked(each(5))
+		await free(each(6))
+		const listed = (value: number) => spec([
+			noun('rows', { type: 'list', fields: [field('x', type)] }, { ...PER, initial: [] }),
+			...does('lay', { rows: { edit: { add: [{ record: { x: at(value) } }] } }, hit: TRUE }, { params: ['acc'], when: not(HIT) }),
+		], { op: 'exists', list: 'rows', as: 'r', holds: cmp('eq', { field: 'x', of: 'r' }, n('last')) }, ['acc'])
+		await blocked(listed(5))
+		await free(listed(6))
+	})
+
+	it.each(NUMBERS)('%s沒有寫改成什麼：可能剛好是 5', async (_, type, at, start) => {
+		const other = noun('other', type, { ...SYSTEM, initial: start })
+		await blocked(spec([other, ...bare(['other'])], SAME))
+		await blocked(spec([noun('other', type, { ...PER, initial: start }), ...bare(['other'], ['acc'])], SAME, ['acc']))
+		await free(spec([other, ...bare([]), ...does('set', { other: at(6) })], SAME))
+	})
+
+	it.each(NUMBERS)('%s的清單整份不知道，或其中一個欄位不知道', async (_, type) => {
+		const rows = noun('rows', { type: 'list', fields: [field('x', type)] }, { ...SYSTEM, initial: [] })
+		const has: Json = { op: 'exists', list: 'rows', as: 'r', holds: cmp('eq', { field: 'x', of: 'r' }, n('last')) }
+		await blocked(spec([rows, ...bare(['rows'])], has))
+		await blocked(spec([rows, noun('w', type, SYSTEM), ...does('lay', { rows: { edit: { add: [{ record: { x: n('w') } }] } }, hit: TRUE }, { when: not(HIT) })], has))
+	})
+
+	it('換成 `whenUnavailable` 的結果、沒有寫改成什麼', async () => {
+		await blocked(spec([
+			number('other', 1), lamp('lampe'),
+			operation('lay', [failure('lost', { changes: ['other', 'hit'] }), outcome('done', { events: [{ lifecycleId: 'tmp:lampe', event: 'turnOn', whenUnavailable: 'lost' }] })]),
+			effect('tmp:le', 'lay', 'lost', { hit: TRUE }),
+		], SAME))
+	})
+
+	it('識別欄位的清單不知道有哪些：沒有和 `last` 比也要避開', async () => {
+		const codes = noun('codes', { type: 'list', fields: [field('id', NUMBER)], identity: 'id' }, { ...SYSTEM, initial: [] })
+		const space = await claimSpace(cleanup, spec([codes, ...bare(['codes'])], HIT), claims)
+		expect(space.ask('never')).toMatch(/^holds|^undecided /u)
+		// 走得到的照原本的規則列成限定（§5.3，D585 (7)）。
+		expect(space.ask('reach')).toMatch(/^holds|^undecided /u)
+		expect(space.limits('reach')).toContain('names_apart')
+		await free(spec([codes, ...bare([]), operation('lose', [outcome('done', { changes: ['codes'] })])], HIT))
+	})
+
+	it.each(NUMBERS)('%s是選填、現在沒有值：確定沒有占住', async (_, type, at) => {
+		const other = noun('other', { ...type, optional: true }, { ...SYSTEM, initial: null })
+		await free(spec([other, ...bare([]), ...does('set', { other: at(6) })], SAME))
+		await free(spec([noun('rows', { type: 'list', fields: [field('x', { ...type, optional: true }), field('y', NUMBER)] }, { ...SYSTEM, initial: [{ y: '1' }] }), ...bare([])], { op: 'exists', list: 'rows', as: 'r', holds: cmp('eq', { field: 'x', of: 'r' }, n('last')) }))
+	})
+
+	it.each(NUMBERS)('建立主張說的主體時也一樣：別的帳號存的是%s', async (_, type, at, start) => {
+		const each = async (value: number) => (await claimSpace(cleanup, [
+			noun('acc', TEXT), noun('car', NUMBER), flag('hit'), flag('tied'), noun('other', type, { ...PER, initial: start }), lamp('engine', { per: { nounId: 'tmp:car' } }),
+			...does('lay', { other: at(value), hit: TRUE }, { params: ['acc'], when: not(HIT) }),
+			operation('make', [failure('no'), outcome('done', { creates: 'tmp:engine', ...fresh('car') })]), predicated('condition', 'tmp:ready', 'make', 'no', HIT),
+			...does('tie', { tied: TRUE }, { when: cmp('eq', n('car'), n('other')), params: ['car', 'acc'] }),
+		], { c: { kind: 'invariant', for: ['car'], assert: not(cmp('eq', n('car'), int(5))) } })).ask()
+		expect(await each(5)).toMatch(/^holds|^undecided /u)
+		expect(await each(6)).toMatch(/^fails .*make\(car=5\)/u)
+	})
+
+	it('文字沒有寫改成什麼：可能剛好是 `q`', async () => {
+		const space = await claimSpace(cleanup, [
+			noun('z', TEXT), noun('p', TEXT), noun('q', TEXT), noun('last', TEXT, { ...SYSTEM, initial: 'cd' }), noun('other', TEXT, { ...SYSTEM, initial: 'ab' }), flag('hit'), flag('tied'),
+			...bare(['other'], ['p']), ...does('pick', { last: n('z') }, { when: HIT, extra: fresh('z') }), ...does('tie', { tied: TRUE }, { when: SAME }),
+		], { c: { kind: 'absence', for: ['q'], after: happens('lay', 'done', { p: n('q') }), never: all(cmp('eq', n('last'), n('q')), not(cmp('eq', n('q'), lit('text', 'cd')))) } })
+		expect(space.ask()).toMatch(/^holds|^undecided /u)
 	})
 })
 

@@ -9,14 +9,16 @@ import type { StoredOutcome } from '../operation'
 import { fireEvents, firstUnavailable } from '../operation-lifecycle'
 import type { ClaimConditions, Happened } from './conditions'
 import type { Evaluator } from './evaluate'
+import { isDecimal } from './links'
 import { hasUnknown, reachOf, unknownReads, type Moment } from './moment'
 import { nameKey, nameOf, normalise, textOf, type One, type Renaming } from './names'
 import { numberOf, order, whole, type Rational } from './numbers'
 import { operationParts, type EnvironmentEvent, type OperationParts } from './parts'
 import { distinctReasons, reasonText, type Reason } from './reasons'
-import type { Relevant } from './relevant'
+import { wordKind, type Relevant } from './relevant'
 import { IN_MOMENT, type Pick, type Picks, type Step, type Stepper } from './step'
 import { creatorsOf, environmentTouches, lifecycleSubject, operationTouches, ownerOf } from './subjects'
+import type { Place } from './terms'
 import { enumTexts, identitiesOf, valuesAt, wordKey, type Bounds, type Domain, type NameGroup, type Values } from './values'
 
 /**
@@ -214,18 +216,23 @@ export function stateSystem({ world, relevant, values, stepper, evaluator, condi
 	}
 	/**
 	 * 現在存著這個值、和 `fresh` 挑的有關、又不是識別欄位的名詞（D587 (13)）。照 (13) 挑不到；照 D585 (7)，`fixed` 的值有一種走得到就好，又要挑得到。兩種讀法的答案相反，所以當成不確定：不拿它說成立，也不拿它說不成立。
+	 * 現在的值不知道時，是型別裡的任何一個（§1.5），可能剛好就是這一個，也不確定，識別欄位不知道時也一樣；沒有值的一定不是。
 	 */
 	const heldBy = (state: State, noun: string, value: unknown): readonly string[] => {
 		const word = wordOf(noun, value)
-		return [...new Set(values.related(noun).filter(place => storedAt(state, place.noun).some(stored => valuesAt(stored, place.fields).some(item => values.word(place.type, item) === word))).map(place => place.noun))].sort()
+		const kind = wordKind(world, world.noun(noun)?.type)
+		const holds = (place: Place, same: (item: unknown) => boolean) => storedAt(state, place.noun).some(stored => valuesAt(stored, place.fields).some(same))
+		const found = [...values.related(noun).filter(place => holds(place, item => item === UNKNOWN_VALUE || values.word(place.type, item) === word)), ...identities.filter(place => wordKind(world, place.type) === kind && holds(place, item => item === UNKNOWN_VALUE))]
+		return [...new Set(found.map(place => place.noun))].sort()
 	}
-	/** 沒有放進來的主體可能存著的識別值：別的名字挑不挑得到就不一定。 */
-	const hidden = (noun: string, group: NameGroup): readonly string[] => crowd.placed ? [] : [...new Set([...identities, ...values.related(noun)].filter(place => (group.stored.some(item => item.noun === place.noun && textOf(item.fields) === textOf(place.fields)) || values.clashes(place, group)) && crowded(subjectOf(place.noun) ?? '')).map(place => place.noun))].sort()
+	/** 沒有放進來的主體可能存著的識別值，和有關的名詞的值（小數不在名字的組裡，另外看）：別的名字挑不挑得到就不一定。 */
+	const hidden = (noun: string, group: NameGroup): readonly string[] => crowd.placed ? [] : [...new Set([...identities, ...values.related(noun)].filter(place => (group.stored.some(item => item.noun === place.noun && textOf(item.fields) === textOf(place.fields)) || values.clashes(place, group) || isDecimal(world, place.type)) && crowded(subjectOf(place.noun) ?? '')).map(place => place.noun))].sort()
+	/** 哪些名詞讓這個值挑不挑得到不一定。 */
+	const doubtful = (state: State, noun: string, group: NameGroup, value: unknown): readonly string[] => [...new Set([...hidden(noun, group), ...heldBy(state, noun, value)])]
 	/** `fresh` 可以挑的名字：現在有的、`for` 的值和寫出來的編號裡挑得到的，和一個全新的。 */
 	const newNames = (state: State, noun: string, group: NameGroup, taken: ReadonlyMap<string, unknown>): readonly Readonly<{ value: string; unsure: readonly string[] }>[] => {
 		const { known, next } = namesFor(state, noun, group, taken.values())
-		const unseen = hidden(noun, group)
-		return [...known.filter(mayPick(state, noun, group, taken)).map(value => ({ value, unsure: [...new Set([...unseen, ...heldBy(state, noun, value)])] })), { value: next, unsure: [] }]
+		return [...known.filter(mayPick(state, noun, group, taken)).map(value => ({ value, unsure: doubtful(state, noun, group, value) })), { value: next, unsure: [] }]
 	}
 	const pickedBy = (state: State, { outcomes }: OperationParts, outcome: string | undefined, picked: ReadonlyMap<string, unknown>, others: readonly (readonly [group: NameGroup | undefined, value: unknown])[]): readonly string[] => {
 		const found = (outcomes.find(item => item.outcome.id === outcome)?.outcome.choices ?? []).flatMap(({ noun, fresh }) => fresh && values.group(noun) ? [[values.group(noun), picked.get(noun)] as const] : [])
@@ -576,7 +583,7 @@ export function stateSystem({ world, relevant, values, stepper, evaluator, condi
 				const allowed = (value: unknown): boolean => fits(state, noun, makes, seats.get(noun), value)
 				// 主張說的那一種，別的又沒有關係時，只看挑到它的；`fresh` 在它已經有了之後，挑的是別的。
 				const wanted = about.has(noun) && makes.has(noun) && (!fresh || state.exists.get(noun) === false) && (!crowded(noun) || seats.get(noun)?.at === 'here') ? asked.names.get(noun) : undefined
-				if (wanted !== undefined) return !fresh || !group || typeof wanted !== 'string' || mayPick(state, noun, group, taken)(wanted) ? [add(wanted, group && fresh ? unknownPick(heldBy(state, noun, wanted)) : [])] : []
+				if (wanted !== undefined) return !fresh || !group || typeof wanted !== 'string' || mayPick(state, noun, group, taken)(wanted) ? [add(wanted, group && fresh ? unknownPick(doubtful(state, noun, group, wanted)) : [])] : []
 				if (fresh && group) return newNames(state, noun, group, taken).filter(item => allowed(item.value)).map(({ value, unsure }) => add(value, unknownPick(unsure)))
 				if (fresh) {
 					// 值用得完的（或照數字試的）：哪些用過了、用完了沒有，等放好幾個主體時再做，先都不確定。
