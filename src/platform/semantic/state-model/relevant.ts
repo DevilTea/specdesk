@@ -15,7 +15,7 @@ import { lifecycleTriggers } from '../operation-lifecycle'
 import type { Reads } from './reads'
 import { claimSubjectsOf, creatorsOf, environmentTouches, lifecycleSubject, mayRunOut, operationTouches, ownerOf, type ClaimSubjects } from './subjects'
 import { nounPlace, placeKey } from './terms'
-import { isIdentity } from './values'
+import { identitiesOf, isIdentity } from './values'
 
 /**
  * 哪些算相關（17 §6〔共識：D555〕）：從主張讀到的名詞和 Lifecycle、`happens` 的操作開始，照第 1 到 8 點反覆加，直到不再變多。和主張無關的篩掉的是**值**，不是碰到了誰。
@@ -95,6 +95,9 @@ function relatedOf(world: ExpressionWorld, claim: RuleClaim, found: Spread, pinn
 	const more = new Map<string, string>()
 	let compared: ReadonlySet<string> | undefined
 	for (const noun of pinned) for (const place of places(noun)) if (!found.nouns.has(place.noun)) more.set(place.noun, noun)
+	// 相關的操作改了、沒有寫改成什麼的清單，識別欄位可能剛好是要挑的那一個（§1.5），不分有沒有連成一組。`reachability` 不放，照 §5.3 列成限定（D585 (7)）。
+	const lost = new Set(facts.parts.flatMap(({ outcomes }) => outcomes.flatMap(({ changes }) => [...changes].filter(([noun, effects]) => effects.length === 0 && !found.nouns.has(noun)).map(([noun]) => noun))))
+	if (lost.size > 0) for (const noun of pinned) for (const place of identitiesOf(world, spentKind(world, world.noun(noun)?.type))) if (lost.has(place.noun)) more.set(place.noun, noun)
 	for (const noun of freshPicks(world, found)) {
 		const kind = spentKind(world, world.noun(noun)?.type)!
 		if (!found.sought.has(kind)) continue
