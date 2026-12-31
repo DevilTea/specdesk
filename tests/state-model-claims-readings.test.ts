@@ -257,6 +257,60 @@ describe('指定了某個值的 `invariant`、`absence`，有關的名詞也要�
 	})
 })
 
+describe('和整數的 `fresh` 有關的名詞是小數：5.0 就是 5（D587 (13)）', () => {
+	const DECIMAL: Json = { type: 'decimal', scale: 1 }
+	const FIVE = cmp('eq', n('last'), int(5))
+	const HIT = yes(n('hit'))
+	const claims = {
+		never: { kind: 'invariant', assert: not(FIVE) }, after: { kind: 'absence', after: happens('pick', 'done'), never: FIVE },
+		reach: { kind: 'reachability', assert: FIVE }, back: { kind: 'recoverability', when: cmp('eq', n('last'), int(77)), assert: FIVE },
+	}
+	/** `tie` 和主張無關，`first` 是挑之前要先做的。 */
+	const spec = (other: SemanticOperation, equal: Json, first: readonly SemanticOperation[] = []) => [
+		noun('z', NUMBER), number('last', 77), other, flag('hit'), flag('tied'), ...first,
+		...does('pick', { last: n('z') }, { extra: fresh('z'), ...(first.length > 0 ? { when: HIT } : {}) }), ...does('tie', { tied: TRUE }, { when: equal }),
+	]
+	const other = (start: string, extra: Json = {}) => noun('other', DECIMAL, { ...SYSTEM, initial: start, ...extra })
+	const list = (...values: readonly string[]) => stored('list', { type: 'list', fields: [field('x', DECIMAL)] }, values.map(x => ({ x })))
+	const SAME = cmp('eq', n('last'), n('other'))
+	const LISTED: Json = { op: 'exists', list: 'list', as: 'r', holds: cmp('eq', { field: 'x', of: 'r' }, n('last')) }
+	const lay = (set: Json, params: readonly string[] = []) => does('lay', { ...set, hit: TRUE }, { params, when: not(HIT) })
+	const add = (value: string): Json => ({ list: { edit: { add: [{ record: { x: lit('decimal', value) } }] } } })
+
+	it.each<readonly [string, (value: string) => readonly SemanticOperation[]]>([
+		['一直不變', value => spec(other(value), SAME)],
+		['挑之前先存進去', value => spec(other('1.5'), SAME, lay({ other: lit('decimal', value) }))],
+		['清單的欄位', value => spec(list(value), LISTED)],
+		['挑之前先放進清單', value => spec(list(), LISTED, lay(add(value)))],
+	])('%s：是 5.0 時挑不到 5，是 5.5 時照樣挑得到', async (_, at) => {
+		const held = await claimSpace(cleanup, at('5.0'), claims)
+		for (const key of ['never', 'after']) expect(held.ask(key)).toMatch(/^holds|^undecided /u)
+		for (const key of ['reach', 'back']) expect(held.ask(key)).toMatch(/^fails|^undecided /u)
+		const free = await claimSpace(cleanup, at('5.5'), claims)
+		for (const key of ['never', 'after']) expect(free.ask(key)).toMatch(/^fails .*pick\(z=5\)/u)
+		expect(free.ask('reach')).toMatch(/^holds/u)
+	})
+
+	it('隔著小數連到的整數也算', async () => {
+		const space = await claimSpace(cleanup, [...spec(other('5.5'), SAME), number('far', 5), ...does('join', { tied: TRUE }, { when: cmp('eq', n('far'), n('other')) })], claims)
+		expect(space.ask('never')).toMatch(/^holds|^undecided /u)
+		expect(space.ask('reach')).toMatch(/^fails|^undecided /u)
+	})
+
+	it('存的是參數或 `fixed`：要試到剛好一樣，照數字處理', async () => {
+		const given = await claimSpace(cleanup, [noun('p', DECIMAL), noun('q', NUMBER), ...spec(other('1.5'), SAME, lay({ other: n('p') }, ['p']))], {
+			after: { kind: 'absence', for: ['q'], after: happens('lay', 'done', { p: n('q') }), never: all(cmp('eq', n('last'), n('q')), not(cmp('eq', n('q'), int(77)))) },
+			back: { kind: 'recoverability', for: ['q'], when: all(HIT, cmp('eq', n('last'), int(77))), assert: cmp('eq', n('last'), n('q')) },
+		})
+		expect(given.ask('after')).toMatch(/^holds|^undecided /u)
+		expect(given.ask('back')).toMatch(/^fails|^undecided /u)
+		const still = await claimSpace(cleanup, spec(noun('other', DECIMAL, { ...SYSTEM, outside: 'fixed' }), SAME), claims)
+		expect(still.ask('back')).toMatch(/^fails|^undecided /u)
+		// 有不是 5 的起點，不能說永遠挑不到。
+		expect(still.ask('never')).toMatch(/^fails|^undecided /u)
+	})
+})
+
 describe('整數和小數比，整數也照數字處理', () => {
 	const DECIMAL: Json = { type: 'decimal', scale: 0, min: '5', max: '6' }
 	const base = [noun('z', NUMBER), number('last', 77), ...does('pick', { last: n('z') }, { extra: fresh('z') })]

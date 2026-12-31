@@ -9,8 +9,8 @@ import { INITIAL_FIELD, initialSchemaValue, OUTSIDE_FIELD } from '../noun-state'
 import { fieldValueType, mayLack, setElementType, type StoredFieldType, type StoredNounType } from '../noun-type'
 import { valueSupply } from '../operation-choices'
 import { comparedPlaces } from './compared'
-import { ARITHMETIC_OPS, fixedValues, givenRead, isSetting, outputValues, readPlaces, referenceOf, visitThrough, type Comparison, type Facts, type Source } from './facts'
-import { eachScalar, linkNames, nameKind, relatedPlaces, writtenTexts } from './links'
+import { amountsOf, ARITHMETIC_OPS, fixedValues, givenRead, isSetting, outputValues, readPlaces, referenceOf, visitThrough, type Comparison, type Facts, type Source } from './facts'
+import { eachScalar, isDecimal, linkNames, nameKind, relatedPlaces, writtenTexts } from './links'
 import { boundsOf, difference, isNumeric, largest, linearOf, minus, numberOf, order, over, plus, smallest, spanOf, stepOf, times, whole, wholeText, writeNumber, ZERO, type Linear, type NumericType, type Rational } from './numbers'
 import { limited, wordKind, type Relevant, type SpentKind } from './relevant'
 import { creatorsOf, identifies, ownerOf } from './subjects'
@@ -279,9 +279,8 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 	})
 	for (const { source, context } of facts.columns) calculated(source, undefined, context)
 	// 整數和小數比、存進小數：小數不當成名字，要試到剛好一樣的那個數，整數這一邊也照數字處理。
-	const isDecimal = (place: Place) => fieldValueType(place.type as StoredFieldType | undefined, world.lists)?.type === 'decimal'
-	for (const { args, items, context } of facts.comparisons) if (args.some(arg => operands(arg, items, context).some(isDecimal))) for (const arg of args) calculated(arg, items, context)
-	for (const [key, sources] of facts.sources) if (isDecimal(facts.places.get(key)!)) for (const source of sources) {
+	for (const { args, items, context } of facts.comparisons) if (args.some(arg => operands(arg, items, context).some(place => isDecimal(world, place.type)))) for (const arg of args) calculated(arg, items, context)
+	for (const [key, sources] of facts.sources) if (isDecimal(world, facts.places.get(key)!.type)) for (const source of sources) {
 		if (source.by === 'places') for (const place of source.places) counted.add(placeKey(place))
 		else calculated(source.value, source.items, source.context)
 	}
@@ -310,6 +309,17 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 	}
 	// 有關的名詞現在存著的也挑不到（D587 (13)）：連成一組，才試得到剛好相同的時候。連起來的比較可能在和主張無關的操作裡。
 	for (const noun of fresh) if (relevant.pinned.has(noun) || sought.has(kindOf(nounPlace(world, noun)) ?? 'text')) join([noun, ...related(noun).filter(place => relevant.nouns.has(place.noun)).map(touch)])
+	// 有關的小數不能併成一組。只會是寫出來的那幾個數時，直接看存著的是不是同一個；其他的（參數、`fixed`、別的名詞存進來的）要試到剛好一樣，整數照數字處理（D587 (13)）。
+	const onlyWritten = (place: Place): boolean => {
+		const data = world.noun(place.noun)!.data
+		return Object.hasOwn(data, INITIAL_FIELD) && data[OUTSIDE_FIELD] === undefined && (facts.sources.get(placeKey(place)) ?? []).every((source) => {
+			const amounts = source.by === 'value' ? amountsOf(world, source.value, source.context.given) : undefined
+			return amounts !== undefined && !amounts.open && !amounts.many
+		})
+	}
+	for (const noun of fresh) if (relevant.pinned.has(noun) || sought.has(kindOf(nounPlace(world, noun)) ?? 'text')) {
+		if (related(noun).some(place => relevant.nouns.has(place.noun) && isDecimal(world, place.type) && !onlyWritten(place))) counted.add(noun)
+	}
 	/** enum 的值在這裡是元素的名稱，換成傳輸值。 */
 	const transported = enumTexts(world)
 	const word: Values['word'] = (type, value) => {

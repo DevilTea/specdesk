@@ -47,8 +47,11 @@ export function eachScalar(world: ExpressionWorld, type: StoredNounType | Stored
 	else seen(own as StoredFieldType | undefined, value, key)
 }
 
-/** `nouns` 是要看起始值的名詞。 */
-export function linkNames(world: ExpressionWorld, facts: Pick<Facts, 'comparisons' | 'sources' | 'places' | 'parents' | 'placesOf'>, nouns: Iterable<string>, initial: (noun: string) => unknown): NameLinks {
+/** 沒有單位的小數：能和整數比相等，5 和 5.0 是同一個值；其他的型別都不能和整數比（11 §2）。 */
+export const isDecimal = (world: ExpressionWorld, type: Place['type']): boolean => fieldValueType(type as StoredFieldType | undefined, world.lists)?.type === 'decimal'
+
+/** `nouns` 是要看起始值的名詞。`decimals` 時小數也連：不當成名字，只看整數和誰有關。 */
+export function linkNames(world: ExpressionWorld, facts: Pick<Facts, 'comparisons' | 'sources' | 'places' | 'parents' | 'placesOf'>, nouns: Iterable<string>, initial: (noun: string) => unknown, decimals = false): NameLinks {
 	const parentOf = new Map<string, string>()
 	const known = new Map<string, Place>()
 	const texts = new Map<string, Set<string>>()
@@ -62,7 +65,7 @@ export function linkNames(world: ExpressionWorld, facts: Pick<Facts, 'comparison
 		return at
 	}
 	const touch = (place: Place): string | undefined => {
-		if (nameKind(world, place.type) === undefined) return undefined
+		if (nameKind(world, place.type) === undefined && !(decimals && isDecimal(world, place.type))) return undefined
 		const key = placeKey(place)
 		if (!parentOf.has(key)) {
 			parentOf.set(key, key)
@@ -151,11 +154,11 @@ function wholeLinks(world: ExpressionWorld, claim: RuleClaim, initial: (noun: st
 		operations: new Map(of('operation').map(id => [id, { point: 'claim' } as const])),
 		environment: of('lifecycle').flatMap(id => environmentEvents(world, id)),
 	}, claim)
-	return linkNames(world, facts, nouns.keys(), initial)
+	return linkNames(world, facts, nouns.keys(), initial, true)
 }
 
 /**
- * 存下來、和 `fresh` 挑的這個名詞有關的名詞和欄位：現在存著的值也要避開，文字和整數都是（17 §1.1〔共識：D587 (13)〕）。怎麼算有關和 {@link writtenTexts} 一樣。
+ * 存下來、和 `fresh` 挑的這個名詞有關的名詞和欄位：現在存著的值也要避開，文字和整數都是（17 §1.1〔共識：D587 (13)〕）。怎麼算有關和 {@link writtenTexts} 一樣。和整數連在一起的小數也算，5.0 就是 5。
  */
 export function relatedPlaces(world: ExpressionWorld, claim: RuleClaim): (noun: string) => readonly Place[] {
 	let links: NameLinks | undefined
