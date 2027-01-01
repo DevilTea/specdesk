@@ -155,11 +155,22 @@ export function reachedText(items: readonly OutOfRangeView[], copy: ClaimCopy): 
 /** 一筆診斷附的走法；大部分的診斷沒有。 */
 export const reachedOf = (finding: object): readonly OutOfRangeView[] => 'reached' in finding && finding.reached ? [finding.reached as OutOfRangeView] : []
 
+/** 可能的走法就是走到不合規定的值的那一條：只差最後一步懷疑的正是那個名詞超出型別。 */
+function sameWay(possible: Path, item: OutOfRangeView): boolean {
+	const steps = possible.steps.map((one, index) => {
+		if (index < possible.steps.length - 1 || !one.doubts) return one
+		const doubts = one.doubts.filter(doubt => !(doubt.code === 'value_out_of_type' && doubt.operation?.id === item.operation.id && doubt.outcome?.id === item.outcome.id && doubt.nouns?.every(noun => noun.id === item.noun.id)))
+		return { ...one, doubts: doubts.length > 0 ? doubts : undefined }
+	})
+	return JSON.stringify({ ...possible, steps }) === JSON.stringify(item.path)
+}
+
 export function claimText(claim: Claim, copy: ClaimCopy): ClaimText {
 	const { say, quoted, label, names, pairs, limit, reason, path, reached } = wording(copy)
 	const { result } = claim
 	if (!result) return { conclusion: 'state' in claim && claim.state !== undefined ? say(`state.${claim.state}`) : say('unchecked'), tone: 'neutral', scope: [], notes: [], limits: [], reasons: [], reached: [] }
-	const shown = result.path ?? result.possiblePath
+	const possible = result.possiblePath
+	const shown = result.path ?? (possible && result.outOfRange?.some(item => sameWay(possible, item)) ? undefined : possible)
 	const scope = result.about === undefined
 		? []
 		: [
@@ -174,7 +185,8 @@ export function claimText(claim: Claim, copy: ClaimCopy): ClaimText {
 		notes: [
 			...result.vacuous ? [say(`vacuous.${result.vacuous}`)] : [],
 			...result.excluded?.length ? [say('excluded', { values: result.excluded.map(pairs).join(say('group')) })] : [],
-			...result.outOfRange?.length ? [say('outOfRange.note')] : [],
+			// 只列確定走得到的：有列時可能還有別的，沒有列而原因是值可能超出時，不代表走不到（17 §9.2）。
+			...result.outOfRange?.length ? [say('outOfRange.note')] : result.reasons?.some(item => item.code === 'value_out_of_type') ? [say('outOfRange.unsure')] : [],
 		],
 		limits: (result.limits ?? []).map(limit),
 		reasons: (result.reasons ?? []).map(reason),

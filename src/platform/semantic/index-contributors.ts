@@ -48,6 +48,7 @@ import { choiceAnchorFindings, choiceFindings, nounsReadByAnchor, unpickedByEffe
 import { effectConflictFindings, effectValueFindings, invariantProofFindings } from './operation-conclusions'
 import type { SemanticSource } from './nodes'
 import { CHAPTERS_RESOURCE_KIND, chaptersOf } from './chapters'
+import { CLAIMS_OPEN } from './claims-open'
 import { dataInconsistencies } from './grades'
 import { DEFINED_BY_FIELD, definedByOf, describeStoredType, sameDefinedType } from './defined-by'
 import { cycleFindings, resolveDefinedBy } from './definition-graph'
@@ -1136,7 +1137,7 @@ const OPERATION_NOUN_HOLDERS = Object.freeze({ kind: 'noun', referrers: Object.f
  * 語意節點的六個集合（`story`、`feature`、`rule`、`scenario`、`noun`、`operation`）。`claims` 是主張開放了沒有：產品一律不開（{@link SEMANTIC_INDEX_CONTRIBUTORS}），只有測試傳
  * `true`（17 §9.1〔共識：D563〕）。
  */
-export const semanticIndexContributors = ({ claims = false }: Readonly<{ claims?: boolean }> = {}): readonly IndexContributor[] => Object.freeze(SEMANTIC_RESOURCE_KINDS.map((kind) => {
+export const semanticIndexContributors = ({ claims = CLAIMS_OPEN }: Readonly<{ claims?: boolean }> = {}): readonly IndexContributor[] => Object.freeze(SEMANTIC_RESOURCE_KINDS.map((kind) => {
 	const own = SEMANTIC_CHECKS[kind]
 	return Object.freeze({
 		kind,

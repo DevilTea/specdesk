@@ -1,6 +1,7 @@
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject, type JsonValue } from '../../domain/validation'
 import { validateAnchorsField, validateGuardAnchors, type Anchor } from './anchors'
+import { CLAIMS_OPEN } from './claims-open'
 import { validateOperationTable } from './operation-table'
 import { decisionTableWhySlots, mapDecisionTableWhy, validateDecisionTableField, type StoredDecisionTable } from './decision-table'
 import { validateEventPathField, type EventPath } from './event-path'
@@ -323,7 +324,7 @@ export type SemanticValidationOptions = Readonly<{
 	 */
 	decidesOutcome?: boolean
 	/**
-	 * 主張（`expression.claims`）開放了沒有（17 §9.1〔共識：D563〕）：檢查主張的部分做好之前，沒有傳 `true` 時整個 `claims` 是 `semantic.not_supported_yet`。只有測試傳，
+	 * 主張（`expression.claims`）開放了沒有（17 §9.1〔共識：D563〕）：檢查主張的部分做好之前，沒有寫時照 `claims-open.ts`（`false`），整個 `claims` 是 `semantic.not_supported_yet`。只有測試傳，
 	 * 產品沒有環境變數或設定可以打開。
 	 */
 	claims?: boolean
@@ -350,7 +351,7 @@ function rule(issues: Issues, data: Record<string, unknown>, options: SemanticVa
 	// 公式和 Predicate（W-03d；11 §2〔推得：D250〕）：格式通過之後，閉包都在這條 Rule 裡的定義照樣編譯（`expression-compile.ts`）。型別、幣別、單位、scale
 	// 和循環錯誤不論閉包在哪裡都是 B 級：不擋寫入，validate 報 error（D472）。編譯的工作量用完是檢查沒有完成（D 級），不在這裡（`expression.limit`）。
 	if (Object.hasOwn(data, RULE_EXPRESSION_FIELD)) {
-		const shape = validateRuleExpression(data[RULE_EXPRESSION_FIELD], `/${RULE_EXPRESSION_FIELD}`, options.scope, options.claims)
+		const shape = validateRuleExpression(data[RULE_EXPRESSION_FIELD], `/${RULE_EXPRESSION_FIELD}`, options.scope, options.claims ?? CLAIMS_OPEN)
 		issues.list.push(...shape)
 		// 效果（D463、D489 (1)）：每一筆的結果要是這條 Rule 某個 `effect` 錨點的結果（同一個資源裡的欄位組合，A 級，D472）。
 		const effectOutcomes = new Set(Array.isArray(data.anchors) ? data.anchors.filter(anchor => isRecord(anchor) && anchor.kind === 'effect' && Object.hasOwn(anchor, 'operationId') && typeof anchor.outcome === 'string').map(anchor => (anchor as Record<string, unknown>).outcome as string) : [])

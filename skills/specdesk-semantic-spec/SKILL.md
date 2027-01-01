@@ -55,6 +55,7 @@ Take one sentence at a time and use the first row that fits. A sentence that fit
 | [authoring/operation-details.md](authoring/operation-details.md) | Permission matrices, Lifecycle events of an operation, or a finding on an operation you do not understand |
 | [authoring/operation-values.md](authoring/operation-values.md) | Values an outcome gives to the caller, or the system picks itself: a new ID, one of several equally good |
 | [authoring/stored-data.md](authoring/stored-data.md) | The first value of stored data, data that something outside decides, whose data it is, or creating something that may exist already |
+| [state-claims.md](state-claims.md) | Reading the result of a claim about how the system runs (`claims` of a Rule). Writing one is not open yet |
 | [authoring/worked-example.md](authoring/worked-example.md) | Optional: one requirement from its text to the check results |
 | [authoring/checks.md](authoring/checks.md) | Reading findings, and before handing over |
 | [tools.md](tools.md) | All tools by group, which version each reads, Impact, topics, review threads, chapters |

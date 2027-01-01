@@ -527,6 +527,14 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			expect(search(page).get('changeSetId')).toBe(changeSetId)
 			expect(await page.locator('[data-spec-source]').getAttribute('data-spec-source-kind')).toBe('change-set')
 			expect(await page.locator('[data-spec-source-change-set]').innerText()).toContain('Door rules')
+			// 手機寬度：說明自己一行，按鈕換到下一行，不擠成一直欄。
+			const viewport = page.viewportSize()!
+			await page.setViewportSize({ width: 375, height: 812 })
+			const help = (await page.locator('[data-spec-source-help]').boundingBox())!
+			const back = (await page.locator('[data-spec-source-back]').boundingBox())!
+			expect(help.width).toBeGreaterThan(250)
+			expect(back.y).toBeGreaterThanOrEqual(help.y + help.height)
+			await page.setViewportSize(viewport)
 			await page.locator(`[data-spec-outline-feature="${ids.f}"] [data-spec-outline-rule="${ids.r4}"]`).waitFor({ timeout: 15_000 })
 			// 預覽裡的連結留在預覽裡。
 			await page.locator(`[data-spec-outline-node="${ids.r4}"]`).first().click()

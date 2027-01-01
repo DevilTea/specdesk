@@ -266,4 +266,27 @@ describe('覆蓋和交接', () => {
 		const busy = await buildHandoffContext({ index: fresh.index, gate: claimGate('now'), policy: PRODUCT_IMPACT_POLICY, source: { branch: 'main' }, scope: fresh.space.ids['tmp:addEffect']!, gitCommit: 'c', threads: async () => [] })
 		expect(busy.affectedClaims?.map(item => [item.checked, item.state === 'running' || item.state === 'queued'])).toEqual([1, 2, 3].map(() => [false, true]))
 	})
+
+	it('範圍裡的主張走到的不合型別擋交接，帶走法（E8）', async () => {
+		const stock = (min?: string) => [noun('stock', { type: 'integer', ...(min === undefined ? {} : { min }) }, { initial: '0', per: 'system' }), ...does('sell', { stock: cmp('sub', n('stock'), int(1)) })]
+		const entries = async (given: boolean, min?: string) => {
+			compared()
+			const space = await workspace(stock(min), { c: atMost('stock', 2) })
+			const index = await stateIndex(space)
+			// 型別沒有下限時走狀態不會超出；用給的，才只有這一筆。
+			if (given) setClaimExecutor(async (job) => {
+				if (job.subject.kind !== 'stateClaim') return structuredClone(await claimInSlice(structuredClone(job)))
+				const world = claimWorld(structuredClone(job))
+				const [made] = world.operations()
+				const start = { exists: new Map(), nouns: new Map([[space.ids['tmp:stock']!, '0']]), lifecycles: new Map(), others: new Map(), picked: [], happened: undefined }
+				const label = { kind: 'call', operation: made!.id, outcome: made!.outcomes[0]!.id, params: new Map(), picked: new Map() }
+				return { rows: new Map(), states: 1, status: 'holds', limits: [], outOfRange: [{ operation: made!.id, outcome: made!.outcomes[0]!.id, noun: space.ids['tmp:stock']!, trace: { start, steps: [{ label }], asked: { names: new Map(), given: new Map() } } }] }
+			})
+			const { readiness } = await buildHandoffContext({ index, policy: PRODUCT_IMPACT_POLICY, source: { branch: 'main' }, scope: space.ids['tmp:f']!, gitCommit: 'c', threads: async () => [] })
+			return readiness.blocking.filter(item => item.finding.node === space.ids['tmp:sell']).map(item => [item.finding.code, item.finding.path, item.reached?.noun.key, item.reached?.path?.steps.length])
+		}
+		expect(await entries(true)).toEqual([['claim.out_of_range_reached', '/outcomes/0', 'stock', 1]])
+		expect(await entries(false)).toEqual([])
+		expect(await entries(false, '0')).toEqual([['effect.result_out_of_range', '/outcomes/0', 'stock', 1]])
+	})
 })

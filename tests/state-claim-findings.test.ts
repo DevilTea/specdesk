@@ -18,6 +18,7 @@ import { constructsUsed } from '../src/platform/semantic/state-model/constructs'
 import type { Trace } from '../src/platform/semantic/state-model/check-claim'
 import { relevantTo } from '../src/platform/semantic/state-model/relevant'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
+import { nodeContradictions } from '../src/server/projects/semantic-views'
 import { useSlicedClaims } from './support/expressions'
 import { does, flag, n, not, number, plus, TRUE } from './support/state-claim'
 import { claimsWorkspace, cmp, effect, failure, FEATURE, int, type Json, lamp, noun, operation, outcome, predicated, read, rule, STATE_CLAIM_CODES, stateIndex, type StateSpace, TEXT, update, yes } from './support/state-model'
@@ -300,7 +301,7 @@ describe('新造成的（F3）', () => {
 			const replays = (await compareForMerge(own, await checkedNow(base))).open.filter(item => item.subject.kind !== 'stateClaim')
 			await claimsSettled(await requestClaims('replays', replays), DONE)
 			const merge = await compareForMerge(own, await checkedNow(base))
-			return { blocks: merge.contradictions.map(item => item.code), listed: merge.diagnostics.map(item => item.code).filter(code => code.includes('out_of_range')).sort(), shown: merge.diagnostics.filter(item => item.code.includes('out_of_range')).every(item => went(item) === WENT), open: merge.open.filter(item => item.subject.kind === 'stateClaim').length, waivable: knownContradictionsIn(own.diagnostics).map(item => item.code).filter(code => code.startsWith('claim.')) }
+			return { blocks: merge.contradictions.map(item => item.code), listed: merge.diagnostics.map(item => item.code).filter(code => code.includes('out_of_range')).sort(), shown: merge.diagnostics.filter(item => item.code.includes('out_of_range')).every(item => went(item) === WENT), open: merge.open.filter(item => item.subject.kind === 'stateClaim').length, waivable: knownContradictionsIn(own.diagnostics).map(item => item.code).filter(code => code.startsWith('claim.')), offered: nodeContradictions(own.diagnostics, space.ids['tmp:add']!, (_node, path) => path).map(item => [item.code, item.reached?.length]) }
 		}
 		const BOTH = ['holds', 'holds'] as const
 		const REACHED = 'claim.out_of_range_reached'
@@ -314,7 +315,7 @@ describe('新造成的（F3）', () => {
 			expect(await ranged({ base: ['cpu', 'cpu'], result: BOTH }, { added: true })).toMatchObject({ blocks: [REACHED], open: 0 })
 		})
 		it('既有的那一筆是本來就有的，走得到是新造成的：兩筆都留，走得到的擋（D594 (4)）', async () => {
-			expect(await ranged({ base: BOTH, result: BOTH }, { max: '9' })).toEqual({ blocks: [REACHED], listed: [REACHED, ALONE], shown: true, open: 0, waivable: [REACHED] })
+			expect(await ranged({ base: BOTH, result: BOTH }, { max: '9' })).toEqual({ blocks: [REACHED], listed: [REACHED, ALONE], shown: true, open: 0, waivable: [REACHED], offered: [[ALONE, 1], [REACHED, 1]] })
 			// 那裡也走得到，或分不出來：只留既有的。
 			expect(await ranged({ base: BOTH, result: BOTH }, { max: '9', reached: ['base', 'result'] })).toMatchObject({ blocks: [], listed: [ALONE], open: 0 })
 			expect(await ranged({ base: ['cpu', 'cpu'], result: BOTH }, { max: '9' })).toMatchObject({ blocks: [], listed: [ALONE], open: 0 })
