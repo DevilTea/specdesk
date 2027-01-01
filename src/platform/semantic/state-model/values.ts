@@ -315,15 +315,20 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 	// 有關的名詞現在存著的也挑不到（D587 (13)）：連成一組，才試得到剛好相同的時候。連起來的比較可能在和主張無關的操作裡。
 	for (const noun of fresh) if (relevant.pinned.has(noun) || sought.has(kindOf(nounPlace(world, noun)) ?? 'text')) join([noun, ...related(noun).filter(place => relevant.nouns.has(place.noun)).map(touch)])
 	// 有關的小數不能併成一組。只會是寫出來的那幾個數時，直接看存著的是不是同一個；其他的（參數、`fixed`、別的名詞存進來的）要試到剛好一樣，整數照數字處理（D587 (13)）。
-	const onlyWritten = (place: Place): boolean => {
+	const writtenAt = (place: Place): readonly Rational[] | undefined => {
 		const data = world.noun(place.noun)!.data
-		return Object.hasOwn(data, INITIAL_FIELD) && data[OUTSIDE_FIELD] === undefined && (facts.sources.get(placeKey(place)) ?? []).every((source) => {
-			const amounts = source.by === 'value' ? amountsOf(world, source.value, source.context.given) : undefined
-			return amounts !== undefined && !amounts.open && !amounts.many
-		})
+		if (!Object.hasOwn(data, INITIAL_FIELD) || data[OUTSIDE_FIELD] !== undefined) return undefined
+		const found = (facts.sources.get(placeKey(place)) ?? []).map(source => source.by === 'value' ? amountsOf(world, source.value, source.context.given) : undefined)
+		if (found.some(amounts => amounts === undefined || amounts.open || amounts.many)) return undefined
+		return [...valuesAt(initial(place.noun), place.fields).flatMap(value => numberOf(value) ?? []), ...found.flatMap(amounts => amounts!.found)]
 	}
-	for (const noun of fresh) if (relevant.pinned.has(noun) || sought.has(kindOf(nounPlace(world, noun)) ?? 'text')) {
-		if (related(noun).some(place => relevant.nouns.has(place.noun) && isDecimal(world, place.type) && !onlyWritten(place))) counted.add(noun)
+	/** 有關的小數裡換得成整數的值：要的可能剛好是那一個，`for` 和主張說的主體也要試（§5.1）。 */
+	const wholes: (readonly [noun: string, values: readonly string[]])[] = []
+	for (const noun of fresh) if (relevant.pinned.has(noun) || sought.has(kindOf(nounPlace(world, noun)) ?? 'text')) for (const place of related(noun)) {
+		if (!relevant.nouns.has(place.noun) || !isDecimal(world, place.type)) continue
+		const found = writtenAt(place)
+		if (found === undefined) counted.add(noun)
+		else wholes.push([noun, found.flatMap(value => wholeText(value) ?? [])])
 	}
 	/** enum 的值在這裡是元素的名稱，換成傳輸值。 */
 	const transported = enumTexts(world)
@@ -345,6 +350,10 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 		const found = literalsIn(world, place.type)
 		if (found === 'many') tooMany.add(place.noun)
 		else if (found !== 'endless') for (const value of found ?? []) extra.set(root(placeKey(own)), (extra.get(root(placeKey(own))) ?? new Set()).add(value))
+	}
+	for (const [noun, values] of wholes) {
+		const at = root(placeKey(nounPlace(world, noun)))
+		extra.set(at, new Set([...extra.get(at) ?? [], ...values]))
 	}
 	const identifying = [
 		...[...relevant.nouns.keys()].flatMap(noun => ownerOf(world, noun).kind === 'none' ? [] : placesIn(nounPlace(world, noun)).filter(place => isIdentity(world, place))),
