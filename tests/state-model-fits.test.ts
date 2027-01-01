@@ -116,6 +116,57 @@ describe('做完一定合型別', () => {
 	})
 })
 
+describe('一串公式各讀前一個兩次', () => {
+	const between = (min: number, max: number): Json => ({ type: 'integer', min: String(min), max: String(max) })
+	const formulas = (items: readonly Json[]) => rule('tmp:chain', { expression: { formulas: Object.fromEntries(items.map((expression, index) => [`f${index}`, { type: NUMBER, expression }])) } })
+	const inputs = (count: number, type: Json) => Array.from({ length: count }, (_, index) => noun(`x${index}`, type, { initial: '0', ...SYSTEM }))
+
+	it('條件看的各不相同：30 個也算得出範圍，差一就看得出來', async () => {
+		const chain = Array.from({ length: 30 }, (_, index) => {
+			const before = index === 0 ? int(0) : { formula: `f${index - 1}` }
+			return when(cmp('gt', n(`x${index}`), int(index)), cmp('add', before, int(1)), before)
+		})
+		const nouns = [...inputs(30, NUMBER), formulas(chain), noun('enough', between(0, 30), { initial: '0', ...SYSTEM }), noun('short', between(0, 29), { initial: '0', ...SYSTEM })]
+		const cases: readonly Case[] = [['放得下', 'enough', { formula: 'f29' }, true], ['少一格', 'short', { formula: 'f29' }, false]]
+		expect(await judge(nouns, [], cases)).toEqual(expected(cases))
+	})
+
+	it('兩支都原封不動讀前一個：可能的值不會一直變多', async () => {
+		const chain = Array.from({ length: 30 }, (_, index) => {
+			const before = index === 0 ? n('q') : { formula: `f${index - 1}` }
+			return when(cmp('gt', n(`x${index}`), int(index)), before, before)
+		})
+		const nouns = [...inputs(30, NUMBER), noun('q', between(0, 3)), formulas(chain), noun('enough', between(0, 3), { initial: '0', ...SYSTEM }), noun('short', between(0, 2), { initial: '0', ...SYSTEM })]
+		const cases: readonly Case[] = [['放得下', 'enough', { formula: 'f29' }, true], ['少一格', 'short', { formula: 'f29' }, false]]
+		expect(await judge(nouns, ['q'], cases)).toEqual(expected(cases))
+	})
+
+	it('重複的可能併在一起，不影響每一種各自的判斷', async () => {
+		const pick = (then: unknown, otherwise: unknown) => when(cmp('gt', n('q'), int(0)), then, otherwise)
+		const RECORD = { type: 'record', fields: [field('a', SMALL), field('b', COLOR), field('c', { ...SMALL, optional: true })] }
+		const row = (a: number, b: string, c: Json = {}) => ({ record: { a: int(a), b: lit('enum', b), ...c } })
+		const cases: readonly Case[] = [
+			['兩個都合', 'small', pick(int(0), int(3)), true],
+			['其中一個不合', 'small', pick(pick(int(0), int(4)), int(3)), false],
+			['enum 兩個都有', 'color', pick(lit('enum', 'red'), lit('enum', 'blue')), true],
+			['record 每一筆都合', 'row', pick(row(0, 'red'), row(3, 'blue', { c: int(1) })), true],
+			['record 後面那一筆的一格不合', 'row', pick(row(0, 'red'), row(4, 'blue')), false],
+			['record 選填的那一格不合', 'row', pick(row(0, 'red'), row(3, 'blue', { c: int(4) })), false],
+		]
+		const nouns = [noun('q', NUMBER), noun('small', SMALL, { initial: '0', ...SYSTEM }), noun('color', COLOR, { initial: 'red', ...SYSTEM }), noun('row', RECORD, SYSTEM)]
+		expect(await judge(nouns, ['q'], cases)).toEqual(expected(cases))
+	})
+
+	it('要分開算的情況太多：停在步數的上限，當成看不出來', async () => {
+		// 最裡面的公式讀到每一個條件縮小過的名詞，所以每多一層，要分開算的情況多一倍。
+		const sum = (from: number, to: number): unknown => to - from === 1 ? n(`x${from}`) : cmp('add', sum(from, (from + to) / 2), sum((from + to) / 2, to))
+		const chain: readonly Json[] = [sum(0, 16) as Json, ...Array.from({ length: 30 }, (_, index) => when(cmp('gt', n(`x${index % 16}`), int(index)), { formula: `f${index}` }, cmp('add', { formula: `f${index}` }, int(0))))]
+		const nouns = [...inputs(16, between(0, 100)), formulas(chain), noun('total', between(0, 1600), { initial: '0', ...SYSTEM })]
+		const cases: readonly Case[] = [['少少幾層', 'total', { formula: 'f4' }, true], ['30 層', 'total', { formula: 'f30' }, false], ['之後再問一次，答案一樣', 'total', { formula: 'f4' }, true]]
+		expect(await judge(nouns, [], cases)).toEqual(expected(cases))
+	})
+})
+
 describe('清單做完一定合型別', () => {
 	const rows = (extra: Json = {}, more: readonly Json[] = []) => noun('rows', { type: 'list', identity: 'id', fields: [field('id', TEXT), field('level', SMALL), ...more], ...extra }, { initial: [], ...SYSTEM })
 	const FRESH = [{ noun: 'newId', fresh: true }, { noun: 'otherId', fresh: true }, { noun: 'picked' }]

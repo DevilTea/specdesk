@@ -113,7 +113,8 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 	const outputNumbers = (id: string): readonly Rational[] => outputValues(world, id).flatMap(({ value }) => numberOf(value) ?? [])
 
 	// ---- 加減的式子 ----
-	const leafOf = (items: Item | undefined, context: Comparison['context'], substitute?: ReadonlyMap<string, Linear>, seen: readonly string[] = []) => (node: Readonly<Record<string, unknown>>): Linear | string | undefined => {
+	/** `known` 是這一題拆過的公式，每一個只拆一次；繞圈的是 B 級的錯，當成拆不開。 */
+	const leafOf = (items: Item | undefined, context: Comparison['context'], substitute?: ReadonlyMap<string, Linear>, known = new Map<string, Linear | undefined>()) => (node: Readonly<Record<string, unknown>>): Linear | string | undefined => {
 		const places = facts.placesOf(node, items, context)
 		if (typeof node.noun === 'string' && !context.given.has(node.noun)) {
 			const value = numberOf(constant(node.noun))
@@ -123,8 +124,12 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 		if (places.length !== 1 || !place || !isNumeric(fieldValueType(place.type as StoredFieldType, world.lists))) {
 			const to = node.follow === undefined ? referenceOf(world, node, context.given) : undefined
 			if (to?.kind === 'output' && outputNumbers(to.target).length > 0) return `${OUTPUT}${to.target}`
-			if (to?.kind !== 'formula' || seen.includes(to.target)) return undefined
-			return linearOf(world.definition(to.target)?.element.formula?.expression, leafOf(undefined, context, substitute, [...seen, to.target]))
+			if (to?.kind !== 'formula') return undefined
+			if (!known.has(to.target)) {
+				known.set(to.target, undefined)
+				known.set(to.target, linearOf(world.definition(to.target)?.element.formula?.expression, leafOf(undefined, context, substitute, known)))
+			}
+			return known.get(to.target)
 		}
 		// 逐筆的運算裡，不同代號的同一個欄位不是同一個值。
 		const key = `${placeKey(place)}${typeof node.field === 'string' && node.of !== undefined ? `@${String(node.of)}` : ''}`
