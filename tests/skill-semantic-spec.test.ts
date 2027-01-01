@@ -63,10 +63,16 @@ function reportedCodes(): Set<string> {
 	const codes = new Set<string>()
 	for (const file of sourceFiles(join(root, 'src'))) {
 		for (const match of readFileSync(file, 'utf8').matchAll(/(?:code: |report\('[a-zA-Z]+', |add\('(?:error|warning)', |Error\(|contentDiagnostic\()'([a-z][a-zA-Z]*\.[a-z][a-z_]*)'/g)) codes.add(match[1]!)
-		for (const match of readFileSync(file, 'utf8').matchAll(/^export const (?:NOUN_(?!\w*RELATION)[A-Z_]+|[A-Z_]+_CODE) = '([a-z][a-zA-Z]*\.[a-z][a-z_]*)'$/gm)) codes.add(match[1]!)
+		for (const match of readFileSync(file, 'utf8').matchAll(/^export const (?:NOUN_(?!\w*RELATION)[A-Z_]+|CLAIM_(?!\w*RELATION)[A-Z_]+|NOT_SUPPORTED_YET|[A-Z_]+_CODE) = '([a-z][a-zA-Z]*\.[a-z][a-z_]*)'$/gm)) codes.add(match[1]!)
 		for (const match of readFileSync(file, 'utf8').matchAll(/^\s*'([a-z][a-zA-Z]*\.[a-z][a-z_]*)': [1-5]\d\d,?\s*$/gm)) codes.add(match[1]!)
 	}
 	return codes
+}
+
+/** 主張沒有查完的原因（17 §5.6）：`ReasonCode` 列的，和超過條數上限的那一個（D593）。 */
+function reasonCodes(): string[] {
+	const listed = /export type ReasonCode =((?:\s*\| '[a-z_]+')+)/.exec(readFileSync(join(root, 'src/platform/semantic/state-model/reasons.ts'), 'utf8'))![1]!
+	return ['over_claim_limit', ...[...listed.matchAll(/'([a-z_]+)'/g)].map(match => match[1]!)]
 }
 
 /** 文件裡虛構的名稱（審查準則裡發現的例子、還沒有寫出完整例子的事件和狀態），不是欄位。 */
@@ -80,8 +86,8 @@ describe('specdesk-semantic-spec skill', () => {
 	const contents = skillDocuments()
 
 	it('names only MCP tools that exist', () => {
-		// 覆蓋報告裡目標的結果（`not_hit` 等）也是 snake_case，不是工具。
-		const tools = new Set<string>([...MCP_TOOLS.map(tool => tool.name), ...EXAMPLE_TARGET_RESULTS])
+		// 覆蓋報告裡目標的結果（`not_hit` 等）和主張沒有查完的原因也是 snake_case，不是工具。
+		const tools = new Set<string>([...MCP_TOOLS.map(tool => tool.name), ...EXAMPLE_TARGET_RESULTS, ...reasonCodes()])
 		const mentioned = [...contents.values()].flatMap(toolLikeNames)
 		expect(mentioned.length).toBeGreaterThan(5)
 		expect(mentioned.filter(name => !tools.has(name))).toEqual([])
