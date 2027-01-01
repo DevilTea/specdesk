@@ -115,3 +115,56 @@ export function makeWrong(seed) {
 	const claim = kind === 'reachability' ? { kind, assert: one([op('all', off, op('gt', n('km'), int(top + 1))), op('gte', n('km'), int(top + 2)), op('all', idle, off)]) } : { kind, ...(p(60) ? { when: off } : {}), assert: one([idle, idle, op('gte', n('km'), int(top + 1))]) }
 	return { kind, batch: w.done(claim), tags }
 }
+
+/**
+ * 放回去的錯（mutants.mjs）原來的題目抓不到的，補的骨架：重複建立、同一份依序兩個事件、建立時就觸發事件、剛做的事是別人做的、外面決定的值、環境事件的條件。
+ * 每一種都推得出確定的答案，做錯時結論會相反。數字、名稱、多餘的操作和主張的寫法隨機。
+ */
+export const MISSED = ['重複建立', '依序兩個事件', '建立時觸發事件', '別人做的事', '外面決定的值', '環境事件的條件']
+export function makeMissed(seed) {
+	const family = Math.floor(seed / 8) % MISSED.length, r = rng(seed * 23 + 5), one = a => a[r(a.length)], p = x => r(100) < x, w = builder(r), tags = ['補的骨架', MISSED[family]]
+	const int = v => ({ literal: { type: 'integer', value: String(v) } }), F0 = { literal: { type: 'boolean', value: false } }, at = (l, ...s) => ({ state: { lifecycleId: l }, in: s }), did = (operationId, outcome) => ({ happens: { operationId, ...(outcome ? { outcome } : {}) } }), on = yes(n('on')), acc = { per: { noun: 'acc' } }
+	const fail = (key, name = 'no') => { const o = w.b.findLast(y => y.data.key === key && y.kind === 'operation').data; if (!o.outcomes.some(q => q.key === name)) o.outcomes.unshift({ key: name, kind: 'failure', changes: [] }); return o.outcomes.at(-1) }
+	const life = (key, states, x = {}) => w.b.push({ kind: 'lifecycle', data: { key, initial: 's0', states: Object.fromEntries(Object.entries(states).map(([k, v]) => [k, { on: v }])), ...x } })
+	const N = () => w.N('acc', one([{ type: 'text' }, { type: 'enum', values: ['A', 'B', 'C'].slice(0, 2 + r(2)) }]))
+	/* never：不會發生；ever：做得到 */
+	const say = (never, ever, back = ever) => { const kind = KINDS[seed % 4]; return { kind, batch: w.done(kind === 'invariant' ? { kind, assert: not(never) } : kind === 'reachability' ? { kind, assert: p(50) ? ever : never } : kind === 'recoverability' ? { kind, assert: p(75) ? back : never } : { kind, after: one([ever, not(never)]), never }), tags } }
+	w.N('cnt', { type: 'integer', min: '0', max: '3' }, { initial: '0', ...sys })
+	if (p(40)) w.O('tick', [], { cond: op('lt', n('cnt'), int(1 + r(2))), set: { cnt: op('add', n('cnt'), int(1)) } })
+	if (family === 0) {
+		N(); life('account', { s0: { close: 's1' }, s1: p(30) ? { close: 's1' } : {} }, acc); w.N('on', B, { initial: false, ...acc })
+		w.O('register', ['acc'], { set: { on: F0 } }); Object.assign(fail('register', 'had'), { creates: 'account', whenExists: 'had' })
+		w.O('turn', ['acc'], { cond: at('account', 's0'), set: { on: T } })
+		w.O('close', ['acc']); fail('close').events = [{ lifecycleId: 'account', event: 'close', whenUnavailable: 'no' }]
+		if (KINDS[seed % 4] === 'absence') return { kind: 'absence', batch: w.done({ kind: 'absence', after: p(50) ? on : at('account', 's1'), never: p(50) ? not(on) : at('account', 's0') }), tags }
+		return say(op('all', on, did('register', 'ok')), one([on, op('all', on, at('account', 's1'))]), at('account', 's1'))
+	}
+	if (family === 1 || family === 2) {
+		const made = family === 2, own = made && p(60) ? (N(), acc) : {}, ps = own.per ? ['acc'] : []
+		life('car', { s0: { go: 's1', stop: 's0' }, s1: { go: 's2', stop: 's0' }, s2: p(40) ? { stop: 's2' } : {} }, own)
+		if (made) { w.O('make', ps); const q = own.per ? fail('make', 'had') : w.b.at(-1).data.outcomes?.at(-1) ?? w.b.findLast(y => y.kind === 'operation').data.outcomes.at(-1); Object.assign(q, { creates: 'car', ...(own.per ? { whenExists: 'had' } : {}), events: [{ lifecycleId: 'car', event: 'go' }, ...(p(40) ? [{ lifecycleId: 'car', event: 'go' }] : [])] }) }
+		else { w.O('run', []); fail('run').events = one([['go', 'go'], ['stop', 'go'], ['go', 'stop'], ['go', 'go', 'stop']]).map(event => ({ lifecycleId: 'car', event, whenUnavailable: 'no' })) }
+		if (p(40)) { w.O('more', ps); fail('more').events = [{ lifecycleId: 'car', event: 'stop', whenUnavailable: 'no' }] }
+		return say(at('car', one(made ? ['s0', 's2'] : ['s1', 's2'])), at('car', one(['s1', 's2'])))
+	}
+	if (family === 3) {
+		const top = 1 + r(3)
+		N(); w.N('on', B, { initial: false, ...acc })
+		w.O('turn', ['acc'], { ...(p(50) ? { cond: not(on) } : {}), set: { on: T } })
+		w.O('go', ['acc'], { cond: p(50) ? not(on) : op('all', not(on), op('lt', n('cnt'), int(3))), set: { cnt: int(top) } })
+		return say(op('all', on, did('go', 'ok'), ...(p(70) ? [op('gte', n('cnt'), int(top))] : [])), did('go', 'ok'), did('go', p(50) ? 'no' : 'ok'))
+	}
+	if (family === 4) {
+		w.N('door', one([B, { type: 'integer', min: '0', max: '4' }]), { outside: 'free', ...(p(70) ? {} : {}), ...sys })
+		const d = w.b.findLast(y => y.data.key === 'door').data, num = d.type.type === 'integer', isOpen = num ? op('gte', n('door'), int(3)) : yes(n('door'))
+		d.initial = num ? '0' : false
+		w.N('on', B, { initial: false, ...sys }); w.O('enter', [], { cond: isOpen, set: { on: T } })
+		if (p(40)) w.O('leave', [], { cond: not(isOpen), set: { on: F0 } })
+		return say(op('all', on, op('eq', n('cnt'), int(3))), one([on, op('all', on, not(isOpen))]))
+	}
+	life('car', { s0: { fire: 's1' }, s1: p(50) ? { fire: 's1' } : {} }); w.N('on', B, { initial: false, ...sys })
+	const top = 1 + r(3), ready = one([on, op('gte', n('cnt'), int(top))])
+	w.b.push({ kind: 'rule', data: { anchors: [{ lifecycleId: 'car', event: 'fire', kind: 'condition', predicate: w.predicate(ready) }] } })
+	w.O('arm', [], { set: { on: T, cnt: int(top) } })
+	return say(op('all', at('car', 's1'), not(ready)), at('car', 's1'))
+}

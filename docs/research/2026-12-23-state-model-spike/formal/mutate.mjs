@@ -4,7 +4,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { make } from '../compare/gen-subjects.mjs'
 import { level } from './both.mjs'
-import { KINDS, makeCompares, makeSets, makeWrong } from './gen-formal.mjs'
+import { KINDS, makeCompares, makeMissed, makeSets, makeWrong } from './gen-formal.mjs'
 import { MUTANTS } from './mutants.mjs'
 import { ask, world } from './product.mjs'
 import { to4a } from './spec.mjs'
@@ -20,7 +20,7 @@ for (; log.next < rows.length && Date.now() < until; log.next++) {
 	const open = MUTANTS.map((_, i) => i).filter(i => (!only || only.includes(i)) && log.found[i].caught.length < want)
 	if (!open.length) break
 	const r = rows[log.next], s = +r.id.slice(1), kind = KINDS[s % 4]
-	const { batch } = r.id[0] === 'g' ? make(s, kind) : ({ s: makeSets, d: makeCompares, x: makeWrong })[r.id[0]](s), spec = to4a(batch), text = JSON.stringify(spec), asked = open.filter(i => NEED[i]?.test(text) ?? true)
+	const { batch } = r.id[0] === 'g' ? make(s, kind) : ({ s: makeSets, d: makeCompares, x: makeWrong, m: makeMissed })[r.id[0]](s), spec = to4a(batch), text = JSON.stringify(spec), asked = open.filter(i => NEED[i]?.test(text) ?? true)
 	if (!asked.length) continue
 	const space = await world(spec)
 	for (const i of asked) {

@@ -3,7 +3,7 @@
 const C = 'check-claim.ts', S = 'system.ts', T = 'step.ts', V = 'values.ts'
 export const MUTANTS = [
 	['§1.4', '條件不通過時的外部失敗當成確定', T, [["passed.length > 0 ? unsure : [{ code: 'external_after_failed_condition', operation: call.operation, outcome: outcome.id }]", 'passed.length > 0 ? unsure : []']]],
-	['§1.4', '已經有了也不換成 whenExists', T, [['parts.operation.outcomes.find(item => item.id === outcome.whenExists)', 'parts.operation.outcomes.find(() => false)']]],
+	['§1.4', '已經有了還再建立一次，不換成 whenExists', T, [['...exists === false ? [] : [replaced()], ...exists === true ? [] : go(unsure)', '...go(unsure)']]],
 	['§1.5', '不合型別的那一步當成不會發生', T, [['if (outside.length > 0) return [...absent, lost(outside, conflicts)]', 'if (outside.length > 0) return [...absent]']]],
 	['§1.5', '挑不到值當成不能呼叫', T, [['return sure ? found : [...found,', 'return sure || true ? found : [...found,']]],
 	['§1.3', '同一份依序好幾個事件，只走第一個', T, [["fireEvents(reach, [start], events) : []", 'fireEvents(reach, [start], events.slice(0, 1)) : []']]],
