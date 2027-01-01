@@ -7,6 +7,10 @@ const table = (title, key, of = rows) => { const m = new Map(); for (const r of 
 console.log(`${rows.length} 份`)
 table('分類', r => r.class)
 table('種類', r => r.kind)
+/* 固定要逐份看的一欄：這些裡面引擎答錯也不會算成結論相反。REVIEWED 是看過的清單（一行一份：編號、對或錯、原因） */
+const reviewed = new Map(process.env.REVIEWED ? readFileSync(process.env.REVIEWED, 'utf8').split('\n').map(l => l.match(/^([gsdx]\d+)\t(\S+)\t(.*)$/u)).filter(Boolean).map(m => [m[1], m[2]]) : [])
+const onesided = rows.filter(r => r.class.startsWith('驗算沒有確認'))
+table('只有引擎有結論，每一份都要看引擎對不對', r => `${r.product.verdict === 'holds' ? '引擎說成立' : '引擎說不成立'}，${r.class.includes('預算') ? '驗算用完預算' : '驗算走完了'}：${reviewed.get(r.id) ?? '還沒有看'}`, onesided)
 table('限定的層級不同', r => r.level)
 table('產品沒有查完的原因', r => r.product?.reasons && [...new Set(r.product.reasons.map(x => x.code))].join('、'))
 table('寫不進去、規格有錯', r => ['寫不進去', '規格有錯', '工具丟出', '丟出'].includes(r.class) ? `${r.class}：${(r.why ?? r.product?.why ?? r.oracle?.reason ?? '').slice(0, 130)}` : undefined)
