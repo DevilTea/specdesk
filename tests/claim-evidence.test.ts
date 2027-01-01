@@ -215,5 +215,10 @@ describe('覆蓋和交接', () => {
 		const context = await buildHandoffContext({ index, policy: PRODUCT_IMPACT_POLICY, source: { branch: 'main' }, scope: space.ids['tmp:addEffect']!, gitCommit: 'c', threads: async () => [] })
 		expect(context.affectedClaims?.map(item => [item.key, item.rule, item.operations, item.conclusion]).sort()).toEqual(['empty', 'fails', 'proved'].map(key => [key, space.ids['tmp:claims'], [space.ids['tmp:add']], key === 'fails' ? 'fails' : 'holds']))
 		expect(context.affectedClaims!.every(item => !('path' in item))).toBe(true)
+		// 範圍外的主張還沒有結果時不擋交接（D499），照實寫。
+		const fresh = await openedWith()
+		const gate = claimGate('now')
+		const early = await buildHandoffContext({ index: fresh.index, gate, policy: PRODUCT_IMPACT_POLICY, source: { branch: 'main' }, scope: fresh.space.ids['tmp:addEffect']!, gitCommit: 'c', threads: async () => [] })
+		expect([early.affectedClaims?.map(item => [item.checked, item.state]), gate.open.filter(item => item.subject.kind === 'stateClaim').length]).toEqual([[1, 2, 3].map(() => [false, 'queued']), 0])
 	})
 })

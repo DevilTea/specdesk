@@ -2182,7 +2182,8 @@
         "titled": "{holder}的例子列「{title}」",
         "position": "{holder}的第 {n} 個例子列",
         "unknown": "{holder}的一個例子列"
-      }
+      },
+      "indirectCount": "間接影響到的 {n} 個資源：沒有直接用到改了的內容，但主張的結論可能變 | 間接影響到的 {n} 個資源：沒有直接用到改了的內容，但主張的結論可能變"
     },
     "readiness": {
       "title": "交接前還缺什麼",
@@ -3045,7 +3046,8 @@
       "operationOutcomeNoExpected": "有列命中，但沒有結果欄",
       "operationEnvironmentOutcomePassed": "有列得到這個結果，寫的預期值都相符",
       "operationEnvironmentOutcomeNoExpected": "有列命中，但沒有可以比對的操作後的值",
-      "operationOutcomeGap": "覆蓋缺口"
+      "operationOutcomeGap": "覆蓋缺口",
+      "claims": "主張：{total} 條裡有 {covered} 條成立"
     },
     "targetKind": {
       "formula": "公式",

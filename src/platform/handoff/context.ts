@@ -599,7 +599,7 @@ async function assemble(input: HandoffInput): Promise<HandoffContext> {
 		...(base === undefined ? {} : { base }),
 	})
 	const preview = 'changeSetId' in source
-	const affectedClaims = selects(materials, 'readiness') ? await claimsAffectedBy(index, scopeOperations, gate) : []
+	const affectedClaims = selects(materials, 'readiness') ? await claimsAffectedBy(index, scopeOperations, gate, claims.rules) : []
 	return Object.freeze({
 		contextId,
 		scope: Object.freeze({ ref: expansion.scope.id, kind: expansion.scope.kind, title: titleOf(expansion.scope.kind, expansion.scope.id) }),

@@ -2182,7 +2182,8 @@
         "titled": "Example row “{title}” of {holder}",
         "position": "Example row {n} of {holder}",
         "unknown": "An example row of {holder}"
-      }
+      },
+      "indirectCount": "{n} resource affected indirectly: it does not use what changed, but the result of its claims may change | {n} resources affected indirectly: they do not use what changed, but the results of their claims may change"
     },
     "readiness": {
       "title": "What is missing for handoff?",
@@ -3045,7 +3046,8 @@
       "operationOutcomeNoExpected": "Rows hit it, but none has an outcome column",
       "operationEnvironmentOutcomePassed": "Rows give this outcome, and the values they expect match",
       "operationEnvironmentOutcomeNoExpected": "Rows hit it, but none expects a value after the operation to compare",
-      "operationOutcomeGap": "coverage gap"
+      "operationOutcomeGap": "coverage gap",
+      "claims": "Claims that hold: {covered} of {total}"
     },
     "targetKind": {
       "formula": "Formula",

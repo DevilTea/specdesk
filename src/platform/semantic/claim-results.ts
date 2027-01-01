@@ -5,7 +5,7 @@ import { specErrors } from './claim-errors'
 import { claimResultView, type ClaimResultView } from './claim-evidence'
 import type { RuleClaim } from './claim-format'
 import { onlyClaims, withoutResult, type ClaimGate } from './claim-plan'
-import { runClaim } from './claim-runner'
+import { claimStatus, runClaim } from './claim-runner'
 import { indexWorld } from './index-contributors'
 import { readStateClaim, stateClaimsOf } from './state-claim'
 import { relevantTo } from './state-model/relevant'
@@ -60,8 +60,8 @@ export async function claimTargets(index: DerivedIndex, ruleId: string, gate: Cl
 	})
 }
 
-/** 會被這幾個操作影響的主張（17 §6「哪些算相關」），不論寫在哪一條 Rule；沒有開放時是空的。 */
-export async function claimsAffectedBy(index: DerivedIndex, operations: ReadonlySet<string>, gate: ClaimGate): Promise<readonly AffectedClaim[]> {
+/** 會被這幾個操作影響的主張（17 §6「哪些算相關」），不論寫在哪一條 Rule；沒有開放時是空的。`inScope` 以外的 Rule 的不等（D499：範圍外的主張有沒有結果都不擋交接），現在沒有結果的照實寫。 */
+export async function claimsAffectedBy(index: DerivedIndex, operations: ReadonlySet<string>, gate: ClaimGate, inScope: ReadonlySet<string>): Promise<readonly AffectedClaim[]> {
 	const world = indexWorld(index)
 	const found: AffectedClaim[] = []
 	for (const rule of operations.size === 0 ? [] : world.rules()) {
@@ -72,7 +72,7 @@ export async function claimsAffectedBy(index: DerivedIndex, operations: Readonly
 		})
 		if (related.length === 0) continue
 		const wanted = new Set(related.map(item => item.claim.id))
-		const results = await ruleClaimResults(index, rule.id, onlyClaims(gate, subject => subject.kind === 'stateClaim' && wanted.has(subject.claim)))
+		const results = await ruleClaimResults(index, rule.id, onlyClaims(gate, subject => inScope.has(rule.id) && subject.kind === 'stateClaim' && wanted.has(subject.claim), subject => subject.kind === 'stateClaim' && wanted.has(subject.claim)))
 		for (const { claim, through } of related) found.push({ rule: rule.id, ...summaryOf(claim, results.get(claim.id)!), operations: through })
 	}
 	return found
@@ -104,7 +104,7 @@ export async function ruleClaimResults(index: DerivedIndex, ruleId: string, gate
 		const look = gate.look(world, subject, { node: ruleId, path: claim.path })
 		if (look === 'skipped') return { checked: false, result: { conclusion: 'undecided', reasons: [{ code: 'over_claim_limit', limit: activeClaimLimit() }] } }
 		if (withoutResult(look)) {
-			const status = gate.open.findLast(item => item.subject === subject)?.status.state
+			const status = claimStatus(world, subject)?.status.state
 			return { checked: false, ...(status === 'running' || status === 'queued' || status === 'unavailable' ? { state: status } : { state: 'queued' }) }
 		}
 		return { checked: true, result: claimResultView(world, claim, readStateClaim(await runClaim(world, subject)), errors.of(ruleId, claim.id)) }
