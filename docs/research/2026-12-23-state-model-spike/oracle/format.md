@@ -6,7 +6,7 @@
 - 型別、運算式、決策表、主張：只看和主張有關的。無關的地方看不懂，不影響。
 - 操作、結果、錨點、Lifecycle、effect 的骨架和資源的 `kind`：這些決定誰和主張有關，所以有一個看不懂，整份都沒有查完。
 - `id`、`key`、`title`、`description` 不影響結論，寫了沒關係。
-- 沒有做的例如：`duration`、`instant` 的 `min`／`max`，欄位的 `onlyIf`，`record` 名詞，清單裡的清單，`money`、`uuid`，小數的加減和加總，`mul`、`matches`，決策表的 `guards` 和 `unique` 以外的 `hitPolicy`。
+- 沒有做的例如：`duration`、`instant` 的 `min`／`max`，欄位的 `onlyIf`，`record` 名詞，清單裡的清單，`money`、`uuid`，小數的加減和加總，不是寫死的集合（存下來的、清單的集合欄位、`union`、`intersect`，`in` 的選項有名詞），`mul`、`matches`，決策表的 `guards` 和 `unique` 以外的 `hitPolicy`。
 
 **輸入要合法**：驗算只檢查下面「主體」列的那幾種寫錯（`invalid`）和少寫的 `per`（`undeclared`）。其他的寫錯，例如指到不存在的 `key`、型別對不起來、`creates` 用在寫了 `"system"` 或 `{ lifecycleId }` 的 Lifecycle、同一個操作的一個結果建立一種主體、另一個結果又改到同一種主體，前提是呼叫的人已經擋掉，結果沒有定義，不能拿來比對。
 
@@ -64,6 +64,7 @@
 - `{ state: { lifecycleId, member? }, in: [狀態...] }`。合成的一定要寫 `member`：從根往下到那張狀態圖的路徑，寫成 `"outer.inner"` 或 `["outer", "inner"]`。
 - `{ happens: { operationId, outcome?, with?: { <名詞>: <運算式> } } }`。
 - `{ op, args: [...] }`：`all`、`any`、`not`、`eq`、`neq`、`lt`、`lte`、`gt`、`gte`、`add`、`sub`、`isPresent`。
+- 寫死的集合：`{ op: 'contains', args: [{ literal: { type: 'set', of?: 'text' | 'integer', values: [...] } }, x] }`（沒寫 `of` 是 enum，可以是空的），`{ op: 'in', args: [x, [<固定的值>...]] }`（整數、enum，至少一個；不收文字，11 章 D484）。讀進來時換成一個一個比。`x` 沒有值時求不出值，空的集合也是。
 - `{ op: "if", condition: <運算式>, then: <運算式>, else: <運算式> }`。
 - 對清單逐筆：`{ op: "exists" | "forall" | "count" | "sum", list: "<清單名詞>", as: "<代號>", where?, holds?, of? }`。`exists`、`forall` 用 `holds`（`exists` 省略 `holds` 是有沒有任何一筆），`sum` 用 `of`。
 - 沒有值拿去比較或計算是求不出值；`isPresent` 可以問。期間最大單位是天（`P1D` 是 24 小時）。
