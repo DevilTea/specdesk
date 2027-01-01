@@ -19,7 +19,7 @@ const props = defineProps<{
 const { t, te } = useI18n()
 const shown = computed(() => props.claims.map(claim => ({ claim, text: claimText(claim, { t: (key, named) => t(key, named ?? {}), has: te }) })))
 const kindText = (kind: string): string => te(`spec.claims.kind.${kind}`) ? t(`spec.claims.kind.${kind}`) : kind
-/** 「成立的是」這一段的寫法照種類：一直成立、有機會走到、一定還走得到。 */
+/** 「要成立的是」這一段的寫法照種類：一直成立、有機會走到、一定還走得到。 */
 const conditionText = (kind: string, field: string): string => {
 	const own = `spec.claims.condition.${field}__${kind}`
 	return te(own) ? t(own) : t(`spec.claims.condition.${field}`)

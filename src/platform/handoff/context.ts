@@ -167,7 +167,7 @@ export type HandoffItemContent = Readonly<{
 	definitions?: SemanticNodeView['definitions']
 	/** Rule：作者撰寫的性質檢查到哪裡（W-03g2）。 */
 	properties?: SemanticNodeView['properties']
-	/** Rule：主張說的是什麼（17 §9.4，`state-model-views.ts`）；沒有結論。 */
+	/** Rule：主張說的是什麼，和檢查到哪裡、走法（17 §9.4，`state-model-views.ts`）。 */
 	claims?: SemanticNodeView['claims']
 	/** 名詞：存下來，但不知道一開始的值（17 §9.4）；`data.initial` 是 `null` 時是「沒有值」。 */
 	initialUnknown?: true

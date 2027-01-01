@@ -265,7 +265,7 @@ const outlineBodyId = 'spec-outline-body'
       :data-spec-source-kind="changeSetId ? 'change-set' : 'branch'"
     >
       <template v-if="changeSetId">
-        <div class="min-w-0 flex-1 space-y-1">
+        <div class="min-w-0 flex-1 basis-full space-y-1 sm:basis-0">
           <p class="flex flex-wrap items-center gap-2 text-sm">
             <UBadge
               color="info"
@@ -279,7 +279,10 @@ const outlineBodyId = 'spec-outline-body'
               data-spec-source-change-set
             >{{ changeSetTitle }}</bdi>
           </p>
-          <p class="text-xs text-muted">
+          <p
+            class="text-xs text-muted"
+            data-spec-source-help
+          >
             {{ t('spec.source.previewHelp') }}
           </p>
         </div>

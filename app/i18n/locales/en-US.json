@@ -2830,9 +2830,9 @@
       "condition": {
         "assume": "Assuming",
         "when": "Whenever",
-        "assert": "What holds",
-        "assert__reachability": "Can be reached",
-        "assert__recoverability": "Can still be reached",
+        "assert": "Must hold",
+        "assert__reachability": "Must be reachable",
+        "assert__recoverability": "Must still be reachable",
         "assert__eventually": "Happens in the end",
         "after": "After",
         "until": "Until",

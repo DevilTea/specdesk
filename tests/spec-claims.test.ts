@@ -147,6 +147,24 @@ describe('走到不合規定的值（S5）', () => {
 		expect(done({ conclusion: 'undecided', reasons: [{ code: 'budget' }] }).notes).toEqual([])
 	})
 
+	it('沒有查完的那一條可能的走法和走到不合規定的值是同一條時，只留後者；有別的不同時兩條都留', () => {
+		const same = { ...sold.path!, steps: [{ ...sold.path!.steps[0]!, doubts: [{ code: 'value_out_of_type', operation: sold.operation, outcome: sold.outcome, nouns: [sold.noun] }] }] } as never
+		const only = done({ conclusion: 'undecided', outOfRange: [sold], possiblePath: same })
+		expect([only.path, only.pathTitle, only.reached.length]).toEqual([undefined, undefined, 1])
+		for (const possiblePath of [
+			{ ...sold.path!, start: {} },
+			{ ...sold.path!, steps: [{ ...sold.path!.steps[0]!, doubts: [{ code: 'value_unknown', nouns: [sold.noun] }] }] },
+			{ ...sold.path!, steps: [{ ...sold.path!.steps[0]!, doubts: [{ code: 'value_out_of_type', operation: sold.operation, outcome: sold.outcome, nouns: [named('cash', '現金')] }] }] },
+		] as never[]) expect(done({ conclusion: 'undecided', outOfRange: [sold], possiblePath }).pathTitle).toBe('有一條可能的走法會出錯')
+		// 反例一定留著。
+		expect(done({ conclusion: 'fails', outOfRange: [sold], path: sold.path! }).pathTitle).toBe('怎麼走會不成立')
+	})
+
+	it('條件的標題是要求的語氣，不成立時不會看成已經成立', () => {
+		const titles = (locale: typeof zhTW | typeof enUS) => ['assert', 'assert__reachability', 'assert__recoverability'].map(key => (locale.spec.claims.condition as Record<string, string>)[key])
+		expect([titles(zhTW), titles(enUS as never)]).toEqual([['要成立的是', '要走得到的是', '一定還要走得到的是'], ['Must hold', 'Must be reachable', 'Must still be reachable']])
+	})
+
 	it('診斷上的用同一份句子；沒有給走法時只寫哪裡', () => {
 		const bare: OutOfRangeView = { operation: sold.operation, outcome: sold.outcome, noun: sold.noun }
 		expect(reachedText([sold, bare], copyOf(enUS)).map(item => [item.title, item.path?.steps.length])).toEqual([1, undefined].map(steps => ['The outcome “完成” of “賣出” gives “庫存” a value that is not allowed', steps]))

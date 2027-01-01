@@ -2830,9 +2830,9 @@
       "condition": {
         "assume": "前提",
         "when": "在",
-        "assert": "成立的是",
-        "assert__reachability": "走得到",
-        "assert__recoverability": "都還走得到",
+        "assert": "要成立的是",
+        "assert__reachability": "要走得到的是",
+        "assert__recoverability": "一定還要走得到的是",
         "assert__eventually": "最後一定會",
         "after": "從這件事之後",
         "until": "直到",
