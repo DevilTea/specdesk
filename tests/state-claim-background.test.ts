@@ -288,12 +288,17 @@ describe('用完 CPU 時間而沒有查完的（B6）', () => {
 		const space = await claimsWorkspace(cleanup, [FEATURE, number('a', 0), ...does('add', { a: plus('a', 1) }), rule('tmp:claims', { expression: { claims: Object.fromEntries(Array.from({ length: COUNT }, (_, at) => [`c${at}`, { kind: 'invariant', assert: cmp('lte', n('a'), int(at)) }])) } })])
 		const validate = await validator(await stateIndex(space), 150)
 		const runs = new Map<string, number>()
+		/** 再算到一半被停掉的。 */
+		let interrupted = 0
 		let line: Promise<unknown> = Promise.resolve()
 		// 一次算一條，每條 50 毫秒：一次等待算不完 8 條。沒有人要的停掉，不算算過。
 		setClaimExecutor((job, control) => {
 			if (job.subject.kind !== 'stateClaim') return claimInSlice(structuredClone(job)).then(value => structuredClone(value))
 			let stopped = false
-			control!.cancelled(() => { stopped = true })
+			control!.cancelled(() => {
+				stopped = true
+				if (runs.has(job.key)) interrupted++
+			})
 			const result = line.then(async () => {
 				if (!stopped) await new Promise(resolve => setTimeout(resolve, 50))
 				if (stopped) throw new Error('停掉了')
@@ -310,6 +315,7 @@ describe('用完 CPU 時間而沒有查完的（B6）', () => {
 			for (const wait of [true, false]) expect((await validate({ wait })).complete || 'incomplete').toBe(true)
 			expect(total()).toBe(COUNT * 2)
 		}, { timeout: 20_000 })
+		expect(interrupted).toBe(0)
 		for (let at = 0; at < 3; at++) expect(await validate({ wait: true })).toMatchObject({ complete: true })
 		expect([...runs.values()]).toEqual(Array.from({ length: COUNT }, () => 2))
 		expect(await validate({ recheck: true })).toMatchObject({ complete: true })
