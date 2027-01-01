@@ -31,7 +31,7 @@ export async function claimSpace(cleanup: string[], operations: readonly Semanti
 		// 沒有對照過的寫法另外測；這裡全部當成對照過。
 		return checkClaim(world, own, id('claims'), { compared: new Set(constructsUsed(world, space.relevant(key), own, id('claims')).keys()), maxTime: 60_000, ...options })
 	}
-	const place = (item: string) => item.split('/').map(name).join('.')
+	const place = (item: string) => item.split('/').map(part => world.fieldOf(part)?.key ?? name(part)).join('.')
 	const because = (reasons: readonly Reason[]) => [...new Set(reasons.map(({ code, operation: by, outcome: result, noun: about, nouns = [], lifecycle, lifecycles = [], event, detail, comparison }) => {
 		const at = [by && name(by), result && outcomes.get(result), lifecycle && name(lifecycle), event && events.get(event), ...new Set([...about === undefined ? [] : [about], ...nouns, ...lifecycles].map(place)), detail, comparison].filter(item => item !== undefined)
 		return `${code}${at.length > 0 ? `(${at.join(' ')})` : ''}`
@@ -49,7 +49,7 @@ export async function claimSpace(cleanup: string[], operations: readonly Semanti
 			default: return '.'
 		}
 	}).join(' ')
-	const limit = (item: Limit) => item.kind === 'rows' ? `${name(item.noun)}<=${item.most}` : item.kind === 'subjects' ? `${name(item.subject)}<=${item.most}` : item.kind === 'number' ? `${place(item.place)} capped` : item.kind === 'names_apart' ? item.kind : `${item.kind} ${'operation' in item && item.operation ? `${name(item.operation)}.` : ''}${name(item.noun)}`
+	const limit = (item: Limit) => item.kind === 'rows' ? `${name(item.noun)}<=${item.most}` : item.kind === 'subjects' ? `${name(item.subject)}<=${item.most}` : item.kind === 'number' ? `${place(item.place)} capped` : item.kind === 'names_apart' ? `names_apart ${item.nouns.map(place).sort().join(' ')}` : `${item.kind} ${'operation' in item && item.operation ? `${name(item.operation)}.` : ''}${name(item.noun)}`
 	return {
 		...space,
 		answer,

@@ -278,7 +278,8 @@ describe('整數的識別值和算得出來的固定的數', () => {
 	it('換不成整數的不會相等', async () => {
 		const space = await at(spec(lit('decimal', '5.5')), { never: { kind: 'invariant', assert: not(G) } })
 		expect(space.ask('never')).toBe('holds')
-		expect(space.limits('never')).toEqual(['names_apart'])
+		// 識別值是參數給的，沒有用 `fresh` 挑，不用靠「編號之間不會重複」。
+		expect(space.limits('never')).toEqual([])
 	})
 })
 

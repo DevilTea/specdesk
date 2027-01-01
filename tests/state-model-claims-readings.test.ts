@@ -67,7 +67,7 @@ describe('`fresh` 要避開的值照字面比（D587 (1)）', () => {
 		expect((await claimSpace(cleanup, [R, rooms(['a']), ...pick()], { c: reach('last') })).ask()).toBe('fails')
 		// `open` 之後 `a` 一直在，再也挑不到。
 		const open = [R, rooms([]), ...does('open', { rooms: { edit: { add: [{ record: { id: n('r') } }] } } }, { params: ['r'], when: cmp('eq', { op: 'count', list: 'rooms', as: 'x' }, int(0)) })]
-		expect((await claimSpace(cleanup, [...open, ...pick()], used)).limits()).toContain('names_apart')
+		expect((await claimSpace(cleanup, [...open, ...pick()], used)).limits()).toContain('names_apart z')
 		// 主張讀到 `rooms` 時看得到。
 		const seen = { c: { ...used.c, when: all(used.c.when, cmp('gte', { op: 'count', list: 'rooms', as: 'x' }, int(0))) } }
 		expect((await claimSpace(cleanup, [...open, ...pick()], seen)).ask()).toMatch(/^fails open/u)
@@ -379,7 +379,7 @@ describe('有關的名詞現在的值看不到，或不知道是什麼（D587 (1
 		expect(space.ask('never')).toMatch(/^holds|^undecided /u)
 		// 走得到的照原本的規則列成限定（§5.3，D585 (7)）。
 		expect(space.ask('reach')).toMatch(/^holds|^undecided /u)
-		expect(space.limits('reach')).toContain('names_apart')
+		expect(space.limits('reach')).toContain('names_apart codes.id z')
 		await free(spec([codes, ...bare([]), operation('lose', [outcome('done', { changes: ['codes'] })])], HIT))
 	})
 
