@@ -9,6 +9,7 @@ import { effectResultSubjects } from './effect-results'
 import type { ExpressionWorld } from './expression-world'
 import { effectConflictSubjects, effectValueSubjects, invariantSubject } from './operation-conclusions'
 import { outcomeSelectionSubject } from './outcome-selection'
+import { stateClaimsOf, type StateClaimSubject } from './state-claim'
 
 /**
  * 一份內容要檢查哪些主張、現在有哪些結果（D499）。
@@ -18,6 +19,7 @@ import { outcomeSelectionSubject } from './outcome-selection'
  * - **數量的上限**（{@link activeClaimLimit}）：超過時照持有它的資源的 ID 取前面的，其他的是檢查沒有完成。只看內容，不看誰先算、哪些改到，所以同樣的內容在變更集、長期分支和
  *   重開之後都檢查同樣的主張。ID 是 UUIDv7，後建立的排在後面：真的碰到上限時，沒有檢查的是比較新的 Rule。
  *   操作後的值合不合型別排在全部的最後面：一個結果可能有好幾個，超過上限時先不查它們，不會讓原本查得到的主張變成沒有檢查。有沒有輸入選得到結果（D531，一個操作一個）又排在它們後面。
+ *   狀態模型的主張（17 §2）排在最後面；還沒有開放，平常沒有（`state-claim.ts`）。
  * - **閘門**（{@link ClaimGate}）：驗證、覆蓋和讀取每看一個主張就問一次。`wait` 的閘門只管上限，結果照舊等；`now` 的閘門只用已經有的結果，還沒有的記下來，由呼叫端決定怎麼辦，
  *   不能當成通過，用它算出來的東西在 `open` 不是空的時候也不能快取。{@link onlyClaims} 只看一部分的主張（一個節點、一份交接的範圍）：其他的一律當成不看，有沒有結果都一樣，所以算出來的
  *   東西不隨別的主張算到哪裡改變。例外是呼叫端指明「有結果才看」的（{@link ClaimGate.peek}，交接的建議，D579 (3)）：不等也不要它，所以那一部分會隨它算完了沒有改變。
@@ -34,15 +36,19 @@ function planOf(world: ExpressionWorld): Plan {
 	const known = plans.get(world)
 	if (known?.limit === limit) return known
 	const claims = known?.claims ?? enumerate(world)
-	const plan: Plan = { claims, limit, allowed: claims.length > limit ? new Set(claims.slice(0, limit).map(item => JSON.stringify(item.subject))) : undefined }
+	const plan: Plan = { claims, limit, allowed: claims.length > limit ? new Set(claims.slice(0, limit).map(item => planKey(item.subject))) : undefined }
 	plans.set(world, plan)
 	return plan
 }
+
+/** 算不算進上限只看是哪一條主張，不看規格現在哪裡有錯。 */
+const planKey = (subject: ClaimSubject): string => JSON.stringify(subject.kind === 'stateClaim' ? { ...subject, invalid: undefined } : subject)
 
 function enumerate(world: ExpressionWorld): readonly PlannedClaim[] {
 	const found: PlannedClaim[] = []
 	const results: PlannedClaim[] = []
 	const selections: PlannedClaim[] = []
+	const states: PlannedClaim[] = []
 	for (const rule of world.rules()) {
 		if (world.ruleDeleted(rule.id)) continue
 		const add = (subject: ClaimSubject) => found.push({ subject, holder: rule.id })
@@ -53,6 +59,7 @@ function enumerate(world: ExpressionWorld): readonly PlannedClaim[] {
 			if (invariantSubject(world, rule.id, index)) add({ kind: 'invariant', rule: rule.id, index })
 		}
 		for (const { effect } of effectValueSubjects(world, rule.id)) add({ kind: 'effectValues', rule: rule.id, index: effect.index })
+		for (const { id } of stateClaimsOf(world, rule)) states.push({ subject: { kind: 'stateClaim', rule: rule.id, claim: id }, holder: rule.id })
 	}
 	for (const operation of world.operations()) {
 		for (const { outcome, noun } of effectConflictSubjects(world, operation.id)) found.push({ subject: { kind: 'effect', operation: operation.id, outcome, noun }, holder: operation.id })
@@ -61,7 +68,7 @@ function enumerate(world: ExpressionWorld): readonly PlannedClaim[] {
 		if (outcomeSelectionSubject(world, operation.id)) selections.push({ subject: { kind: 'outcomeSelection', operation: operation.id }, holder: operation.id })
 	}
 	// 同一個資源裡照上面的順序（內容決定的），資源之間照 ID。
-	return [found, results, selections].flatMap(claims => claims.sort((a, b) => compare(a.holder, b.holder)))
+	return [found, results, selections, states].flatMap(claims => claims.sort((a, b) => compare(a.holder, b.holder)))
 }
 
 /** 這份內容要檢查的主張，依 ID 的順序，不含超過上限的。 */
@@ -76,15 +83,21 @@ export function claimsIn(world: ExpressionWorld): readonly PlannedClaim[] {
  */
 export function claimMark({ world, subject, key }: Readonly<{ world: ExpressionWorld; subject: ClaimSubject; key: string }>): string {
 	const anchor = subject.kind === 'anchor' || subject.kind === 'invariant' ? anchorsOf(world.rule(subject.rule)?.data ?? {})[subject.index] : undefined
-	const which = anchor && 'rule' in subject ? [subject.kind, subject.rule, Buffer.from(canonicalJsonBytes(anchor)).toString()] : subject
+	// 狀態模型的主張牽連到哪些錯算在鍵裡，不算是哪一個主張。
+	const which = anchor && 'rule' in subject ? [subject.kind, subject.rule, Buffer.from(canonicalJsonBytes(anchor)).toString()] : subject.kind === 'stateClaim' ? { ...subject, invalid: undefined } : subject
 	return JSON.stringify([which, key])
 }
 
-/** 這份內容要檢查的主張（{@link claimMark}），用來看另一份內容改到了哪些。沒有裝執行的地方時是空的。 */
-export async function claimMarks(world: ExpressionWorld): Promise<ReadonlySet<string>> {
+/**
+ * 這份內容要檢查的主張（{@link claimMark}），用來看另一份內容改到了哪些。沒有裝執行的地方時是空的。
+ *
+ * `invalidFor` 給一條狀態模型的主張牽連到的錯，一定要和驗證時問的相同（`derived-index/validate.ts` 的 `indexClaimMarks`），不然鍵不同，每一條都認成改過。
+ */
+export async function claimMarks(world: ExpressionWorld, invalidFor: (subject: StateClaimSubject) => Promise<readonly string[]>): Promise<ReadonlySet<string>> {
 	const marks = new Set<string>()
 	const breathe = breather()
-	for (const { subject } of claimsIn(world)) {
+	for (const { subject: planned } of claimsIn(world)) {
+		const subject = planned.kind === 'stateClaim' ? { ...planned, invalid: await invalidFor(planned) } : planned
 		const key = claimStatus(world, subject)?.key
 		if (key !== undefined) marks.add(claimMark({ world, subject, key }))
 		await breathe()
@@ -95,7 +108,7 @@ export async function claimMarks(world: ExpressionWorld): Promise<ReadonlySet<st
 /** 超過上限、不檢查的主張。 */
 export function claimSkipped(world: ExpressionWorld, subject: ClaimSubject): boolean {
 	const { allowed } = planOf(world)
-	return allowed !== undefined && !allowed.has(JSON.stringify(subject))
+	return allowed !== undefined && !allowed.has(planKey(subject))
 }
 
 /** 超過上限的主張的診斷裡寫的原因。 */
@@ -142,6 +155,7 @@ const LIMITED: Readonly<Record<ClaimSubject['kind'], boolean>> = {
 	choice: true,
 	outcomeSelection: true,
 	invariant: true,
+	stateClaim: true,
 	boundary: false,
 	condition: false,
 	expressionMutants: false,
