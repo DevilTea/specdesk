@@ -1,0 +1,196 @@
+狀態模型 4a 正式對照，第 4 步：每一種寫法比過幾份（2027-01-01）
+份數來自第 3 步（引擎和驗算都是 64f447d9f），只算換完之後不重複的 6,521 份，而且兩邊結論相同的。寫法的名稱用產品的 constructsUsed，只含和主張有關的。
+
+**現在一種都還不能放進 COMPARED**：第 3 步有 1 份結論相反（d3075），而且還有兩類引擎答錯（step3-findings.txt）。引擎修正之後要用同一批種子重跑、再加一批新的，再重數這張表。
+17 章 §7 另外要求先把相關的錯放回去、確認抓得到，這次沒有做。
+
+「其中不交範圍」少於 10 份的：claim.when:happens 7、list.field:ref 5、noun.list:no_identity 7、op:neq:enum 4、operation.condition:text 8。
+計畫 §3.3 說交了範圍才相同的不算驗算確認過，照那個算法這 5 種也不夠，滿 10 份的剩 154 種。
+
+併含 #425 之後（origin/main 99cf5fad7，本分支 3d8571d51）抽一段重跑，比兩邊的結論、限定和沒有查完的原因：
+種子：s:2001:2300,d:2001:2060,g:72101:72140,g:696101:696140,g:798101:798140,g:17101:17120
+重跑 500 份（其中兩邊都有結論 414），答案相同 500，不同 0
+
+6521 份，兩邊結論相同 4713，結論相反 1
+
+滿 10 份的 159 種（其中 10 到 40 份的 23 種）
+兩邊都有結論｜其中不交範圍｜成立｜不成立｜出現在幾種主張｜用到的份數  寫法
+ 1078 ｜  527 ｜  195 ｜  883 ｜  1 ｜ 1337  claim.after:data
+  130 ｜   73 ｜   22 ｜  108 ｜  1 ｜  207  claim.after:happens
+   63 ｜   30 ｜    9 ｜   54 ｜  1 ｜  115  claim.after:state
+ 3096 ｜ 1516 ｜ 1849 ｜ 1247 ｜  3 ｜ 4232  claim.assert:data
+  261 ｜  132 ｜  164 ｜   97 ｜  3 ｜  402  claim.assert:happens
+  230 ｜  110 ｜  124 ｜  106 ｜  3 ｜  435  claim.assert:state
+  128 ｜   58 ｜   73 ｜   55 ｜  4 ｜  220  claim.assume:data
+  500 ｜  251 ｜  182 ｜  318 ｜  4 ｜  931  claim.for:one
+   51 ｜   30 ｜   23 ｜   28 ｜  3 ｜  101  claim.for:several
+ 1110 ｜  550 ｜  175 ｜  935 ｜  1 ｜ 1349  claim.never:data
+  127 ｜   64 ｜   58 ｜   69 ｜  1 ｜  229  claim.never:happens
+   68 ｜   33 ｜    5 ｜   63 ｜  1 ｜  115  claim.never:state
+  157 ｜   84 ｜   31 ｜  126 ｜  1 ｜  229  claim.until:data
+   52 ｜   21 ｜   11 ｜   41 ｜  1 ｜   88  claim.until:happens
+  482 ｜  250 ｜  427 ｜   55 ｜  1 ｜  911  claim.when:data
+   17 ｜    7 ｜   13 ｜    4 ｜  1 ｜   40  claim.when:happens（少）
+   39 ｜   15 ｜   34 ｜    5 ｜  1 ｜  140  claim.when:state（少）
+ 1262 ｜  626 ｜  226 ｜ 1036 ｜  1 ｜ 1626  claim:absence
+ 1374 ｜  664 ｜  192 ｜ 1182 ｜  1 ｜ 1611  claim:invariant
+ 1225 ｜  600 ｜ 1121 ｜  104 ｜  1 ｜ 1617  claim:reachability
+  852 ｜  431 ｜  737 ｜  115 ｜  1 ｜ 1619  claim:recoverability
+  591 ｜  293 ｜  253 ｜  338 ｜  4 ｜ 1141  edit:add
+   19 ｜   10 ｜    7 ｜   12 ｜  4 ｜   26  edit:add_several（少）
+  198 ｜   91 ｜   83 ｜  115 ｜  4 ｜  387  edit:change
+  310 ｜  150 ｜  137 ｜  173 ｜  4 ｜  550  edit:remove
+   69 ｜   42 ｜   24 ｜   45 ｜  4 ｜  196  environment.condition:guards
+   31 ｜   15 ｜   15 ｜   16 ｜  4 ｜   89  environment.condition:text（少）
+  447 ｜  222 ｜  212 ｜  235 ｜  4 ｜  842  environment.event
+  160 ｜   70 ｜   72 ｜   88 ｜  4 ｜  257  formula:integer
+  503 ｜  255 ｜  239 ｜  264 ｜  4 ｜  800  happens
+  437 ｜  218 ｜  214 ｜  223 ｜  4 ｜  671  happens.outcome
+  111 ｜   63 ｜   71 ｜   40 ｜  4 ｜  181  happens.with
+   29 ｜   18 ｜   16 ｜   13 ｜  4 ｜   70  lifecycle.per:lifecycleId（少）
+  577 ｜  295 ｜  237 ｜  340 ｜  4 ｜ 1070  lifecycle.per:none
+  248 ｜  123 ｜  130 ｜  118 ｜  4 ｜  406  lifecycle.per:nounId
+  108 ｜   48 ｜   59 ｜   49 ｜  4 ｜  210  lifecycle.per:system
+  883 ｜  441 ｜  394 ｜  489 ｜  4 ｜ 1589  lifecycle:fsm
+   58 ｜   26 ｜   27 ｜   31 ｜  4 ｜  125  list.field.setting:integer.max
+  284 ｜  144 ｜  131 ｜  153 ｜  4 ｜  538  list.field.setting:integer.min
+   31 ｜   19 ｜   12 ｜   19 ｜  4 ｜   72  list.field:boolean（少）
+   44 ｜   22 ｜   23 ｜   21 ｜  4 ｜  119  list.field:borrowed
+  288 ｜  135 ｜  122 ｜  166 ｜  4 ｜  632  list.field:enum
+   94 ｜   46 ｜   38 ｜   56 ｜  4 ｜  194  list.field:instant
+  302 ｜  155 ｜  139 ｜  163 ｜  4 ｜  567  list.field:integer
+   16 ｜    5 ｜    5 ｜   11 ｜  3 ｜   38  list.field:ref（少）
+  436 ｜  208 ｜  175 ｜  261 ｜  4 ｜  851  list.field:text
+   38 ｜   16 ｜   18 ｜   20 ｜  4 ｜   92  list.inside_item（少）
+  731 ｜  361 ｜  342 ｜  389 ｜  4 ｜  825  literal.setting:set.of
+  884 ｜  437 ｜  414 ｜  470 ｜  4 ｜  978  literal.setting:set.values
+  188 ｜   89 ｜   76 ｜  112 ｜  4 ｜  293  literal:absent
+ 2194 ｜ 1065 ｜ 1084 ｜ 1110 ｜  4 ｜ 3038  literal:boolean
+  372 ｜  181 ｜  140 ｜  232 ｜  4 ｜  534  literal:duration
+  650 ｜  309 ｜  296 ｜  354 ｜  4 ｜ 1043  literal:enum
+  125 ｜   57 ｜   63 ｜   62 ｜  4 ｜  128  literal:instant
+ 2662 ｜ 1324 ｜ 1253 ｜ 1409 ｜  4 ｜ 4028  literal:integer
+  884 ｜  437 ｜  414 ｜  470 ｜  4 ｜  978  literal:set
+  387 ｜  198 ｜  179 ｜  208 ｜  4 ｜  490  literal:text
+   15 ｜   11 ｜    6 ｜    9 ｜  4 ｜   38  noun.defined_by:predicate（少）
+ 1990 ｜  972 ｜  993 ｜  997 ｜  4 ｜ 2638  noun.initial:boolean
+  214 ｜  103 ｜   82 ｜  132 ｜  4 ｜  366  noun.initial:duration
+  223 ｜  110 ｜  108 ｜  115 ｜  4 ｜  257  noun.initial:enum
+  467 ｜  239 ｜  199 ｜  268 ｜  4 ｜  681  noun.initial:instant
+ 1979 ｜  978 ｜  946 ｜ 1033 ｜  4 ｜ 2969  noun.initial:integer
+  624 ｜  310 ｜  271 ｜  353 ｜  4 ｜ 1217  noun.initial:list
+  466 ｜  240 ｜  209 ｜  257 ｜  4 ｜  560  noun.initial:text
+   12 ｜    7 ｜    9 ｜    3 ｜  4 ｜   12  noun.list:no_identity（少）
+   49 ｜   16 ｜   23 ｜   26 ｜  4 ｜   83  noun.outside:fixed:boolean
+   22 ｜   11 ｜    8 ｜   14 ｜  4 ｜   46  noun.outside:fixed:enum（少）
+  569 ｜  286 ｜  242 ｜  327 ｜  4 ｜  841  noun.outside:fixed:instant
+  278 ｜  127 ｜  140 ｜  138 ｜  4 ｜  378  noun.outside:fixed:integer
+   73 ｜   37 ｜   25 ｜   48 ｜  4 ｜  118  noun.outside:free:boolean
+   23 ｜   10 ｜   12 ｜   11 ｜  4 ｜   40  noun.outside:free:enum（少）
+  363 ｜  177 ｜  138 ｜  225 ｜  4 ｜  741  noun.per:lifecycleId
+  866 ｜  432 ｜  367 ｜  499 ｜  4 ｜ 1347  noun.per:nounId
+ 3680 ｜ 1822 ｜ 1833 ｜ 1847 ｜  4 ｜ 4805  noun.per:system
+  395 ｜  202 ｜  166 ｜  229 ｜  4 ｜  570  noun.setting:instant.optional
+ 1086 ｜  510 ｜  527 ｜  559 ｜  4 ｜ 1755  noun.setting:integer.max
+ 2126 ｜ 1035 ｜ 1012 ｜ 1114 ｜  4 ｜ 3299  noun.setting:integer.min
+   47 ｜   23 ｜   17 ｜   30 ｜  4 ｜   73  noun.setting:integer.optional
+   59 ｜   28 ｜   17 ｜   42 ｜  4 ｜  142  noun.setting:list.ordered
+   67 ｜   36 ｜   23 ｜   44 ｜  4 ｜  141  noun.setting:text.optional
+  206 ｜  103 ｜   99 ｜  107 ｜  4 ｜  236  noun.setting:text.pattern
+ 2107 ｜ 1021 ｜ 1041 ｜ 1066 ｜  4 ｜ 2836  noun:boolean
+  214 ｜  103 ｜   82 ｜  132 ｜  4 ｜  366  noun:duration
+  675 ｜  336 ｜  322 ｜  353 ｜  4 ｜ 1004  noun:enum
+  683 ｜  341 ｜  296 ｜  387 ｜  4 ｜  973  noun:instant
+ 2628 ｜ 1290 ｜ 1272 ｜ 1356 ｜  4 ｜ 3924  noun:integer
+  624 ｜  310 ｜  271 ｜  353 ｜  4 ｜ 1217  noun:list
+ 1570 ｜  781 ｜  691 ｜  879 ｜  4 ｜ 2361  noun:text
+  495 ｜  243 ｜  196 ｜  299 ｜  4 ｜  744  op:add:duration+instant
+ 1196 ｜  586 ｜  526 ｜  670 ｜  4 ｜ 1878  op:add:integer
+ 1855 ｜  919 ｜  787 ｜ 1068 ｜  4 ｜ 2839  op:all:boolean
+  631 ｜  315 ｜  307 ｜  324 ｜  4 ｜  926  op:any:boolean
+  153 ｜   76 ｜   72 ｜   81 ｜  4 ｜  153  op:contains:enum+set
+  306 ｜  146 ｜  156 ｜  150 ｜  4 ｜  370  op:contains:integer+set
+  425 ｜  215 ｜  186 ｜  239 ｜  4 ｜  455  op:contains:set+text
+  368 ｜  182 ｜  165 ｜  203 ｜  4 ｜  696  op:count:list
+ 2184 ｜ 1060 ｜ 1079 ｜ 1105 ｜  4 ｜ 3015  op:eq:boolean
+  518 ｜  256 ｜  222 ｜  296 ｜  4 ｜  851  op:eq:enum
+   50 ｜   29 ｜   22 ｜   28 ｜  4 ｜   79  op:eq:instant
+  853 ｜  403 ｜  397 ｜  456 ｜  4 ｜ 1310  op:eq:integer
+  599 ｜  283 ｜  247 ｜  352 ｜  4 ｜  921  op:eq:text
+  515 ｜  254 ｜  211 ｜  304 ｜  4 ｜  976  op:exists:list
+   59 ｜   25 ｜   19 ｜   40 ｜  4 ｜  148  op:forall:list
+  307 ｜  149 ｜  121 ｜  186 ｜  4 ｜  409  op:gt:instant
+  463 ｜  233 ｜  210 ｜  253 ｜  4 ｜  735  op:gt:integer
+  244 ｜  107 ｜   90 ｜  154 ｜  4 ｜  379  op:gte:instant
+ 1032 ｜  515 ｜  486 ｜  546 ｜  4 ｜ 1558  op:gte:integer
+  102 ｜   56 ｜   46 ｜   56 ｜  4 ｜  185  op:if:boolean
+   48 ｜   23 ｜   20 ｜   28 ｜  4 ｜   57  op:if:integer
+  149 ｜   74 ｜   71 ｜   78 ｜  4 ｜  149  op:in:enum
+  280 ｜  142 ｜  147 ｜  133 ｜  4 ｜  342  op:in:integer
+  395 ｜  202 ｜  166 ｜  229 ｜  4 ｜  570  op:isPresent:instant
+   22 ｜   11 ｜    7 ｜   15 ｜  4 ｜   40  op:isPresent:integer（少）
+   61 ｜   32 ｜   20 ｜   41 ｜  4 ｜  128  op:isPresent:text
+  209 ｜   95 ｜  106 ｜  103 ｜  4 ｜  269  op:lt:instant
+  884 ｜  458 ｜  396 ｜  488 ｜  4 ｜ 1411  op:lt:integer
+   68 ｜   42 ｜   33 ｜   35 ｜  4 ｜  108  op:lte:instant
+  567 ｜  269 ｜  279 ｜  288 ｜  4 ｜  926  op:lte:integer
+   15 ｜    4 ｜    7 ｜    8 ｜  4 ｜   38  op:neq:enum（少）
+  397 ｜  182 ｜  189 ｜  208 ｜  4 ｜  627  op:neq:integer
+   53 ｜   28 ｜   22 ｜   31 ｜  4 ｜  130  op:neq:text
+ 2838 ｜ 1401 ｜ 1072 ｜ 1766 ｜  4 ｜ 3743  op:not:boolean
+  556 ｜  257 ｜  282 ｜  274 ｜  4 ｜  894  op:sub:integer
+ 3249 ｜ 1627 ｜ 1530 ｜ 1719 ｜  4 ｜ 4479  operation.condition:predicate
+  166 ｜   70 ｜   59 ｜  107 ｜  4 ｜  410  operation.condition:table
+   15 ｜    8 ｜   10 ｜    5 ｜  4 ｜   31  operation.condition:text（少）
+ 3486 ｜ 1726 ｜ 1653 ｜ 1833 ｜  4 ｜ 4776  operation.params
+  191 ｜   82 ｜   88 ｜  103 ｜  4 ｜  499  operation.permission:predicate
+  164 ｜   69 ｜   59 ｜  105 ｜  4 ｜  408  operation.successes:table
+ 4251 ｜ 2105 ｜ 2038 ｜ 2213 ｜  4 ｜ 5867  outcome.changes
+   19 ｜   11 ｜    7 ｜   12 ｜  3 ｜   65  outcome.choice:fresh:enum（少）
+  257 ｜  132 ｜  109 ｜  148 ｜  4 ｜  428  outcome.choice:fresh:integer
+  378 ｜  190 ｜  142 ｜  236 ｜  4 ｜  689  outcome.choice:fresh:text
+  180 ｜   80 ｜  108 ｜   72 ｜  4 ｜  328  outcome.choice:integer
+  188 ｜   83 ｜  112 ｜   76 ｜  4 ｜  327  outcome.choice_limit
+  472 ｜  250 ｜  225 ｜  247 ｜  4 ｜  822  outcome.creates
+   15 ｜   10 ｜   10 ｜    5 ｜  4 ｜   49  outcome.effect:missing（少）
+  630 ｜  308 ｜  272 ｜  358 ｜  4 ｜ 1228  outcome.events
+   35 ｜   20 ｜    8 ｜   27 ｜  4 ｜  115  outcome.events:several（少）
+   34 ｜   17 ｜   16 ｜   18 ｜  4 ｜   83  outcome.events:several_lifecycles（少）
+  118 ｜   61 ｜   72 ｜   46 ｜  4 ｜  190  outcome.setting:whenExists
+  661 ｜  295 ｜  280 ｜  381 ｜  4 ｜ 1083  outcome.source:environment
+  580 ｜  285 ｜  254 ｜  326 ｜  4 ｜ 1103  outcome.when_unavailable
+  568 ｜  281 ｜  234 ｜  334 ｜  4 ｜ 1117  read:field
+  160 ｜   70 ｜   72 ｜   88 ｜  4 ｜  257  read:formula
+ 4549 ｜ 2240 ｜ 2196 ｜ 2353 ｜  4 ｜ 6198  read:noun
+  391 ｜  191 ｜  170 ｜  221 ｜  4 ｜  816  read:state
+   85 ｜   29 ｜   28 ｜   57 ｜  4 ｜  187  table.cell:interval:noun:integer
+   39 ｜   10 ｜    6 ｜   33 ｜  4 ｜   81  table.cell:several（少）
+   39 ｜   15 ｜   14 ｜   25 ｜  4 ｜   99  table.cell:value:noun:enum（少）
+   39 ｜   10 ｜    6 ｜   33 ｜  4 ｜   81  table.cell:value:noun:integer（少）
+  109 ｜   60 ｜   39 ｜   70 ｜  4 ｜  327  table.cell:value:predicate
+  208 ｜   94 ｜   71 ｜  137 ｜  4 ｜  512  table.hit_policy:unique
+   39 ｜   15 ｜   14 ｜   25 ｜  4 ｜   99  table.input:noun:enum（少）
+   85 ｜   29 ｜   28 ｜   57 ｜  4 ｜  187  table.input:noun:integer
+  109 ｜   60 ｜   39 ｜   70 ｜  4 ｜  327  table.input:predicate
+   69 ｜   42 ｜   24 ｜   45 ｜  4 ｜  196  table.output:boolean
+  166 ｜   70 ｜   59 ｜  107 ｜  4 ｜  410  table.output:outcome
+
+不夠 10 份的 17 種
+兩邊都有結論｜其中不交範圍｜成立｜不成立｜出現在幾種主張｜用到的份數  寫法
+    3 ｜    2 ｜    0 ｜    3 ｜  1 ｜   17  claim.until:state
+    6 ｜    4 ｜    2 ｜    4 ｜  3 ｜   26  environment.condition:several
+    0 ｜    0 ｜    0 ｜    0 ｜  0 ｜    1  list.field.setting:boolean.optional
+    1 ｜    0 ｜    0 ｜    1 ｜  1 ｜   11  list.field.setting:enum.optional
+    2 ｜    1 ｜    1 ｜    1 ｜  2 ｜    8  list.field.setting:integer.optional
+    3 ｜    1 ｜    1 ｜    2 ｜  3 ｜    3  noun.outside:free:integer
+    0 ｜    0 ｜    0 ｜    0 ｜  0 ｜    1  noun.outside:free:text
+    0 ｜    0 ｜    0 ｜    0 ｜  0 ｜    2  noun.setting:boolean.optional
+    2 ｜    1 ｜    1 ｜    1 ｜  2 ｜   37  noun.setting:enum.optional
+    1 ｜    1 ｜    0 ｜    1 ｜  1 ｜    3  noun.setting:list.maxItems
+    0 ｜    0 ｜    0 ｜    0 ｜  0 ｜    1  op:isPresent:boolean
+    2 ｜    1 ｜    1 ｜    1 ｜  2 ｜   11  op:isPresent:enum
+    0 ｜    0 ｜    0 ｜    0 ｜  0 ｜    1  op:lt:text
+    0 ｜    0 ｜    0 ｜    0 ｜  0 ｜    1  outcome.choice:boolean
+    7 ｜    2 ｜    4 ｜    3 ｜  4 ｜   47  outcome.choice:enum
+    0 ｜    0 ｜    0 ｜    0 ｜  0 ｜    2  outcome.choice:fresh:boolean
+    0 ｜    0 ｜    0 ｜    0 ｜  0 ｜   39  outcome.choice:text
