@@ -1,7 +1,7 @@
-// 第 4 步：每一種寫法（產品的 constructsUsed，只含和主張有關的）在幾份裡兩邊都有結論：counts.mjs <jsonl…>。滿 10 份的條件見 17 章 §7（D555 (10)、D558）。
+// 第 4 步：每一種寫法（產品的 constructsUsed，只含和主張有關的）在幾份裡兩邊都有結論：counts.mjs <不重複的編號檔> <jsonl…>。滿 10 份的條件見 17 章 §7（D555 (10)、D558）。
 // 只有兩邊結論相同的才算。相反的一份都不算，也另外印出來。
 import { readFileSync } from 'node:fs'
-const rows = process.argv.slice(2).flatMap(f => readFileSync(f, 'utf8').trim().split('\n').map(l => JSON.parse(l))), m = new Map()
+const keep = new Set(readFileSync(process.argv[2], 'utf8').trim().split('\n')), rows = process.argv.slice(3).flatMap(f => readFileSync(f, 'utf8').trim().split('\n').map(l => JSON.parse(l))).filter(r => keep.has(r.id)), m = new Map()
 for (const r of rows) for (const c of r.product?.constructs ?? []) {
 	const n = m.get(c) ?? { own: 0, given: 0, holds: 0, fails: 0, seen: 0, kinds: new Set() }
 	n.seen++
