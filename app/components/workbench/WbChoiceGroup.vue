@@ -61,7 +61,7 @@ function choose(value: T): void {
           :class="chosen.has(item.value) ? 'text-primary' : 'text-dimmed'"
           aria-hidden="true"
         />
-        <span class="min-w-0">
+        <span class="min-w-0 wrap-anywhere">
           <span class="block font-medium">{{ item.label }}</span>
           <span
             v-if="item.description"
