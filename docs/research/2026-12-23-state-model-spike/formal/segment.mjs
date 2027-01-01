@@ -5,7 +5,10 @@ import { make } from '../compare/gen-subjects.mjs'
 import { both } from './both.mjs'
 import { KINDS, makeCompares, makeSets } from './gen-formal.mjs'
 import { to4a } from './spec.mjs'
-const [file, wanted] = process.argv.slice(2), had = new Set(existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l).id) : []), until = Date.now() + +(process.env.FOR_MS ?? 1e9)
+import { split } from './split.mjs'
+/* `@<檔案> <第幾份> <共幾份>`：清單從檔案的最後一行讀，照 split.mjs 分。命令列參數太長（約 4,000 個字元以上）時，這台機器會直接把程序砍掉。 */
+const [file, given, index, count] = process.argv.slice(2), wanted = given.startsWith('@') ? split(readFileSync(given.slice(1), 'utf8').trim().split('\n').at(-1), +count)[+index] : given
+const had = new Set(existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l).id) : []), until = Date.now() + +(process.env.FOR_MS ?? 1e9)
 let left = 0
 for (const part of wanted.split(',')) {
 	const [set, a, z] = part.split(':')
