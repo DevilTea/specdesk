@@ -2897,7 +2897,8 @@
         "comparison": "比較 {comparison}",
         "rule": "規則 {rule}",
         "table": "決策表 {table}",
-        "effects": "效果在規則 {effects}"
+        "effects": "效果在規則 {effects}",
+        "other_subject": "別的對象做的"
       },
       "where": {
         "outcome": "「{operation}」的結果「{outcome}」"

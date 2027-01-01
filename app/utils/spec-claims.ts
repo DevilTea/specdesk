@@ -93,7 +93,7 @@ function wording({ t, has }: ClaimCopy) {
 		const detailed = item.detail !== undefined && has(`spec.claims.reason.${item.code}__${item.detail}`)
 		const key = detailed ? `reason.${item.code}__${item.detail}` : has(`spec.claims.reason.${item.code}`) ? `reason.${item.code}` : 'reason.other'
 		const details = [
-			...item.detail === undefined || detailed ? [] : [item.detail],
+			...item.detail === undefined || detailed ? [] : [has(`spec.claims.extra.${item.detail}`) ? say(`extra.${item.detail}`) : item.detail],
 			...item.comparison === undefined ? [] : [say('extra.comparison', { comparison: item.comparison })],
 			...item.rule === undefined ? [] : [say('extra.rule', { rule: item.rule })],
 			...item.table ? [say('extra.table', { table: item.table.key })] : [],

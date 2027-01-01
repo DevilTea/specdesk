@@ -44,7 +44,7 @@ Each entry of `reasons` has a code and a place. Common ones:
 | `owner_missing`, `start_guessed` | Write `per` or `initial` from the requirement ([authoring/stored-data.md](authoring/stored-data.md)). Ask when it does not say |
 | `effect_missing`, `effect_conflict` | Write what the outcome changes the noun to, once |
 | `exists_unhandled`, `unavailable_unhandled` | Say which outcome the caller gets then (`whenExists`, `whenUnavailable`) |
-| `value_out_of_type` | A value may leave its type. When `outOfRange` is there, fix that call. When it is not, the path is not certain: look at the operation the reason names |
+| `value_out_of_type` | A value may leave its type. When `outOfRange` is there, fix that call. When it is not, the path is not certain: look at the operation the reason names. When `detail` says it is another subject, that one can do it, and after that nothing about the claimed one is known either |
 | `budget` | When the CPU time ran out, `recheck: true` together with `wait: true` tries once more. Otherwise say less in one claim |
 | `construct_not_compared` | This version does not check something the claim uses. Rewriting the spec to avoid it is not the goal: report it |
 

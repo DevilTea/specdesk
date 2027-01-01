@@ -96,6 +96,7 @@ describe('句子（S2）', () => {
 		expect(reasons('outcome_undecided', { rule: 'r1' }, { rule: 'r2' }, { table: { id: 't1', key: 'gate' } }, { table: { id: 't2', key: 'price' }, rule: 'r1' })).toEqual(['看不出會不會發生，或會是哪個結果（規則 r1）', '看不出會不會發生，或會是哪個結果（規則 r2）', '看不出會不會發生，或會是哪個結果（決策表 gate）', '看不出會不會發生，或會是哪個結果（規則 r1、決策表 price）'])
 		expect(reasons('effect_conflict', { effects: ['e1', 'e2'] }, { effects: ['e1', 'e3'] })).toEqual(['同一個結果有好幾個效果，改成什麼對不起來（效果在規則 e1、e2）', '同一個結果有好幾個效果，改成什麼對不起來（效果在規則 e1、e3）'])
 		// 有自己那一句的不重複寫細節。
+		expect(reasons('value_out_of_type', { detail: 'other_subject' })).toEqual(['做完之後的值可能超出它的型別（別的對象做的）'])
 		expect(reasons('budget', { detail: 'cpu' })).toEqual(['檢查的時間用完了'])
 		const limits = done({ conclusion: 'holds', level: 'bounded', limits: [{ kind: 'later', subject: { kind: 'lifecycle', ...named('job', '工作') }, operation: named('add', '加一'), most: 3, value: '7' }, { kind: 'later' }] }).limits
 		expect(limits).toEqual(['其他限定（later）「工作」、「加一」、最多 3、值是 7', '其他限定（later）'])

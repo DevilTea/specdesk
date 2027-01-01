@@ -2897,7 +2897,8 @@
         "comparison": "comparison {comparison}",
         "rule": "Rule {rule}",
         "table": "decision table {table}",
-        "effects": "effects in Rule {effects}"
+        "effects": "effects in Rule {effects}",
+        "other_subject": "done by another one"
       },
       "where": {
         "outcome": "the outcome “{outcome}” of “{operation}”"

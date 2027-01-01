@@ -22,7 +22,7 @@ import { relevantTo, textsSpentUnseen, wordKind, type Relevant } from './relevan
 import { stateSystem, type Asked, type Crowd, type Label, type State, type System, type What } from './system'
 import { premisesOf } from './premise'
 import { createStepper } from './step'
-import { creatorsOf, identifies, lifecycleSubject, operationTouches, ownerOf } from './subjects'
+import { creatorsOf, environmentTouches, identifies, lifecycleSubject, operationTouches, ownerOf } from './subjects'
 import { partialValues, type PartialValues } from './taint'
 import { thresholdsOf, unsolved, type Missed, type Stopped } from './thresholds'
 import { nounPlace, placeKey, type Place } from './terms'
@@ -103,6 +103,8 @@ const MAX_TIME = 10_000
 const ROWS = 2
 /** `value_unknown` 的 `detail`：兩邊的文字型別寫法不同，把兩邊寫成一樣就比得出來（17 §5.1〔共識：D564 (5)〕）。 */
 export const UNLIKE_TEXTS = 'text_types_differ'
+/** 走到「不知道會變成什麼」的那一步是別的主體做的（17 §5.6）。 */
+export const OTHER_SUBJECT = 'other_subject'
 /** 每一種主體先真的放幾個，最多幾個（17 §5.1）。 */
 const SUBJECTS = 2
 const MOST_SUBJECTS = 3
@@ -565,6 +567,11 @@ class Search {
 		}).map(([key]) => key).sort()
 		const ended = (attempt: Attempt, again: readonly Missed[] = []): Walk => ({ ...attempt, short: short(), again, stopped: [...stopped.values()] })
 		const spent = (detail: string): Walk => ended({ answer: wrap({ rows, states: 0, status: 'undecided', reasons: [{ code: 'budget', detail }] }), blocked: [], spent: true })
+		const refuted = (item: Readonly<{ asked: Asked; single: System; result: TransitionResult<State, Label> }>): Walk => {
+			const lost = this.lostByOthers(item, rows, bounds, stepper, most)
+			if (typeof lost === 'string') return spent(lost)
+			return ended({ answer: wrap(lost.length > 0 ? { rows, states: 0, status: 'undecided', reasons: lost } : this.settled(item.single, item.asked, item.result)), blocked: [], spent: false })
+		}
 		// 沒有操作建立的一開始就全部都在：除非值全部放進來了，永遠還有沒放進來的。
 		const endless = this.crowd.placed ? this.others.filter(kind => creatorsOf(world, kind).length === 0 && !(this.namesOf(kind)?.complete === true && this.namesOf(kind)!.values.length <= rows.get(kind)!)) : []
 		const unsure: Reason[] = []
@@ -625,8 +632,8 @@ class Search {
 			else if (result.status === 'undecided') result = { ...result, reasons: [...new Set([...result.reasons, ...apart.map(reasonText)])].sort() }
 			found.push({ asked, single, result })
 			if (result.status === 'fails' && !(single.overflow && kind === 'reachability')) {
-				// 有一組確定不成立，整條就不成立。
-				return ended({ answer: wrap(this.settled(single, asked, result)), blocked: [], spent: false })
+				// 有一組確定不成立，整條就不成立；「沒有路」的還要看別的主體。
+				return refuted({ asked, single, result })
 			}
 			if (result.status === 'undecided' && result.exhausted !== undefined) return spent(result.exhausted)
 			if (single.overflow && !(kind === 'reachability' && result.status === 'holds')) return spent('starts')
@@ -663,7 +670,7 @@ class Search {
 			if (others && (this.others.length === 0 || this.crowd.placed)) excluded.push(item.asked.names)
 			else if (others) found.push({ ...item, result: undecidedFrom(item.result, [{ code: 'not_found_in_range', detail: 'subjects', nouns: [...this.others] }])! })
 			else if (item.open) found.push({ ...item, result: item.open })
-			else return ended({ answer: wrap(this.settled(item.single, item.asked, item.result)), blocked: [], spent: false })
+			else return refuted(item)
 		}
 		const open = found.filter(item => item.result.status === 'undecided')
 		const omitted = found.flatMap(item => item.result.omitted.map(reasonOf))
@@ -713,6 +720,40 @@ class Search {
 		const trace = result.trace && this.replay(single, asked, result.trace)
 		if (result.trace && !trace) return { ...base, status: 'undecided', reasons: [{ code: 'replay_mismatch' }] }
 		return result.status === 'fails' ? { ...base, status: 'fails', trace, vacuous: result.vacuous, ...!trace && asked.given.size > 0 ? { asked } : {} } : { ...base, status: 'holds', limits: [], trace }
+	}
+
+	/**
+	 * 「走不到」「回不去」靠沒有別的事會發生。主張說的那種主體沒有另外放別的進來時，別的也會做同樣的事：叫任何一個名字的走得到「不知道會變成什麼」的一步，別的那一個就走得到，
+	 * 那之後主張說的那一個也不知道了（17 §5.1「要放幾個主體」、§1.5），所以不是確定的反例。另外放了別的時，走的時候就看得到。看不完時是哪一個預算。
+	 */
+	private lostByOthers({ asked, single: main, result: { losses } }: Readonly<{ asked: Asked; single: System; result: TransitionResult<State, Label> }>, rows: ReadonlyMap<string, number>, bounds: Bounds, stepper: ReturnType<typeof createStepper>, most: number): readonly Reason[] | string {
+		const { world, relevant, kind } = this.on
+		const alone = [...relevant.claim.subjects].filter(subject => !this.others.includes(subject))
+		if ((kind !== 'reachability' && kind !== 'recoverability') || alone.length === 0) return []
+		const ofOthers = (found: typeof losses): readonly Reason[] => distinctReasons(found.flatMap(({ doubts, trace }) => {
+			const label = trace.steps.at(-1)?.label
+			const touched = label?.kind === 'call' ? operationTouches(world, label.operation).subjects
+				: label?.kind === 'event' ? environmentTouches(world, relevant.environment.find(item => item.lifecycle === label.lifecycle && item.event === label.event)!).subjects : new Set<string>()
+			return alone.some(subject => touched.has(subject)) ? doubts.map(reasonOf).map((reason): Reason => ({ ...reason, detail: reason.detail ?? OTHER_SUBJECT })) : []
+		}))
+		const own = ofOthers(losses)
+		if (own.length > 0) return own
+		if (main.overflow) return 'starts'
+		// 這一組是全部走完才說沒有路的；叫別的名字的另外走完。`for` 的值不影響做不做得到。
+		const named = new Map(this.asked.map(item => [textOf([...item.names]), item]))
+		named.delete(textOf([...asked.names]))
+		for (const other of named.values()) {
+			const single = this.systemFor(other, rows, bounds, stepper)
+			const result = checkTransitions(createTransitionGraph(single.system, { maxStates: Math.max(1, most - this.states), stop: this.stop }), { kind: 'invariant', applies: single.here, assert: () => true })
+			this.states += result.states
+			const found = ofOthers(result.losses)
+			if (found.length > 0) return found
+			if (single.overflow) return 'starts'
+			if (result.status === 'undecided' && result.exhausted !== undefined) return result.exhausted
+			// 範圍外的那一步也可能走到不知道。
+			if (result.omitted.length > 0) return distinctReasons(result.omitted.map(reasonOf))
+		}
+		return []
 	}
 
 	/** 記下確定走得到的不合型別（17 §5.4）：附得出走法、重放對得上才算。 */
