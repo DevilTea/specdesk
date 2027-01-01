@@ -10,11 +10,15 @@ import { itemOf, leaves, nounPlace, origins, placeField, placeKey, type Item, ty
  * **看不出來時多連，只在 §6 第 8 點是保守的**：多放幾個相關的名詞和操作，只是多走一些狀態。拿同一組來決定 `fresh` 要避開哪些值時相反：多連一個，就多避開一個其實可以挑到的值，少看到一些走法，會把會錯的說成成立。
  * 那時只能用確定連在一起的（17 §1.1 寫的那幾種），看不出來的要算成沒有查完，不能直接拿這裡的來用。
  *
+ * 列「不同的編號之間當成不會重複」時（`apart.ts`）也拿這裡的組看是不是同一種：多連會漏列，所以只認 17 §1.1 寫的那幾種關係（{@link origins}），不能為了保守多加。
+ *
  * 只有三種關係會連：同一個名詞；`effect` 把一個的值原封不動存進另一個；`ref` 和它指的那份清單的識別欄位。比較、`happens` 的 `with` 和主張裡的任何寫法都不連。看整份規格沒有刪除的操作，和主張相不相關都算。
  */
 export type Flows = Readonly<{
 	/** 和這個名詞（純量的）同一組的每一個地方，包括它自己。 */
 	groupOf: (noun: string) => readonly Place[]
+	/** 和這個地方（清單的欄位也可以）同一組的。 */
+	groupAt: (place: Place) => readonly Place[]
 }>
 
 const cache = new WeakMap<ExpressionWorld, Flows>()
@@ -88,5 +92,6 @@ function connect(world: ExpressionWorld): Flows {
 		const at = root(key)
 		groups.set(at, [...groups.get(at) ?? [], place])
 	}
-	return { groupOf: noun => parents.has(noun) ? groups.get(root(noun))! : [nounPlace(world, noun)] }
+	const groupAt = (place: Place): readonly Place[] => parents.has(placeKey(place)) ? groups.get(root(placeKey(place)))! : [place]
+	return { groupAt, groupOf: noun => groupAt(nounPlace(world, noun)) }
 }

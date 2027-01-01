@@ -3,7 +3,7 @@ import type { ExpressionWorld } from '../expression-world'
 import { OUTSIDE_FIELD } from '../noun-state'
 import { fieldValueType, type StoredFieldType } from '../noun-type'
 import { nounUses } from '../operation-returns'
-import { isSetting, readPlaces, type Comparison, type Context, type Facts, type Source } from './facts'
+import { isSetting, partParents, readPlaces, storedPart, type Comparison, type Context, type Facts, type Source } from './facts'
 import { boundsOf, isNumeric, numberOf, plus, spanOf, times, whole, ZERO, type Linear, type Rational } from './numbers'
 import { ownerOf } from './subjects'
 import { placeKey, type Place } from './terms'
@@ -38,7 +38,7 @@ export function partialValues(world: ExpressionWorld, facts: Facts, values: Valu
 		grown = false
 		for (const [key, sources] of facts.sources) {
 			if (stored.has(key) || values.group(key)) continue
-			if (!sources.some(source => (source.by === 'places' ? source.places : facts.parents(source.value, source.items, source.context).map(item => item.place)).some(place => isGiven(source.context, place) ? given(source.context, place.noun) : stored.has(placeKey(place))))) continue
+			if (!sources.some(source => partParents(facts, storedPart(world, source), source.context).some(({ place }) => isGiven(source.context, place) ? given(source.context, place.noun) : stored.has(placeKey(place))))) continue
 			stored.add(key)
 			grown = true
 		}

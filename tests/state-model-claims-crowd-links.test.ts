@@ -150,7 +150,7 @@ describe('別人用 `fresh` 挑走的值，這一個就挑不到（D585 (4)(5)�
 			const burn = does('burn', { other: n('z') }, NEW)
 			const claims = { c: { ...back(same('last', 'q'), waiting), for: ['q'] } }
 			expect((await at(spec, claims)).ask()).toBe('holds')
-			expect((await at([...spec, ...burn], claims)).ask()).toMatch(type === TEXT ? /^fails burn\(z=\S+\):done$/u : /^undecided not_found_in_range\(names_apart\)/u)
+			expect((await at([...spec, ...burn], claims)).ask()).toMatch(type === TEXT ? /^fails burn\(z=\S+\):done$/u : /^undecided .*not_found_in_range\(z names_apart\)/u)
 		}
 	})
 
@@ -220,7 +220,7 @@ describe('別人用 `fresh` 挑走的值，這一個就挑不到（D585 (4)(5)�
 		]
 		const space = await at(spec, { c: back(yes(n('merged')), waiting) })
 		expect(space.ask()).toBe('holds')
-		expect(space.limits()).not.toContain('names_apart')
+		expect(space.limits().filter(item => item.startsWith('names_apart'))).toEqual([])
 	})
 })
 
@@ -239,7 +239,7 @@ describe('文字的編號被和主張無關的操作用掉，看不到時列出�
 	it.each(Object.entries(lost))('%s', async (_, extra) => {
 		const space = await at([...base, ...extra], claims)
 		expect(space.ask('c')).toBe('holds')
-		expect(space.limits('c')).toEqual(['names_apart'])
+		expect(space.limits('c')).toEqual(['names_apart z'])
 		// 沒有拿編號去比的，和不是 `recoverability` 的不列。
 		for (const key of ['loose', 'always']) {
 			expect(space.ask(key)).toBe('holds')

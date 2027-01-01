@@ -296,6 +296,23 @@ export function amountsOf(world: ExpressionWorld, value: unknown, given: Readonl
 	return listed(left.found.flatMap(one => right.found.flatMap(other => op === 'add' ? [plus(one, other)] : op === 'sub' ? [plus(one, minus(other))] : op === 'mul' ? rounded(times(one, other)) : other.top === 0n ? [] : rounded(over(one, other)))), false, many)
 }
 
+/**
+ * 給出來的是不是算出來的數，而且說不出是哪幾個：`count`、`sum`，和讀到別的東西的加減。不是哪一個名詞存著的，也沒有寫在規格裡，可能剛好等於任何一個整數的編號。
+ */
+export function computesNumber(world: ExpressionWorld, value: unknown, given: ReadonlySet<string>, seen: ReadonlySet<string> = new Set()): boolean {
+	if (Array.isArray(value)) return value.some(item => computesNumber(world, item, given, seen))
+	if (!isRecord(value) || isRecord(value.literal)) return false
+	const within = (item: unknown) => computesNumber(world, item, given, seen)
+	if (isRecord(value.record)) return Object.values(value.record).some(within)
+	if (value.op === undefined) {
+		const to = value.follow === undefined ? referenceOf(world, value, given) : undefined
+		return to?.kind === 'formula' && !seen.has(to.target) && computesNumber(world, bodyOf(world, to.target), given, new Set([...seen, to.target]))
+	}
+	if (value.op === 'count' || value.op === 'sum' || ARITHMETIC_OPS.has(value.op)) return amountsOf(world, value, given).open
+	// 給出來的是其中一個；`if` 的條件只決定選哪一支。
+	return [value.then, value.else, value.args, value.of].some(within)
+}
+
 /** 決策表的一個輸出，每一列寫死的值。 */
 export function outputValues(world: ExpressionWorld, id: string): readonly Fixed[] {
 	const output = worldOutputs(world).get(id)
@@ -347,6 +364,47 @@ export function wholeParts(world: ExpressionWorld, facts: Pick<Facts, 'placesOf'
 	// 兩邊的型別可能不同，欄位用 `key` 對（{@link placeField}）。
 	const found = new Map(args.flatMap(arg => shape(arg, items)).map(steps => [JSON.stringify(steps.map(step => step.key ?? step.id)), steps]))
 	return [...found.values()].map(steps => args.map(arg => partOf(world, arg, items, context, steps)))
+}
+
+const partsOf = new WeakMap<Comparison | Source, readonly (readonly Part[])[]>()
+
+/** 一個純量的式子當成一格：式子自己，和它原封不動給出來的、算出來的部分。從算出來的 `record` 讀一個欄位時，要走進去才看得到。 */
+function partOfScalar(world: ExpressionWorld, value: unknown, items: Item | undefined, context: Context): Part {
+	const own = partOf(world, value, items, context, [])
+	return { ...own, written: [{ value, items }, ...own.written] }
+}
+
+/**
+ * 一個比較實際上比了哪幾對：整筆 `record`、整份清單是每一個欄位一對（{@link wholeParts}），其他的就是它自己。**要看「拿什麼和什麼比」的地方都用這一個**，不要直接看 `args`：整筆比的時候，`args` 裡看不到是哪一個欄位。
+ */
+export function comparedParts(world: ExpressionWorld, facts: Pick<Facts, 'placesOf'>, comparison: Comparison): readonly (readonly Part[])[] {
+	let found = partsOf.get(comparison)
+	if (!found) {
+		const whole = wholeParts(world, facts, comparison)
+		found = whole.length > 0 ? whole : [comparison.args.map(arg => partOfScalar(world, arg, comparison.items, comparison.context))]
+		partsOf.set(comparison, found)
+	}
+	return found
+}
+
+/** 存進一個地方的是什麼，不分是直接寫的純量，還是整筆 `record`、整份清單裡的一個欄位。 */
+export function storedPart(world: ExpressionWorld, source: Source): Part {
+	if (source.by === 'places') return source
+	let found = partsOf.get(source)
+	if (!found) partsOf.set(source, found = [[partOfScalar(world, source.value, source.items, source.context)]])
+	return found[0]![0]!
+}
+
+/** 一格的值由哪些地方的值算出來，可能重複；`arithmetic` 是加減乘除過的。 */
+export const partParents = (facts: Pick<Facts, 'parents'>, { places, written }: Part, context: Context): readonly Parent[] => [...places.map(place => ({ place, arithmetic: false })), ...written.flatMap(({ value, items }) => facts.parents(value, items, context))]
+
+/** 一格裡有算出來的數，而且說不出是哪幾個（{@link computesNumber}）。 */
+export const partComputes = (world: ExpressionWorld, { written }: Part, { given }: Context): boolean => written.some(({ value }) => computesNumber(world, value, given))
+
+/** 一個讀值的節點剛好就是哪一個地方的值；還有別的可能（另一支、算出來的）時是 undefined。 */
+export function exactPlace(world: ExpressionWorld, node: unknown, items: Item | undefined, context: Context): Place | undefined {
+	const { places, written } = partOf(world, node, items, context, [])
+	return places.length === 1 && written.length === 0 ? places[0] : undefined
 }
 
 /** 走進引用時走多深：`value` 只走公式（值從那裡來），`all` 連 Predicate 和決策表的每一欄也走。 */

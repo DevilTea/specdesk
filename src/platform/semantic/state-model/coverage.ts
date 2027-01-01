@@ -6,7 +6,7 @@ import type { StoredValue } from '../decision-table'
 import { worldOutputs, type ExpressionWorld } from '../expression-world'
 import { fieldValueType, readsList, toBedrockType, type StoredFieldType, type StoredNounType } from '../noun-type'
 import { createEvaluator, inputOf, type Evaluator } from './evaluate'
-import { COMPARISON_OPS, referenceOf, type Comparison, type Context, type Facts, type Source } from './facts'
+import { COMPARISON_OPS, exactPlace, referenceOf, type Comparison, type Context, type Facts, type Source } from './facts'
 import type { View } from './moment'
 import { textOf } from './names'
 import { isNumeric, numberOf, order } from './numbers'
@@ -100,8 +100,8 @@ export function coverageOf(world: ExpressionWorld, facts: Facts, values: Values,
 				return to.kind === 'predicate' && typeof node.noun === 'string' ? asValue(body) : body
 			}
 			if (typeof node.noun === 'string' || typeof node.field === 'string') {
-				const [place, ...others] = facts.placesOf(node, own, context)
-				if (!place || others.length > 0 || typeOf(place.type) === undefined || place.type?.type === 'list' || place.type?.type === 'record') {
+				const place = exactPlace(world, node, own, context)
+				if (!place || typeOf(place.type) === undefined || place.type?.type === 'list' || place.type?.type === 'record') {
 					failed = true
 					return node
 				}

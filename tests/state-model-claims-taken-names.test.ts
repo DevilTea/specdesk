@@ -61,7 +61,7 @@ describe('一開始的資料已經用掉的，`for` 和起點也要試（D585 (7
 		const start = cmp('eq', n('last'), int(77))
 		const spec = [noun('q', NUMBER), noun('z', NUMBER), noun('last', NUMBER, { ...SYSTEM, initial: '77' }), ...does('pick', { last: n('z') }, { when: start, ...fresh('z') }), listed('o', NUMBER, { initial: [{ id: '5' }] })]
 		const space = await at(spec, { reached: reach(same('last', 'q'), Q), back: back(same('last', 'q'), start, Q) })
-		for (const key of ['reached', 'back']) expect(space.ask(key)).toMatch(/^undecided not_found_in_range\(names_apart\)/u)
+		for (const key of ['reached', 'back']) expect(space.ask(key)).toMatch(/^undecided .*not_found_in_range\((?:o\.id z|z o\.id) names_apart\)/u)
 	})
 
 	it('不同型別的識別值不擋：整數的 5 不是文字', async () => {
@@ -75,7 +75,7 @@ describe('一開始的資料已經用掉的，`for` 和起點也要試（D585 (7
 	it('排在前面的那一個放不進型別時，換下一個放得下的', async () => {
 		const start = cmp('eq', n('last'), int(77))
 		const LARGE = { type: 'integer', min: '100' }
-		for (const [ids, answer] of [[['5', '500'], /^undecided not_found_in_range\(names_apart\)/u], [['5'], /^holds$/u]] as const) {
+		for (const [ids, answer] of [[['5', '500'], /^undecided .*not_found_in_range\((?:o\.id z|z o\.id) names_apart\)/u], [['5'], /^holds$/u]] as const) {
 			const spec = [noun('q', LARGE), noun('z', NUMBER), noun('last', NUMBER, { ...SYSTEM, initial: '77' }), noun('fixed', LARGE, { ...SYSTEM, outside: 'fixed' }), ...does('pick', { last: n('z') }, { when: start, ...fresh('z') }), listed('o', NUMBER, { initial: ids.map(id => ({ id })) })]
 			const space = await at(spec, { asked: back(same('last', 'q'), start, Q), fixed: back(same('last', 'fixed'), start) })
 			expect(space.ask('asked')).toMatch(answer)
@@ -101,7 +101,7 @@ describe('一開始的資料已經用掉的，`for` 和起點也要試（D585 (7
 			const space = await at([...base(), ...extra], { ...asked, always: { kind: 'invariant', assert: any(waiting, not(waiting)) } })
 			for (const key of ['reached', 'back']) {
 				expect(space.ask(key)).toMatch(/^holds/u)
-				expect(space.limits(key)).toEqual(['names_apart'])
+				expect(space.limits(key)).toEqual(['names_apart z'])
 			}
 			expect(space.limits('always')).toEqual([])
 		}
@@ -174,7 +174,7 @@ describe('要走到那裡就一定會先用掉的（D585 (7)）', () => {
 		const spec = [listed('o', TEXT, { initial: [] }), flag('open'), ...base(all(waiting, yes(n('open')))), operation('note', [outcome('done', { changes: ['o', 'open'] })]), effect('tmp:opens', 'tmp:note', 'done', { open: TRUE })]
 		const space = await at(spec, { c: reach(same('last', 'q'), Q) })
 		expect(space.ask()).toMatch(/^holds/u)
-		expect(space.limits()).toEqual(['names_apart'])
+		expect(space.limits()).toEqual(['names_apart z'])
 	})
 })
 
@@ -206,7 +206,7 @@ describe('看不到的操作用掉值有限的文字（D585 (6)）', () => {
 	it.each(Object.entries(lost))('%s', async (_, extra) => {
 		const space = await at([...base(), ...extra], asked)
 		expect(space.ask('back')).toBe('holds')
-		expect(space.limits('back')).toEqual(['names_apart'])
+		expect(space.limits('back')).toEqual(['names_apart z'])
 		// 走得到只要有一種走法：和主張無關的都不做就好。
 		expect(space.limits('reached')).toEqual([])
 	})
@@ -217,6 +217,6 @@ describe('看不到的操作用掉值有限的文字（D585 (6)）', () => {
 		expect((await at(spec, claims)).limits()).toEqual([])
 		const space = await at([...spec, ...lost.用fresh挑!], claims)
 		expect(space.ask()).toBe('holds')
-		expect(space.limits()).toEqual(['names_apart'])
+		expect(space.limits()).toEqual(['names_apart z'])
 	})
 })

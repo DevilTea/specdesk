@@ -119,8 +119,9 @@ export function linearOf(value: unknown, leaf: (node: Readonly<Record<string, un
 /** 左邊減右邊。 */
 export function difference(left: unknown, right: unknown, leaf: Parameters<typeof linearOf>[1]): Linear | undefined {
 	const [first, second] = [linearOf(left, leaf), linearOf(right, leaf)]
-	return first && second && add(first, scaled(second, whole(-1)))
+	return first && second && less(first, second)
 }
+export const less = (left: Linear, right: Linear): Linear => add(left, scaled(right, whole(-1)))
 
 /** 每個值各自在 `range` 裡任取時，總和最小和最大多少；沒有界線的是 undefined。 */
 export function spanOf({ constant, terms }: Linear, range: (key: string) => Readonly<{ min: Rational | undefined; max: Rational | undefined }>): Readonly<{ min: Rational | undefined; max: Rational | undefined }> {
