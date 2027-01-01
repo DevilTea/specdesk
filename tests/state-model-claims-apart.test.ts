@@ -89,7 +89,7 @@ describe('兩種編號拿來比', () => {
 	it('另一邊是小數：5 和 5.0 是同一個值，也算', async () => {
 		const spec = [noun('id', ID), noun('lastId', ID, { ...SYSTEM, initial: '1' }), noun('weight', { type: 'decimal', scale: 1 }, { ...SYSTEM, initial: '5.0' }), ...does('order', { lastId: n('id') }, { when: same(n('lastId'), int(1)), ...fresh('id') })]
 		const space = await claimSpace(cleanup, spec, { never: never(same(n('lastId'), n('weight'))), reach: { kind: 'reachability', assert: same(n('lastId'), n('weight')) } })
-		// 和小數比的 `fresh` 照數字處理，現在一律沒有查完；走不到的原因裡要寫出是哪兩種。
+		// `weight` 現在存著 5.0，挑不挑得到 5 有兩種讀法（D587 (13)）；走不到的原因裡要寫出是哪兩種。
 		expect(space.ask('never')).toMatch(/^undecided/u)
 		expect(space.ask('reach')).toMatch(/^undecided .*not_found_in_range\((?:id weight|weight id) names_apart\)/u)
 	})
@@ -154,18 +154,18 @@ describe('編號和規格寫死的數比', () => {
 		const count = { op: 'count', list: 'us', as: 'u' }
 		const more = [list('us', CODE, [{ id: 'a' }]), noun('size', ID, { ...SYSTEM, initial: '7' }), ...does('measure', { size: count })]
 		const claims = { direct: isOne(count), minus: isOne(cmp('sub', int(2), count)), fixed: isOne(cmp('add', int(2), int(3))) }
-		const listed = async (rows: readonly Json[]) => {
+		const listed = async (rows: readonly Json[], answer: RegExp) => {
 			const space = await claimSpace(cleanup, [...spec(ID, '9', rows), ...more], claims)
-			// 和算出來的數比的 `fresh` 照數字處理，現在一律沒有查完；之後查得完時不能漏，所以直接看會列哪幾種。
-			expect(space.ask('direct')).toMatch(/^undecided/u)
+			expect(space.ask('direct')).toMatch(answer)
+			// 結論不一定會列出限定，所以直接看會列哪幾種。
 			return Object.fromEntries(Object.keys(claims).map((key) => {
 				const [relevant, claim] = [space.relevant(key), space.claim(key)]
 				return [key, valuesOf(space.world, factsOf(space.world, relevant, claim), relevant, claim).apart.length]
 			}))
 		}
 		// 算得出是 5 的不是「不知道是多少」，和 `ts` 的 1 無關。
-		expect(await listed([{ id: '1' }])).toEqual({ direct: 2, minus: 2, fixed: 0 })
-		expect(await listed([])).toEqual({ direct: 0, minus: 0, fixed: 0 })
+		expect(await listed([{ id: '1' }], /^(?:holds|undecided)/u)).toEqual({ direct: 2, minus: 2, fixed: 0 })
+		expect(await listed([], /^(?:fails|undecided)/u)).toEqual({ direct: 0, minus: 0, fixed: 0 })
 	})
 
 	it('放不進型別的數不算', async () => {

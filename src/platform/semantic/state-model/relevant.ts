@@ -15,7 +15,7 @@ import { lifecycleTriggers } from '../operation-lifecycle'
 import type { Reads } from './reads'
 import { claimSubjectsOf, creatorsOf, environmentTouches, lifecycleSubject, mayRunOut, operationTouches, ownerOf, type ClaimSubjects } from './subjects'
 import { nounPlace, placeKey } from './terms'
-import { identitiesOf, isIdentity } from './values'
+import { identitiesOf, isIdentity, numericPlaces } from './values'
 
 /**
  * 哪些算相關（17 §6〔共識：D555〕）：從主張讀到的名詞和 Lifecycle、`happens` 的操作開始，照第 1 到 8 點反覆加，直到不再變多。和主張無關的篩掉的是**值**，不是碰到了誰。
@@ -62,21 +62,23 @@ export function relevantTo(world: ExpressionWorld, claim: RuleClaim): Relevant {
 const freshPicks = (world: ExpressionWorld, found: Spread): readonly string[] => [...new Set([...found.operations.keys()].flatMap(id => operationParts(world, id)?.outcomes ?? []).flatMap(({ outcome }) => outcome.choices ?? []).filter(({ noun, fresh }) => fresh && spentKind(world, world.noun(noun)?.type) !== undefined && !mayRunOut(world, noun)).map(({ noun }) => noun))]
 
 /**
- * `invariant`、`absence` 的反例平常可以把挑到的值換成一個全新的，挑不到哪一個沒有差別。指定了某個值、和挑的連成一組時不能換（D587 (13)）：寫死的整數、`for` 的值、主張說的主體、`fixed` 和沒寫的起始值。寫死的文字本來就一定避開。
+ * `invariant`、`absence` 的反例平常可以把挑到的值換成一個全新的，挑不到哪一個沒有差別。指定了某個值、和挑的連成一組時不能換（D587 (13)）：寫死的整數、拿去算或和算出來的數比的整數、`for` 的值、主張說的主體、`fixed` 和沒寫的起始值。寫死的文字本來就一定避開。
  *
  * 寫死的整數不分寫在主張或相關的操作的條件裡：「`last` 是 5 才做得到的 `mark`」和主張直接寫 5 一樣。
  */
 function pinnedPicks(world: ExpressionWorld, claim: RuleClaim, found: Spread): ReadonlySet<string> {
 	const picks = claim.claim.kind === 'invariant' || claim.claim.kind === 'absence' ? freshPicks(world, found) : []
 	if (picks.length === 0) return new Set()
-	const links = linkNames(world, factsOf(world, found, claim), found.nouns.keys(), () => undefined)
+	const facts = factsOf(world, found, claim)
+	const links = linkNames(world, facts, found.nouns.keys(), () => undefined)
+	const { counted } = numericPlaces(world, facts, links)
 	const rootOf = (noun: string) => {
 		const key = links.touch(nounPlace(world, noun))
 		return key === undefined ? undefined : links.root(key)
 	}
 	const still = [...found.nouns.keys()].filter(noun => ownerOf(world, noun).kind !== 'none' && (world.noun(noun)!.data[OUTSIDE_FIELD] === 'fixed' || !Object.hasOwn(world.noun(noun)!.data, INITIAL_FIELD)))
 	const named = new Set([...claimSubjects(claim.claim), ...found.claim.subjects, ...still].filter(noun => world.noun(noun) !== undefined).map(rootOf))
-	const numbers = new Set([...links.members()].filter(([, keys]) => keys.some(key => nameKind(world, links.known.get(key)!.type) === 'integer' && (links.textsAt(key).size > 0 || links.uncertain.has(key)))).map(([root]) => root))
+	const numbers = new Set([...links.members()].filter(([, keys]) => keys.some(key => nameKind(world, links.known.get(key)!.type) === 'integer' && (links.textsAt(key).size > 0 || counted.has(key)))).map(([root]) => root))
 	return new Set(picks.filter((noun) => {
 		const root = rootOf(noun)
 		return root !== undefined && (named.has(root) || numbers.has(root))

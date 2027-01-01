@@ -295,7 +295,10 @@ export function randomSubjects({ pick, n: roll, chance }: Rng, style?: Rng, coun
 	]
 
 	// ---- 窮舉 ----
-	const verdicts = (): readonly Verdict[] => {
+	/** 兩種主體的編號都是文字時，名字可能剛好一樣：那時 `fresh` 要避開另一種叫這個名字的（17 §1.1「用不完的看全部」）。 */
+	const worded = (kind: number) => kinds[kind]!.noun !== undefined && !kinds[kind]!.integer && kinds[kind]!.only === undefined
+	/** `twin` 是主張說的兩種主體剛好同名的那一對；不會同時存在的那一對不問（§2，D592）。 */
+	const walk = (twin: boolean): readonly (Verdict & { asked: boolean })[] => {
 		type Node = { world: World; step: Step | undefined; next: number[] }
 		const nodes: Node[] = []
 		const known = new Map<string, number>()
@@ -393,6 +396,7 @@ export function randomSubjects({ pick, n: roll, chance }: Rng, style?: Rng, coun
 				}
 				for (const who of calls) {
 					const made = item.creates
+					if (twin && made !== undefined && kinds[made]!.fresh && worded(made) && who[made] === MINE && (world.sys.last === MINE || kinds.some((other, kind) => kind !== made && worded(kind) && (who[kind] === MINE || (other.made && world.ones[kind]!.some(one => one.name === MINE)))))) continue
 					if (item.when.length > 0 && !item.when.some(holds => holds.value({ world, who, q }))) {
 						add(world, { op: item.key, outcome: 'refused', who, q })
 						continue
@@ -404,8 +408,10 @@ export function randomSubjects({ pick, n: roll, chance }: Rng, style?: Rng, coun
 			}
 		}
 		return claims.map(({ kind, main, when, until, about }) => {
+			const pairs = about.filter(worded)
 			let mine: readonly Who[] = [kinds.map(() => undefined)]
 			for (const at of about) mine = mine.flatMap(who => (kinds[at]!.only ?? [MINE, ...(at === 0 && last ? ['A'] : [])]).map(name => who.map((old, index) => index === at ? name : old)))
+			if (twin) mine = pairs.length < 2 ? [] : mine.filter(who => pairs.every(at => who[at] === MINE)).filter(who => nodes.some(({ world }) => about.every(at => world.ones[at]!.some(one => one.name === who[at]))))
 			const counter = mine.some((who) => {
 				const here = ({ world }: Node) => about.every(at => world.ones[at]!.some(one => one.name === who[at]))
 				const holds = (item: Condition | undefined, { world, step }: Node, still = false) => item === undefined || item.holds(world, who, still ? undefined : step, about)
@@ -442,7 +448,15 @@ export function randomSubjects({ pick, n: roll, chance }: Rng, style?: Rng, coun
 				}
 				return false
 			})
-			return { counter, open, lost }
+			return { counter, open, lost, asked: mine.length > 0 }
+		})
+	}
+	const verdicts = (): readonly Verdict[] => {
+		const apart = walk(false)
+		const twins = claims.some(({ about }) => about.filter(worded).length > 1) && kinds.some((kind, at) => kind.fresh && worded(at)) ? walk(true) : []
+		return apart.map(({ counter, open, lost }, at) => {
+			const same = twins[at]
+			return same?.asked ? { counter: counter || same.counter, open: open || same.open, lost: new Set([...lost, ...same.lost]) } : { counter, open, lost }
 		})
 	}
 	return { operations: [...operations, ...written], claims, verdicts }

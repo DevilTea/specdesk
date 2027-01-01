@@ -11,8 +11,9 @@ import { valueSupply } from '../operation-choices'
 import { apartNumbers } from './apart'
 import { comparedPlaces } from './compared'
 import { amountsOf, ARITHMETIC_OPS, comparedParts, exactPlace, fixedValues, givenRead, isSetting, outputValues, partComputes, partParents, readPlaces, referenceOf, storedPart, visitThrough, type Comparison, type Facts, type Source } from './facts'
-import { eachScalar, isDecimal, linkNames, nameKind, relatedPlaces, writtenTexts } from './links'
+import { eachScalar, isDecimal, linkNames, nameKind, relatedPlaces, writtenTexts, type NameLinks } from './links'
 import { boundsOf, difference, isNumeric, largest, less, linearOf, minus, numberOf, order, over, plus, smallest, spanOf, stepOf, times, whole, wholeText, writeNumber, ZERO, type Linear, type NumericType, type Rational } from './numbers'
+import { poolsOf, type Pool } from './pools'
 import { limited, wordKind, type Relevant, type SpentKind } from './relevant'
 import { creatorsOf, identifies, ownerOf } from './subjects'
 import { nounPlace, placeKey, visit, type Item, type Place } from './terms'
@@ -71,6 +72,12 @@ export type Values = Readonly<{
 	clashes: (place: Place, group: NameGroup) => boolean
 	/** 存下來、和 `fresh` 挑的這個名詞有關的地方：現在存著的值也不會挑到（{@link relatedPlaces}）。 */
 	related: (noun: string) => readonly Place[]
+	/** 這個地方在哪一組值用得完的（{@link poolsOf}）；相關的操作沒有用 `fresh` 挑那一組時沒有。 */
+	pool: (place: Place | string) => Pool | undefined
+	/** 值用得完的裡，照字面是哪一個值；沒有值的、不知道的是 undefined。 */
+	spentKey: (type: StoredNounType | StoredFieldType | undefined, value: unknown) => string | undefined
+	/** 這個名詞的型別的每一個值（{@link Values.spentKey}）；太多、沒有全部試的是 undefined。 */
+	everyKey: (noun: string) => readonly string[] | undefined
 	/** 這個值合這個名詞的型別。 */
 	fits: (noun: string, value: string) => boolean
 	/** 這個名詞裡放整數編號的地方；沒有的是 undefined。 */
@@ -95,6 +102,40 @@ const SMALL = 16n
 /** `linear` 裡決策表的輸出的名稱：值是寫死的那幾個。 */
 const OUTPUT = 'output:'
 const ORDERINGS: ReadonlySet<unknown> = new Set(['gt', 'gte', 'lt', 'lte'])
+
+/**
+ * 哪些地方要照數字處理，不能只當成名字（`counted`，{@link placeKey}）：自己的值拿去算、比大小、和小數或算出來的數比。這些地方要的是剛好某一個數，所以照數字處理的 `fresh` 也是指定了值（`relevant.ts` 的 `pinnedPicks`）。
+ * `odd` 是準備的名字不夠用的文字。
+ */
+export function numericPlaces(world: ExpressionWorld, facts: Facts, links: NameLinks): Readonly<{ counted: Set<string>; odd: ReadonlySet<string> }> {
+	const counted = new Set<string>()
+	/** 拿自己的值去算、去比的；`count` 的 `where` 裡讀到的不算，那裡另外看。 */
+	const operands = (value: unknown, items: Item | undefined, context: Comparison['context']) => facts.parents(value, items, context).map(item => item.place)
+	const calculated = (value: unknown, items: Item | undefined, context: Comparison['context']) => {
+		for (const place of operands(value, items, context)) counted.add(placeKey(place))
+	}
+	const odd = new Set<string>()
+	for (const { value, items, context } of facts.bodies) visit(world, value, items, (node, own) => {
+		if (ARITHMETIC_OPS.has(node.op) || ORDERINGS.has(node.op) || node.op === 'min' || node.op === 'max' || node.op === 'sum') calculated(node, own, context)
+		if (node.op === 'collect') for (const item of Array.isArray(node.orderBy) ? node.orderBy : []) if (isRecord(item)) calculated(item.by, own, context)
+		// 文字比先後、比樣式、換大小寫：準備的名字不夠用。
+		if (ORDERINGS.has(node.op) || node.op === 'matches' || node.op === 'foldCase' || node.op === 'min' || node.op === 'max') for (const place of operands(node, own, context)) if (nameKind(world, place.type) === 'text') odd.add(place.noun)
+	})
+	for (const { source, context } of facts.columns) calculated(source, undefined, context)
+	// 整數和小數比、存進小數：小數不當成名字，要試到剛好一樣的那個數，整數這一邊也照數字處理。
+	// 和算出來的數（`count`）比、存進算出來的數也是：那個數不在寫出來的裡面，當成名字就試不到剛好一樣的時候。
+	for (const comparison of facts.comparisons) for (const parts of comparedParts(world, facts, comparison)) {
+		const from = parts.flatMap(part => partParents(facts, part, comparison.context))
+		if (from.some(({ place }) => isDecimal(world, place.type)) || parts.some(part => partComputes(world, part, comparison.context))) for (const { place } of from) counted.add(placeKey(place))
+	}
+	for (const [key, sources] of facts.sources) for (const source of sources) {
+		const part = storedPart(world, source)
+		if (isDecimal(world, facts.places.get(key)!.type)) for (const { place } of partParents(facts, part, source.context)) counted.add(placeKey(place))
+		if (partComputes(world, part, source.context)) counted.add(key)
+	}
+	for (const key of links.uncertain) counted.add(key)
+	return { counted, odd }
+}
 
 export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevant, claim: RuleClaim): Values {
 	const constants = new Map<string, unknown>()
@@ -271,7 +312,9 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 		}
 		return found
 	}
-	const plain = (type: StoredNounType | undefined, noun: string): Domain => {
+	const plain = (from: StoredNounType | StoredFieldType | undefined, noun: string): Domain => {
+		// `ref` 放的是它指的識別欄位的值。
+		const type = from?.type === 'ref' ? fieldValueType(from, world.lists) : from
 		if (type?.type === 'boolean') return { values: [false, true], complete: true }
 		if (type?.type === 'enum') return { values: type.values.map(({ id }) => compiledName(id)), complete: true }
 		if (type && isNumeric(type)) return numeric(type, noun)
@@ -287,32 +330,7 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 	const links = linkNames(world, facts, relevant.nouns.keys(), initial)
 	const { known, root, touch, join } = links
 	const kindOf = (place: Place) => nameKind(world, place.type)
-	const counted = new Set<string>()
-	/** 拿自己的值去算、去比的；`count` 的 `where` 裡讀到的不算，那裡另外看。 */
-	const operands = (value: unknown, items: Item | undefined, context: Comparison['context']) => facts.parents(value, items, context).map(item => item.place)
-	const calculated = (value: unknown, items: Item | undefined, context: Comparison['context']) => {
-		for (const place of operands(value, items, context)) counted.add(placeKey(place))
-	}
-	const odd = new Set<string>()
-	for (const { value, items, context } of facts.bodies) visit(world, value, items, (node, own) => {
-		if (ARITHMETIC_OPS.has(node.op) || ORDERINGS.has(node.op) || node.op === 'min' || node.op === 'max' || node.op === 'sum') calculated(node, own, context)
-		if (node.op === 'collect') for (const item of Array.isArray(node.orderBy) ? node.orderBy : []) if (isRecord(item)) calculated(item.by, own, context)
-		// 文字比先後、比樣式、換大小寫：準備的名字不夠用。
-		if (ORDERINGS.has(node.op) || node.op === 'matches' || node.op === 'foldCase' || node.op === 'min' || node.op === 'max') for (const place of operands(node, own, context)) if (kindOf(place) === 'text') odd.add(place.noun)
-	})
-	for (const { source, context } of facts.columns) calculated(source, undefined, context)
-	// 整數和小數比、存進小數：小數不當成名字，要試到剛好一樣的那個數，整數這一邊也照數字處理。
-	// 和算出來的數（`count`）比、存進算出來的數也是：那個數不在寫出來的裡面，當成名字就試不到剛好一樣的時候。
-	for (const comparison of facts.comparisons) for (const parts of comparedParts(world, facts, comparison)) {
-		const from = parts.flatMap(part => partParents(facts, part, comparison.context))
-		if (from.some(({ place }) => isDecimal(world, place.type)) || parts.some(part => partComputes(world, part, comparison.context))) for (const { place } of from) counted.add(placeKey(place))
-	}
-	for (const [key, sources] of facts.sources) for (const source of sources) {
-		const part = storedPart(world, source)
-		if (isDecimal(world, facts.places.get(key)!.type)) for (const { place } of partParents(facts, part, source.context)) counted.add(placeKey(place))
-		if (partComputes(world, part, source.context)) counted.add(key)
-	}
-	for (const key of links.uncertain) counted.add(key)
+	const { counted, odd } = numericPlaces(world, facts, links)
 	const given = new Set(facts.parts.flatMap(({ params, outcomes }) => [...params, ...outcomes.flatMap(({ outcome }) => (outcome.choices ?? []).map(choice => choice.noun))]))
 	for (const noun of [...given, ...relevant.nouns.keys(), ...relevant.claim.named, ...relevant.subjects.keys()]) for (const place of placesIn(nounPlace(world, noun))) touch(place)
 	const fresh = new Set(facts.parts.flatMap(({ outcomes }) => outcomes.flatMap(({ outcome }) => (outcome.choices ?? []).filter(choice => choice.fresh).map(choice => choice.noun))))
@@ -387,6 +405,8 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 	const identifying = [
 		...[...relevant.nouns.keys()].flatMap(noun => ownerOf(world, noun).kind === 'none' ? [] : placesIn(nounPlace(world, noun)).filter(place => isIdentity(world, place))),
 		...[...relevant.subjects.keys()].filter(noun => world.noun(noun) !== undefined && creatorsOf(world, noun).length > 0).map(noun => nounPlace(world, noun)),
+		// 以前挑過的 enum 也要避開（§1.1），不一定還存在哪裡；整數的另外列成限定（D559）。
+		...[...fresh].map(noun => nounPlace(world, noun)).filter(place => literalsIn(world, place.type) !== 'endless' && wordKind(world, place.type) === 'text'),
 	]
 	for (const parts of facts.parts) for (const outcome of parts.outcomes) for (const { noun, fresh: isFresh } of outcome.outcome.choices ?? []) {
 		const kind = kindOf(nounPlace(world, noun))
@@ -628,7 +648,14 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 		identities: identitiesOf(world, 'integer'),
 		sought: noun => soughtPicks.has(noun),
 	})
-	return { apart, soughtPicks, spent, sought, barred, word, clashes, related, fits, domain, group, groups, numbered, written, constant, initial, bounds, linear, settled, unsupported: [...unsupported].sort() }
+	const poolAt = poolsOf(world, fresh)
+	const pool: Values['pool'] = place => poolAt(typeof place === 'string' ? nounPlace(world, place) : place)
+	const spentKey: Values['spentKey'] = (type, value) => typeof value === 'boolean' ? `boolean ${value}` : word(type?.type === 'set' ? setElementType(type, world.universe, world.lists) as StoredFieldType | undefined : type, value)
+	const everyKey: Values['everyKey'] = (noun) => {
+		const { values: every, complete } = domain(noun)
+		return complete && !every.includes(UNKNOWN_VALUE) ? every.flatMap(value => spentKey(world.noun(noun)?.type, value) ?? []) : undefined
+	}
+	return { pool, spentKey, everyKey, apart, soughtPicks, spent, sought, barred, word, clashes, related, fits, domain, group, groups, numbered, written, constant, initial, bounds, linear, settled, unsupported: [...unsupported].sort() }
 }
 
 const isGiven = (source: Source, place: Place): boolean => source.context.given.has(place.noun) && place.fields.length === 0

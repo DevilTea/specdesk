@@ -254,4 +254,9 @@ describe('哪些名詞算同一組', () => {
 		const seats = noun('seats', { type: 'list', identity: 'no', fields: [field('no', TEXT), field('who', { type: 'ref', list: 'people' })] }, { initial: [], ...SYSTEM })
 		expect(await groups([...BASE, seats, ...go({ people: add({ id: n('given'), nick: lit('text', 'x') }) })], 'given')).toBe('given people seats')
 	})
+
+	it('`set` 裡的 `ref` 也連（D556）', async () => {
+		const team = noun('team', { type: 'set', of: { type: 'ref', list: 'people' } }, { initial: [], ...SYSTEM })
+		expect(await groups([...BASE, team, ...go({ people: add({ id: n('given'), nick: lit('text', 'x') }) })], 'given')).toBe('given people team')
+	})
 })

@@ -1,6 +1,7 @@
 import { isRecord } from '../../../domain/validation'
 import type { ExpressionWorld } from '../expression-world'
 import { listChange, MAPPED_ITEM } from '../list-map'
+import { refReferences } from '../noun-type'
 import { operationParts } from './parts'
 import { itemOf, leaves, nounPlace, origins, placeField, placeKey, type Item, type Place, type Step } from './terms'
 
@@ -12,7 +13,7 @@ import { itemOf, leaves, nounPlace, origins, placeField, placeKey, type Item, ty
  *
  * 列「不同的編號之間當成不會重複」時（`apart.ts`）也拿這裡的組看是不是同一種：多連會漏列，所以只認 17 §1.1 寫的那幾種關係（{@link origins}），不能為了保守多加。
  *
- * 只有三種關係會連：同一個名詞；`effect` 把一個的值原封不動存進另一個；`ref` 和它指的那份清單的識別欄位。比較、`happens` 的 `with` 和主張裡的任何寫法都不連。看整份規格沒有刪除的操作，和主張相不相關都算。
+ * 只有三種關係會連：同一個名詞；`effect` 把一個的值原封不動存進另一個；`ref`（集合裡的也算）和它指的那份清單的識別欄位。比較、`happens` 的 `with` 和主張裡的任何寫法都不連。看整份規格沒有刪除的操作，和主張相不相關都算。
  */
 export type Flows = Readonly<{
 	/** 和這個名詞（純量的）同一組的每一個地方，包括它自己。 */
@@ -57,10 +58,11 @@ function connect(world: ExpressionWorld): Flows {
 			const place = along(start, steps)
 			if (!place) continue
 			add(place)
-			if (place.type?.type !== 'ref') continue
-			const list = nounPlace(world, place.type.list)
-			const identity = list.type?.type === 'list' && list.type.identity !== undefined ? placeField(world, list, { id: list.type.identity, key: undefined }) : undefined
-			if (identity) join(place, identity)
+			for (const { target } of refReferences(place.type)) {
+				const list = nounPlace(world, target)
+				const identity = list.type?.type === 'list' && list.type.identity !== undefined ? placeField(world, list, { id: list.type.identity, key: undefined }) : undefined
+				if (identity) join(place, identity)
+			}
 		}
 	}
 

@@ -9,7 +9,7 @@ import { flowsOf } from './flows'
 import { isDecimal, linkNames, nameKind, type NameLinks } from './links'
 import { operationParts } from './parts'
 import { limited, wordKind, type Relevant } from './relevant'
-import { creatorsOf, identifies, lifecycleSubject, ownerOf } from './subjects'
+import { creatorsOf, identifies, lifecycleSubject, mayRunOut, ownerOf } from './subjects'
 import { nounPlace, placeKey, visit, type Place } from './terms'
 
 /** 把兩邊的值合在一起看的集合運算，也是拿來比：`isEmpty(intersect(a, b))`。這些不在 `comparisons` 裡。 */
@@ -38,7 +38,8 @@ export function apartNumbers(world: ExpressionWorld, facts: Facts, relevant: Pic
 	const { links, fresh } = names
 	const flows = flowsOf(world)
 	const isInteger = (place: Place) => nameKind(world, place.type) === 'integer'
-	const picks = [...fresh].filter(noun => isInteger(nounPlace(world, noun)))
+	// 值用得完的（D556）用過哪些都記著，不靠這個前提。
+	const picks = [...fresh].filter(noun => isInteger(nounPlace(world, noun)) && !mayRunOut(world, noun))
 	if (picks.length === 0) return []
 	const taken = new Set(facts.parts.flatMap(({ params, outcomes }) => [...params, ...outcomes.flatMap(({ outcome }) => (outcome.choices ?? []).map(choice => choice.noun))]))
 	const onlyLinks = new Set(claimSubjects(claim.claim).filter(noun => !taken.has(noun)))

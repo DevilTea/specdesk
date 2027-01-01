@@ -178,7 +178,7 @@ describe('要走到那裡就一定會先用掉的（D585 (7)）', () => {
 	})
 })
 
-describe('照名字處理不了的型別：不說成立，也不說走不到', () => {
+describe('照名字處理不了的型別', () => {
 	const types: Readonly<Record<string, readonly [type: Json, initial: unknown, literal: Json]>> = {
 		小數: [{ type: 'decimal', scale: 2 }, '7.00', lit('decimal', '7.00')],
 		時間點: [{ type: 'instant' }, '2026-01-01T00:00:00Z', lit('instant', '2026-01-01T00:00:00Z')],
@@ -188,11 +188,17 @@ describe('照名字處理不了的型別：不說成立，也不說走不到', (
 		UUID那種長度的文字: [{ type: 'text', maxLength: 36 }, 'zz', lit('text', 'zz')],
 	}
 
-	it.each(Object.entries(types))('%s', async (_, [type, initial, literal]) => {
+	/** 照數字處理、或每一個值都試得到的：一開始就是 `q` 的那一組，和挑一次就是 `q` 的其他每一組，都走得到。 */
+	const counted = new Set(['小數', '時間點', '上下限都有寫的整數'])
+	it.each(Object.entries(types))('%s', async (name, [type, initial, literal]) => {
 		const start = cmp('eq', n('last'), literal)
 		const spec = [noun('q', type), noun('z', type), noun('last', type, { ...SYSTEM, initial }), ...does('pick', { last: n('z') }, { when: start, ...fresh('z') })]
 		const space = await at(spec, { reached: reach(same('last', 'q'), Q), back: back(same('last', 'q'), start, Q), always: { kind: 'invariant', assert: any(start, not(start)) }, never: { kind: 'absence', after: start, never: not(start) } })
-		for (const key of ['reached', 'back', 'always', 'never']) expect(space.ask(key)).toMatch(/^undecided /u)
+		const answers = Object.fromEntries(['reached', 'back', 'always', 'never'].map(key => [key, space.ask(key)]))
+		if (!counted.has(name)) return expect(Object.values(answers).every(answer => answer.startsWith('undecided '))).toBe(true)
+		for (const key of ['reached', 'back', 'always']) expect(answers[key], key).toMatch(/^(?:holds|undecided)/u)
+		expect(answers.reached).toMatch(/^holds/u)
+		expect(answers.never).toMatch(/^fails pick\(/u)
 	})
 })
 

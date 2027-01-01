@@ -150,15 +150,14 @@ describe('不往下查，和其他原因', () => {
 		const none = [flag('x'), noun('q', between(0, 3)), operation('go', [outcome('done', { changes: ['x'], choices: [{ noun: 'q' }] })]), effect('tmp:e', 'go', 'done', { x: TRUE }), predicated('choice', 'tmp:big', 'go', 'done', cmp('gt', n('q'), int(3)))]
 		expect((await at(none, { c: invariant(not(yes(n('x')))) })).ask()).toMatch(/^undecided choice_impossible\(go done q\)$/u)
 		const few = [flag('x'), noun('room', between(1, 3)), noun('used', { type: 'list', fields: [field('id', between(1, 3))] }, { initial: [], ...SYSTEM }), operation('book', [outcome('done', { changes: ['used'], choices: [{ noun: 'room', fresh: true }] })]), effect('tmp:e', 'book', 'done', { used: { edit: { add: [{ record: { id: n('room') } }] } } })]
-		expect((await at(few, { c: invariant(cmp('lte', { op: 'count', list: 'used', as: 'r' }, int(3))) })).ask()).toMatch(/^undecided .*fresh_not_exhausted\(book done room\)/u)
-		expect((await at(few, { c: invariant(cmp('eq', { op: 'count', list: 'used', as: 'r' }, int(0))) })).ask()).toMatch(/^undecided .*fresh_not_exhausted\(book done room\)/u)
+		expect((await at(few, { c: invariant(cmp('lte', { op: 'count', list: 'used', as: 'r' }, int(3))) })).ask()).toBe('undecided choice_impossible(book done room)')
+		expect((await at(few, { c: invariant(cmp('eq', { op: 'count', list: 'used', as: 'r' }, int(0))) })).ask()).toMatch(/^fails book\(room=[123]\):done$/u)
 	})
 
-	it('用得完的 fresh：走到的都符合，也不說成立', async () => {
-		// 第二種只做得到一次，範圍裡看不到挑完；完整的規則（D556）做好之前一律沒有查完。
+	it('用得完的 fresh：走得到挑完的不說成立，只做得到一次的成立', async () => {
 		for (const once of [false, true]) {
 			const spec = [flag('x'), flag('y'), noun('room', between(1, 3)), noun('used', { type: 'list', fields: [field('id', between(1, 3))] }, { initial: [], ...SYSTEM }), operation('book', [failure('no'), outcome('done', { changes: ['used', 'y'], choices: [{ noun: 'room', fresh: true }] })]), predicated('condition', 'tmp:w', 'book', 'no', once ? not(yes(n('y'))) : any(yes(n('y')), not(yes(n('y'))))), effect('tmp:e', 'book', 'done', { y: TRUE, used: { edit: { add: [{ record: { id: n('room') } }] } } })]
-			expect((await at(spec, { c: invariant(not(all(yes(n('x')), yes(n('y'))))) })).ask()).toBe('undecided fresh_not_exhausted(book done room)')
+			expect((await at(spec, { c: invariant(not(all(yes(n('x')), yes(n('y'))))) })).ask()).toBe(once ? 'holds' : 'undecided choice_impossible(book done room)')
 		}
 	})
 
