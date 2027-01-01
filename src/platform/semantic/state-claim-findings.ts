@@ -3,6 +3,7 @@ import type { DerivedIndex, ValidationContext, ValidationDiagnostic } from '../d
 import { breather } from './breather'
 import type { RuleClaim } from './claim-format'
 import { specErrors, type SpecErrors } from './claim-errors'
+import { activeClaimLimit } from './check-limits'
 import { claimLimitText, withoutResult, type ClaimGate } from './claim-plan'
 import { runClaim } from './claim-runner'
 import { exampleColumnTarget, examplesOf } from './examples'
@@ -35,8 +36,8 @@ export const CLAIM_COUNTEREXAMPLE = 'claim.counterexample'
 export const CLAIM_OUT_OF_RANGE = 'claim.out_of_range_reached'
 export const CLAIM_CHECK_INCOMPLETE = 'claim.check_incomplete'
 
-/** 沒有查完的原因（17 §5.6）：代碼和位置（ID）。規格的錯寫的是哪個資源或元素，和它的錯誤碼。 */
-export type ClaimReason = Omit<Reason, 'code'> & Readonly<{ code: string; node?: string; errors?: readonly string[] }>
+/** 沒有查完的原因（17 §5.6）：代碼和位置（ID）。規格的錯寫的是哪個資源或元素，和它的錯誤碼；超過主張數量的上限（`over_claim_limit`，D593）帶上限。 */
+export type ClaimReason = Omit<Reason, 'code'> & Readonly<{ code: string; node?: string; errors?: readonly string[]; limit?: number }>
 /** 一條主張：在哪條 Rule，和它的元素 ID。 */
 export type NamedClaim = Readonly<{ rule: string; claim: string }>
 
@@ -70,7 +71,7 @@ async function collect(index: DerivedIndex, context: ValidationContext): Promise
 		if (!answer) continue
 		const base = { level: 'advisory' as const, file: rule.file, node: rule.id, path: claim.path }
 		if (answer === 'skipped') {
-			all.push({ ...base, kind: 'checkIncomplete', code: CLAIM_CHECK_INCOMPLETE, message: `${claimLimitText()}, so this claim was not checked (17 §5.6).` })
+			all.push({ ...base, kind: 'checkIncomplete', code: CLAIM_CHECK_INCOMPLETE, message: `${claimLimitText()}, so this claim was not checked (17 §5.6).`, reasons: [{ code: 'over_claim_limit', limit: activeClaimLimit() }] })
 			continue
 		}
 		all.push(...ownFindings(world, answer, errors.of(rule.id, claim.id)).map(item => ({ ...base, ...item })))

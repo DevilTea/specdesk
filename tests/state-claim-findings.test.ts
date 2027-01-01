@@ -79,7 +79,7 @@ describe('會報和不會報（F1）', () => {
 		const spec = [number('a', 0), operation('add', [outcome('done', { changes: ['a'] })])]
 		expect(await findings(spec, { c: atMost('a', 2) })).toEqual(['claim.check_incomplete claims /expression/claims/c effect_missing'])
 		setCheckLimits({ lifecycleWork: 4_000_000, proofCases: 4096, claims: 0 })
-		expect(await findings(capped, { c: atMost('a', 2) })).toEqual(['claim.check_incomplete claims /expression/claims/c'])
+		expect(await findings(capped, { c: atMost('a', 2) })).toEqual(['claim.check_incomplete claims /expression/claims/c over_claim_limit'])
 	})
 
 	it('規格有錯時，原因寫錯在哪裡和錯誤碼', async () => {

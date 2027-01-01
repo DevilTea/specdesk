@@ -28,7 +28,7 @@ import { listReviewThreadsSchema, openImpactThreadSchema, openReviewThreadSchema
 import type { SemanticService } from '../server/projects/semantic'
 import type { SemanticViewService } from '../server/projects/semantic-views'
 import { traceabilitySchema } from '../server/semantic-views-http'
-import { changesQuerySchema, derivedScenariosQuerySchema, evaluateQuerySchema, validateQuerySchema, impactQuerySchema, mcpNodeQuerySchema, namesQuerySchema, nodeReadOptions, outlineQuerySchema, replayEventsQuerySchema, searchQuerySchema, semanticBatchSchema } from '../server/semantic-http'
+import { changesQuerySchema, derivedScenariosQuerySchema, evaluateQuerySchema, recheckWaits, validateQueryShape, impactQuerySchema, mcpNodeQuerySchema, namesQuerySchema, nodeReadOptions, outlineQuerySchema, replayEventsQuerySchema, searchQuerySchema, semanticBatchSchema } from '../server/semantic-http'
 import type { WorkspaceSettingsService } from '../server/projects/workspace-settings'
 import type { RejectionCountStore } from '../platform/rejections/counts'
 import { configureSchema } from '../server/workspace-settings-http'
@@ -543,8 +543,8 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 		operation: 'changeset.read',
 		listing: 'everyone',
 		readOnly: true,
-		input: z.object({ changeSetId, ...validateQuerySchema.shape }).strict(),
-		run: async (input, context, services) => services.semantic().validate(context.projectId, input.changeSetId, context.actor, { wait: input.wait }),
+		input: z.object({ changeSetId, ...validateQueryShape.shape }).strict().refine(...recheckWaits),
+		run: async (input, context, services) => services.semantic().validate(context.projectId, input.changeSetId, context.actor, { wait: input.wait, recheck: input.recheck }),
 	}),
 	tool({
 		name: 'get_changes',
