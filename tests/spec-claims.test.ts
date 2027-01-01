@@ -65,6 +65,12 @@ describe('句子（S2）', () => {
 		for (const level of ['proved', 'bounded'] as const) expect([done({ conclusion: 'holds', level, vacuous: 'unsure' })].map(item => [item.conclusion, item.tone])).toEqual([['不確定有沒有檢查到東西', 'warning']])
 	})
 
+	it('走不到的是哪一組', () => {
+		const result: ClaimResultView = { conclusion: 'fails', given: [{ noun: named('kind', '種類'), value: 'bb' }] }
+		expect(done(result).notes).toEqual(['走不到的是 種類 是 bb 的時候。'])
+		expect(claimText(claim({ checked: true, result }), copyOf(enUS)).notes).toEqual(['It cannot be reached for 種類 is bb.'])
+	})
+
 	it('沒有寫層級時不當成證明', () => {
 		expect(done({ conclusion: 'holds' }).conclusion).toBe('成立，只在下面列的範圍裡')
 	})

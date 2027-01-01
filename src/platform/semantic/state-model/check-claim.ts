@@ -76,7 +76,8 @@ export type Excluded = ReadonlyMap<string, unknown>
 export type OutOfRange = Readonly<{ operation: string; outcome: string; noun: string; trace: Trace }>
 export type ClaimAnswer = Walked & Readonly<{ outOfRange?: readonly OutOfRange[] }> & (
 	| Readonly<{ status: 'holds'; limits: readonly Limit[]; /** 沒有問的主體。 */ excluded?: readonly Excluded[]; vacuous?: 'subject' | 'premise' | 'unsure' | undefined; trace?: Trace | undefined }>
-	| Readonly<{ status: 'fails'; vacuous?: 'subject' | undefined; trace?: Trace | undefined }>
+	/** `asked`：`reachability` 走不到的是哪一組（有 `for` 時）。走不到沒有走法可以附，只看答案看不出是哪一組；有好幾組時是最先問到的。其他種類的走法自己帶。 */
+	| Readonly<{ status: 'fails'; vacuous?: 'subject' | undefined; trace?: Trace | undefined; asked?: Asked }>
 	| Readonly<{ status: 'undecided'; reasons: readonly Reason[]; possible?: Trace | undefined }>
 )
 
@@ -708,7 +709,7 @@ class Search {
 		if (result.status === 'undecided') return { ...base, status: 'undecided', reasons: this.reasonsOf(single, result) }
 		const trace = result.trace && this.replay(single, asked, result.trace)
 		if (result.trace && !trace) return { ...base, status: 'undecided', reasons: [{ code: 'replay_mismatch' }] }
-		return result.status === 'fails' ? { ...base, status: 'fails', trace, vacuous: result.vacuous } : { ...base, status: 'holds', limits: [], trace }
+		return result.status === 'fails' ? { ...base, status: 'fails', trace, vacuous: result.vacuous, ...!trace && asked.given.size > 0 ? { asked } : {} } : { ...base, status: 'holds', limits: [], trace }
 	}
 
 	/** 記下確定走得到的不合型別（17 §5.4）：附得出走法、重放對得上才算。 */

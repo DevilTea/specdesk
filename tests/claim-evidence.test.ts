@@ -127,6 +127,16 @@ describe('走法（E2）', () => {
 		expect(lines(found.path!).join('\n')).toMatch(/lamp:off[\s\S]*lamp:off→on/u)
 	})
 
+	it('走不到沒有走法：有 `for` 時帶是哪一組，和走法的 `given` 同一種寫法；其他種類寫在走法裡', async () => {
+		const spec = [noun('kind', { type: 'integer', min: '1', max: '2' }), number('last', 1), ...does('set', { last: n('kind') }, { params: ['kind'], when: cmp('eq', n('kind'), int(1)) })]
+		const own = { for: ['kind'], assert: cmp('eq', n('last'), n('kind')) }
+		const reached = await result(spec, { kind: 'reachability', ...own })
+		expect([reached.conclusion, given(reached.given), reached.path]).toEqual(['fails', 'kind="2"', undefined])
+		const back = await result(spec, { kind: 'recoverability', ...own })
+		expect([back.conclusion, back.given, given(back.path?.given)]).toEqual(['fails', undefined, 'kind="2"'])
+		expect((await result([flag('on')], { kind: 'reachability', assert: yes(n('on')) })).given).toBeUndefined()
+	})
+
 	it('可能的走法標出哪一步不確定', async () => {
 		const spec = [...count, rule('tmp:text', { anchors: [{ operationId: 'add', kind: 'condition', outcome: 'refused' }] })].map(item => item)
 		spec[1] = operation('add', [failure('refused'), outcome('done', { changes: ['a'] })])
@@ -265,6 +275,17 @@ describe('覆蓋和交接', () => {
 		await requestClaims('elsewhere', asked.open)
 		const busy = await buildHandoffContext({ index: fresh.index, gate: claimGate('now'), policy: PRODUCT_IMPACT_POLICY, source: { branch: 'main' }, scope: fresh.space.ids['tmp:addEffect']!, gitCommit: 'c', threads: async () => [] })
 		expect(busy.affectedClaims?.map(item => [item.checked, item.state === 'running' || item.state === 'queued'])).toEqual([1, 2, 3].map(() => [false, true]))
+	})
+
+	it('走不到的那一組 `for` 也帶在交接裡', async () => {
+		compared()
+		const space = await workspace([noun('kind', { type: 'integer', min: '1', max: '2' }), number('last', 1), ...does('set', { last: n('kind') }, { params: ['kind'], when: cmp('eq', n('kind'), int(1)) })], { c: { kind: 'reachability', for: ['kind'], assert: cmp('eq', n('last'), n('kind')) } })
+		const context = await buildHandoffContext({ index: await stateIndex(space), policy: PRODUCT_IMPACT_POLICY, source: { branch: 'main' }, scope: space.ids['tmp:setEffect']!, gitCommit: 'c', threads: async () => [] })
+		// 範圍外的主張這時還沒有結果；等它算完再讀一次。
+		await ruleClaimResults(await stateIndex(space), space.ids['tmp:claims']!, claimGate('wait'))
+		const again = await buildHandoffContext({ index: await stateIndex(space), policy: PRODUCT_IMPACT_POLICY, source: { branch: 'main' }, scope: space.ids['tmp:setEffect']!, gitCommit: 'c', threads: async () => [] })
+		expect(context.affectedClaims).toHaveLength(1)
+		expect(again.affectedClaims?.map(item => [item.conclusion, given(item.given)])).toEqual([['fails', 'kind="2"']])
 	})
 
 	it('範圍裡的主張走到的不合型別擋交接，帶走法（E8）', async () => {

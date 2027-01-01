@@ -16,7 +16,7 @@ A claim says something about every sequence of operations: "stock is never negat
 | --- | --- | --- |
 | `holds`, `level` is `proved` | True for every sequence. `excluded` lists subjects that never exist | Say "proved" |
 | `holds`, `level` is `bounded` | True only inside every entry of `limits` | Report the limits with it, never "proved" |
-| `fails` | `path` is a real sequence that breaks it, step by step. A claim that something can be reached fails without a path: no sequence gets there | Fix the cause |
+| `fails` | `path` is a real sequence that breaks it, step by step. A claim that something can be reached fails without a path: no sequence gets there. With `for`, `given` names one set of values that is never reached; there may be more | Fix the cause |
 | `undecided` | Not finished. `reasons` says why and where. `possiblePath` may be wrong: one of its steps is not certain | Section 3 |
 
 In a path, `null` is no value. An unknown value is `null` too, and is listed in `unknown`.
