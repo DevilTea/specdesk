@@ -1,4 +1,5 @@
 // 數規格用到哪些寫法（RFC 17 §7 的清單用）。每一種寫法數三個數：規格裡有、和主張有關、有關而且結論是成立或不成立。
+// 給了 ask（再問一次的方法）時多一個數：把那種寫法拿掉（drop.mjs），結論從成立變不成立或反過來。有結論不代表真的比到那種寫法，這個數才是。
 // 有沒有關照驗算的 §6（Shape.cone）；相關的操作的參數、挑的值和 for 也算有關。
 // node feat.mjs --blocked <檔案>：verdict 可以不寫；數每一條主張被哪幾種不在 17 章 §7 清單上的寫法擋住（BLOCK 說明怎麼算）。
 // 當成模組：const t = new Tally(); t.add(batch, '<主張的 key>', 結論); t.print()
@@ -6,6 +7,7 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { internals } from './oracle.mjs'
+import { drops } from './drop.mjs'
 
 const PARTS = ['assume', 'when', 'assert', 'after', 'until', 'never'], CMP = ['eq', 'neq', 'lt', 'lte', 'gt', 'gte']
 const has = (o, k) => o !== undefined && o !== null && Object.hasOwn(o, k)
@@ -67,6 +69,7 @@ export function features(batch, claimKey) {
     }
     if (x.op) {
       put(`運算 ${x.op}`, r)
+      if (CMP.includes(x.op)) { const ts = new Set(x.args.map(y => typeOf(y, al))); if (ts.has('integer') && ts.has('decimal')) put('整數和小數比', r) }
       if (CMP.includes(x.op)) put(`${['eq', 'neq'].includes(x.op) ? 'eq、neq' : 'lt、lte、gt、gte'} 比 ${x.args.map(y => typeOf(y, al)).find(Boolean)}`, r)
       if (x.op === 'add' || x.op === 'sub') put(`add、sub 算 ${[...new Set(x.args.map(y => typeOf(y, al)))].sort().join(' 和 ')}`, r)
       for (const k of ['where', 'holds']) if (x.list !== undefined && x[k]) put(`運算 ${x.op} 有 ${k}`, r)
@@ -74,6 +77,9 @@ export function features(batch, claimKey) {
     const inner = x.list !== undefined ? { ...al, [x.as]: x.list } : al
     for (const k of ['args', 'where', 'holds', 'of', 'condition', 'then', 'else', 'record']) if (x[k] !== undefined && typeof x[k] !== 'string') for (const y of k === 'record' ? Object.values(x[k]) : [x[k]]) expr(y, r, where, inner, d + 1)
   }
+
+  // 運算式（沿 Predicate）讀不讀這一份 Lifecycle 的 member
+  const reaches = (x, key, d = 0) => x !== null && typeof x === 'object' && d < 60 && ((x.state?.lifecycleId === key && x.state.member !== undefined) || (typeof x.predicate === 'string' && reaches(preds[x.predicate], key, d + 1)) || Object.values(x).some(y => reaches(y, key, d + 1)))
 
   // ── 主張 ──
   put(`主張 ${claim.kind}`, true)
@@ -147,6 +153,31 @@ export function features(batch, claimKey) {
     }
   }
 
+  // ── 合成的 Lifecycle：裡面的每一層都看 ──
+  const layers = l => l.kind === 'composition' || l.members ? [l, ...Object.values(l.defs ?? {}).flatMap(layers)] : []
+  for (const l of lcs) {
+    const r = lcOK(l.key), ls = layers(l)
+    if (ls.length > 1) put('合成 巢狀', r)
+    for (const c of ls) {
+      if (Object.values(c.events ?? {}).some(to => to.length > 1)) put('合成 公開事件送到好幾個 member', r)
+      for (const w of c.routes ?? []) for (const to of w.to) put(`合成 routes ${to.optional ? '選填' : '必要'}`, r)
+      if (c.finalMembers) put('合成 finalMembers', r)
+      if (Object.values(c.emits ?? {}).some(e => e.final)) put('合成 做完的 signal', r)
+    }
+    // 操作觸發這一份的事件，條件又讀它的 member：讀的一定是這個操作送不到的（§8.1）
+    if (ls.length) for (const q of ops) if (q.outcomes.some(u => (u.events ?? []).some(e => e.lifecycleId === l.key)) && rules.some(R => (R.anchors ?? []).some(a => a.operationId === q.key && ['condition', 'permission'].includes(a.kind) && reaches(a.predicate === undefined ? R.decisionTable?.inputs?.map(i => has(preds, i) ? { predicate: i } : {}) : { predicate: a.predicate }, l.key)))) put('合成 條件讀操作送不到的 member', r && opOK(q.key))
+  }
+
+  // ── 帶樣式的文字、小數當編號 ──
+  const styled = k => { let t = open(nouns.get(k)?.type), d = 0; while (t?.type === 'ref' && d++ < 20) { const l = open(nouns.get(t.list)?.type); t = open(l?.fields?.[l.identity]) } return t?.type === 'text' && (t.pattern !== undefined || t.maxLength !== undefined) }
+  for (const q of ops) { for (const p of q.params ?? []) if (styled(p)) put('帶樣式的文字 參數', opOK(q.key)); for (const u of q.outcomes) for (const c of u.choices ?? []) if (styled(c.noun)) put(`帶樣式的文字 挑的${c.fresh ? '（fresh）' : ''}`, opOK(q.key)) }
+  for (const k of claim.for ?? []) if (styled(k)) put('帶樣式的文字 for', true)
+  for (const l of lcs) { const k = l.per?.noun ?? l.per?.nounId; if (k !== undefined && styled(k)) put('帶樣式的文字 指出主體', lcOK(l.key)) }
+  for (const [k, n] of nouns) { const t = open(n.type), f = t?.type === 'list' ? open(t.fields?.[t.identity]) : null; if (f?.type === 'text' && (f.pattern !== undefined || f.maxLength !== undefined)) put('帶樣式的文字 識別欄位', nounOK.has(k)) }
+  // 清單之間的 ref：to 是每一份清單的欄位指到哪幾份
+  const to = new Map([...nouns].filter(([, n]) => open(n.type)?.type === 'list').map(([k, n]) => [k, Object.values(open(n.type).fields).map(open).filter(t => t?.type === 'ref').map(t => t.list)]))
+  for (const [k, ls] of to) for (const l of ls) put(l === k ? '清單 指到自己' : to.get(l)?.includes(k) ? '清單 互相指' : '清單 指到另一份', nounOK.has(k) && nounOK.has(l))
+
   // ── Lifecycle ──
   for (const l of lcs) {
     const r = lcOK(l.key)
@@ -197,7 +228,9 @@ const T7 = [...['boolean', 'integer', 'integer min', 'integer max', 'integer min
   ...['invariant', 'reachability', 'absence', 'eventually', 'recoverability', ...PARTS, 'for', 'for 兩個以上', 'for 指出主體'].map(t => `主張 ${t}`), ...['when', 'assert', 'after', 'never'].map(t => `讀狀態（主張 ${t}）`), ...['when', 'assert', 'after', 'never', 'until'].map(t => `happens（主張 ${t}）`), 'happens outcome', 'happens with',
   ...['什麼都不加', 'within', 'outcome', 'within 加 outcome'].map(t => `mustRun ${t}`), 'mustRun each 參數', 'mustRun each 主體']
 // 驗算這邊補好、還沒和引擎比過的（第 1–5 項）
-const NEW = ['eq、neq 比 boolean', '引用另一個 Predicate', '欄位 boolean', '清單 沒有識別欄位', '讀狀態（主張 until）', '讀 member 的狀態（主張 until）', '合成的 Lifecycle', ...['條件', '主張 when', '主張 assert', '主張 after', '主張 never'].map(t => `讀 member 的狀態（${t}）`), ...['pattern', 'maxLength', 'unit'].flatMap(t => [`型別的 ${t}`, `欄位的 ${t}`])]
+const NEW = ['eq、neq 比 boolean', '引用另一個 Predicate', '欄位 boolean', '清單 沒有識別欄位', '讀狀態（主張 until）', '讀 member 的狀態（主張 until）', '合成的 Lifecycle', ...['條件', '主張 when', '主張 assert', '主張 after', '主張 never'].map(t => `讀 member 的狀態（${t}）`), ...['pattern', 'maxLength', 'unit'].flatMap(t => [`型別的 ${t}`, `欄位的 ${t}`]),
+  ...['巢狀', '公開事件送到好幾個 member', 'routes 選填', 'routes 必要', 'finalMembers', '做完的 signal', '條件讀操作送不到的 member'].map(t => `合成 ${t}`), ...['參數', '挑的', '挑的（fresh）', 'for', '指出主體', '識別欄位'].map(t => `帶樣式的文字 ${t}`), ...['指到另一份', '指到自己', '互相指'].map(t => `清單 ${t}`),
+  ...['型別', '可以沒有值', 'initial', 'choices', 'outside fixed', '固定的值', '欄位', 'eq、neq 比', 'lt、lte、gt、gte 比'].map(t => `${t} decimal`), '整數和小數比']
 const BLOCK = { '照 §7 的表': new Set(T7), '加上第 1–5 項': new Set([...T7, ...NEW]) }
 // 每一條主張被哪幾種寫法擋住；only：只被這一種擋住
 export function blocked(rows) {
@@ -211,18 +244,26 @@ export function blocked(rows) {
 }
 
 export class Tally {
-  constructor() { this.counts = new Map(); this.total = 0; this.verdicts = {} }
-  add(batch, claimKey, verdict) {
+  constructor() { this.counts = new Map(); this.total = 0; this.verdicts = {}; this.asked = new Map() }
+  // group：同一份規格換幾種問法時給一樣的，只算一份（每一種寫法取最好的那一次）
+  add(batch, claimKey, verdict, { group, ask } = {}) {
+    if (group === undefined || group !== this.group) { this.group = group; this.done = new Map() }
     const { all, rel } = features(batch, claimKey), sure = verdict === 'holds' || verdict === 'fails'
     this.total++; this.verdicts[verdict] = (this.verdicts[verdict] ?? 0) + 1
     for (const f of all) {
-      const c = this.counts.get(f) ?? [0, 0, 0]
-      c[0]++; if (rel.has(f)) { c[1]++; if (sure) c[2]++ }
-      this.counts.set(f, c)
+      const c = this.counts.get(f) ?? [0, 0, 0, 0], had = this.done.get(f) ?? 0
+      let level = !rel.has(f) ? 1 : !sure ? 2 : 3
+      // 夠多了，或試了很多份都不變，就不再試（每一份都要多問好幾次）
+      if (ask && level === 3 && had < 4 && c[3] < 15 && (this.asked.get(f) ?? 0) < 400) {
+        this.asked.set(f, (this.asked.get(f) ?? 0) + 1)
+        if (drops(batch, claimKey, f).some(b => { const v = ask(b); return (v === 'holds' || v === 'fails') && v !== verdict })) level = 4
+      }
+      for (let i = had; i < level; i++) c[i]++
+      this.done.set(f, Math.max(had, level)); this.counts.set(f, c)
     }
   }
   print() {
-    console.log(`共 ${this.total} 份 ${JSON.stringify(this.verdicts)}；規格裡有／和主張有關／有關而且有結論`)
+    console.log(`共 ${this.total} 份 ${JSON.stringify(this.verdicts)}；規格裡有／和主張有關／有關而且有結論／拿掉就變（最多數到 15）`)
     for (const [f, c] of [...this.counts].sort((a, b) => a[0] < b[0] ? -1 : 1)) console.log(`${f}\t${c.join('/')}`)
   }
 }
