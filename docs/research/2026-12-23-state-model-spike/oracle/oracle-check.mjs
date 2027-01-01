@@ -4963,6 +4963,8 @@ const free = { size: undefined, only: undefined, subjects: undefined, wide: unde
   const m2 = [own('m', one, '2'), ...P('sm', [], { m: L(2) })]
   const ways = {
     等於清單筆數: [[own('rows', list(undefined, { k: boo }), []), ...P('put', [], { rows: add({ k: L(true) }) }, o('lt', count('rows'), L(1)))], eq(last, count('rows'))],
+    每筆都算它的加總: [[own('rows', list(undefined, { k: boo }), [{ k: true }])], eq({ op: 'sum', list: 'rows', as: 'r', of: last }, L(1))],
+    存進清單再加總: [[own('rows', list(undefined, { k: one }), []), ...P('put', [], { rows: add({ k: last }) }, all(pr, o('lt', count('rows'), L(1))))], eq({ op: 'sum', list: 'rows', as: 'r', of: { field: 'k', of: 'r' } }, L(1))],
     加一等於2: [[], eq(o('add', last, L(1)), L(2))],
     減一等於0: [[], eq(o('sub', last, L(1)), L(0))],
     自己加自己: [[], eq(o('add', last, last), L(2))],
