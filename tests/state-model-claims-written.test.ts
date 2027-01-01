@@ -157,3 +157,37 @@ describe('求不出來的指到那個運算（17 §5.6）', () => {
 		expect(space.ask('second')).toBe('undecided value_unknown(assert#1)')
 	})
 })
+
+describe('一串公式或 Predicate 各讀前一個兩次（展開後每一層多一倍）', () => {
+	const last = (count: number) => ({ formula: `f${count - 1}` })
+	const chain = (count: number, make: (before: unknown, index: number) => Json) => [
+		...Array.from({ length: count }, (_, index) => number(`x${index}`, 0)),
+		rule('tmp:chain', { expression: { formulas: Object.fromEntries(Array.from({ length: count }, (_, index) => [`f${index}`, { type: NUMBER, expression: index === 0 ? n('x0') : make({ formula: `f${index - 1}` }, index) }])) } }),
+	]
+	/** 每一個的條件看的名詞都不同。 */
+	const own = (before: unknown, index: number): Json => ({ op: 'if', condition: cmp('gt', n(`x${index}`), int(index)), then: plus(before, 1), else: before })
+	const most = (before: unknown): Json => cmp('max', before, plus(before, 1))
+	const inc = does('inc', { x0: plus('x0', 1) })
+	const ask = async (operations: readonly SemanticOperation[], assert: Json) => {
+		const space = await claimSpace(cleanup, operations, { c: always(assert) })
+		// 用完時間是沒有查完，原因是 `budget`。
+		return space.ask('c', { maxTime: 10_000 })
+	}
+
+	it('30 個公式：答案和 4 個時相同，沒有用完時間', async () => {
+		for (const count of [4, 30]) {
+			expect(await ask([...chain(count, own), number('total', 0), ...does('go', { total: last(count) })], cmp('gte', n('total'), int(0)))).toBe('holds')
+			expect(await ask([...chain(count, own), ...inc, flag('lamp'), noun('q', NUMBER), ...does('go', { lamp: TRUE }, { params: ['q'], when: cmp('gt', n('q'), last(count)) })], not(yes(n('lamp'))))).toContain('fails go(q=1):done')
+			expect(await ask([...chain(count, most), ...inc], cmp('lte', last(count), int(count)))).toBe('fails inc:done inc:done')
+		}
+	})
+
+	it('30 個 Predicate：答案和 4 個時相同，沒有用完時間', async () => {
+		for (const count of [4, 30]) {
+			const predicates = rule('tmp:chain', { expression: { predicates: Object.fromEntries(Array.from({ length: count }, (_, index) => [`p${index}`, { predicate: index === 0 ? cmp('gt', n('q'), int(2)) : all({ predicate: `p${index - 1}` }, { op: 'any', args: [{ predicate: `p${index - 1}` }, cmp('gt', n(`x${index}`), int(0))] }) }])) } })
+			const xs = Array.from({ length: count }, (_, index) => number(`x${index}`, 0))
+			expect(await ask([...xs, noun('q', NUMBER), predicates, flag('lamp'), ...does('go', { lamp: TRUE }, { params: ['q'], when: { predicate: `p${count - 1}` } })], not(yes(n('lamp'))))).toBe('fails go(q=3):done')
+			expect(await ask([...xs, noun('q', NUMBER), flag('kept'), predicates, ...does('go', { kept: { op: 'if', condition: { predicate: `p${count - 1}` }, then: TRUE, else: n('kept') } }, { params: ['q'] })], not(yes(n('kept'))))).toBe('fails go(q=3):done')
+		}
+	})
+})
