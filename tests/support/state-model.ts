@@ -31,6 +31,8 @@ export const failure = (key: string, extra: Json = {}): Json => outcome(key, { k
 export const operation = (key: string, outcomes: readonly unknown[], params: readonly unknown[] = []): SemanticOperation => create('operation', `tmp:${key}`, { key, title: key, ...(params.length === 0 ? {} : { params }), outcomes })
 export const FEATURE = create('feature', 'tmp:f', { title: 'F', summary: 'S' })
 export const rule = (alias: string, data: Json): SemanticOperation => create('rule', alias, { parent: 'tmp:f', statement: `${alias}。`, ...data })
+/** 一份 Lifecycle；`model` 是 `bedrock/lifecycle` 的寫法。 */
+export const lifecycle = (key: string, model: Json, extra: Json = {}): SemanticOperation => create('lifecycle', `tmp:${key}`, { ...keyViewOf({ subject: { title: key, summary: `${key} 的狀態` }, model } as never), ...extra })
 /** 只有兩個狀態的 Lifecycle。 */
 export const lamp = (key = 'lamp', extra: Json = {}): SemanticOperation => create('lifecycle', `tmp:${key}`, { ...keyViewOf({ subject: { title: key, summary: `${key} 的狀態` }, model: { kind: 'fsm', id: key, initial: 'off', states: { off: { on: { turnOn: 'on' } }, on: { on: { turnOff: 'off' } } } } } as never), ...extra })
 
