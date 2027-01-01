@@ -836,7 +836,7 @@ export function stateSystem({ world, relevant, values, stepper, evaluator, condi
 }
 
 /** 照數字處理的 `fresh`，用過的值最多有幾種。 */
-const MOST_SPENT = 2_000
+const MOST_SPENT = 100
 /** 試 `size` 個值時最多挑幾次：從裡面挑這麼多個以內，不超過 {@link MOST_SPENT} 種。 */
 function mostPicks(size: number): number {
 	let [most, ways, total] = [0, 1, 1]

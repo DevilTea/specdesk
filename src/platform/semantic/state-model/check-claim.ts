@@ -235,7 +235,8 @@ class Search {
 			if (twin) this.never.push(new Map([twin, [noun, value]]))
 			return !twin && !barred(noun).has(value)
 		}
-		for (const noun of [...listed, ...subjects]) for (const value of barred(noun)) if (values.fits(noun, String(value))) this.never.push(new Map([[noun, value]]))
+		// `for` 列的名詞自己就是主體時，作者要求每一個值都算，照舊都問（§2〔共識：D592〕）。
+		for (const noun of subjects) for (const value of barred(noun)) if (values.fits(noun, String(value))) this.never.push(new Map([[noun, value]]))
 		let found: readonly ReadonlyMap<string, unknown>[] = [new Map()]
 		for (const noun of [...listed, ...subjects]) found = found.flatMap((chosen) => {
 			const group = values.group(noun)
@@ -243,7 +244,7 @@ class Search {
 			const own = group && world.noun(noun)?.type?.type !== 'set'
 				? [...new Set([...lacks, ...[...values.written(noun), ...group.barred.flatMap(own => own.find(value => ![...chosen.values()].includes(value) && values.fits(noun, value)) ?? [])], ...[...chosen].filter(([other]) => values.group(other) === group).map(([, value]) => value).filter(value => value !== null), group.generic(FIXED_FROM + chosen.size)])]
 				: values.domain(noun).values.filter(value => value !== null || lacks.length > 0)
-			return own.filter(value => exists(chosen, noun, value)).map(value => new Map([...chosen, [noun, value]]))
+			return own.filter(value => listed.includes(noun) || exists(chosen, noun, value)).map(value => new Map([...chosen, [noun, value]]))
 		})
 		return found.map(chosen => ({
 			given: new Map([...chosen].filter(([noun]) => listed.includes(noun))),
@@ -511,7 +512,7 @@ class Search {
 
 	/** 走一次。`counter` 是放大之後只找反例：碰不碰得到門檻、值試得夠不夠，前一次已經看過；只再看那幾個比較會不會還是翻不過去。 */
 	private walk(rows: ReadonlyMap<string, number>, bounds: Bounds, counter?: Counter): Walk {
-		const { world, relevant, facts, evaluator, conditions, values, kind } = this.on
+		const { world, relevant, facts, evaluator, values, kind } = this.on
 		const stepper = createStepper(world, { nouns: new Set(relevant.nouns.keys()), evaluator })
 		const coverage = coverageOf(world, facts, values, this.partial, evaluator)
 		const missed: Missed[] = []
@@ -618,12 +619,15 @@ class Search {
 		}
 		if (!assumed) return ended({ answer: wrap({ rows, states: 0, status: 'undecided', reasons: [{ code: 'assume_never_holds' }] }), blocked: [], spent: false })
 
-		// 一組主體在每一種走法上都不會都有時不問（D592）；`for` 的每一個值都一樣才算。一組都沒有時照 D570 (8)。
+		// 一組主體在每一種走法上都不會都有時不問（D592）；`for` 的每一個值都一樣才算。同一組 `for` 的值底下一組都沒有時照 D570 (8)。
 		const namesOf = ({ asked }: Readonly<{ asked: Asked }>): string => textOf([...asked.names])
+		const givenOf = ({ asked }: Readonly<{ asked: Asked }>): string => textOf([...asked.given])
 		const here = new Set(found.map(namesOf))
+		const besides = new Set(found.map(givenOf))
 		for (const item of absent) {
-			if (found.length > 0 && !here.has(namesOf(item)) && (this.others.length === 0 || this.crowd.placed)) excluded.push(item.asked.names)
-			else if (found.length > 0 && !here.has(namesOf(item))) found.push({ ...item, result: undecidedFrom(item.result, [{ code: 'not_found_in_range', detail: 'subjects', nouns: [...this.others] }])! })
+			const others = besides.has(givenOf(item)) && !here.has(namesOf(item))
+			if (others && (this.others.length === 0 || this.crowd.placed)) excluded.push(item.asked.names)
+			else if (others) found.push({ ...item, result: undecidedFrom(item.result, [{ code: 'not_found_in_range', detail: 'subjects', nouns: [...this.others] }])! })
 			else if (item.open) found.push({ ...item, result: item.open })
 			else return ended({ answer: wrap(this.settled(item.single, item.asked, item.result)), blocked: [], spent: false })
 		}
@@ -658,8 +662,8 @@ class Search {
 		const vacuous = kind === 'reachability' ? undefined : together(found.map(({ result }) => result.status === 'holds' ? result.vacuous : undefined))
 		if (kind !== 'reachability' && vacuous !== 'subject') {
 			const empty = found.filter(({ result }) => result.status === 'holds' && result.vacuous === 'subject')
-			const some = new Set(found.filter(item => !empty.includes(item)).map(namesOf))
-			for (const item of empty) if (!some.has(namesOf(item))) excluded.push(item.asked.names)
+			const rest = found.filter(item => !empty.includes(item))
+			for (const item of empty) if (!rest.some(other => namesOf(other) === namesOf(item)) && rest.some(other => givenOf(other) === givenOf(item))) excluded.push(item.asked.names)
 		}
 		const answers = found.map(({ single, asked, result }) => this.settled(single, asked, result))
 		const wrong = answers.find(answer => answer.status === 'undecided')

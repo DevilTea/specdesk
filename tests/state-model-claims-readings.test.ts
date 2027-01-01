@@ -451,13 +451,15 @@ describe('有關的小數裡換得成整數的值，`for` 和主張說的主體�
 		for (const key of ['reach', 'back']) expect(held.ask(key)).toMatch(/^fails|^undecided /u)
 	})
 
-	it('存的是參數、`fixed` 或別的名詞：照數字處理，不說成立', async () => {
+	it('存的是參數、`fixed` 或別的名詞：照數字處理，試得到剛好一樣的時候', async () => {
 		const given = [noun('p', DECIMAL), noun('five', DECIMAL, { ...SYSTEM, initial: '5.0' })]
+		// 一定先存了 5.0：`q` 是 5 時走不到。
+		expect((await claimSpace(cleanup, [...given, ...spec(other('1.5'), { other: n('five') })], claims)).ask('reach')).toMatch(/^fails|^undecided /u)
+		// 參數可以給別的、`fixed` 也可以是別的：每一個 `q` 都走得到。
 		for (const operations of [
-			[...given, ...spec(other('1.5'), { other: n('five') })],
 			[...given, ...spec(other('1.5'), { other: n('p') }, SAME, ['p'])],
 			spec(noun('other', DECIMAL, { ...SYSTEM, outside: 'fixed' }), {}),
-		]) expect((await claimSpace(cleanup, operations, claims)).ask('reach')).toMatch(/^undecided /u)
+		]) expect((await claimSpace(cleanup, operations, claims)).ask('reach')).toMatch(/^holds|^undecided /u)
 	})
 
 	it('主張說的主體：建立之前一定先存了 5.0，不能說每一個都走得到', async () => {
