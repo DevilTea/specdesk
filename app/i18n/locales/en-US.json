@@ -2887,6 +2887,7 @@
         "setting": "With the current setting: {noun} is {value}",
         "start": "The first value of {noun} is not written, and only some were tried",
         "names_apart": "IDs of different kinds are taken to never be equal: {noun}",
+        "treated_as_endless": "IDs with a limited number of values are taken to never run out: {noun}",
         "other": "Another limit ({kind}) {details}"
       },
       "extra": {
@@ -2911,6 +2912,7 @@
         "effect_missing": "It is said to change, but not to what",
         "effect_conflict": "One outcome has several effects that do not agree",
         "value_unknown": "The value is not known",
+        "value_unknown__text_types_differ": "The text types on the two sides are written differently, so they cannot be compared; write both types the same way",
         "outcome_undecided": "Whether this happens, or with which outcome, is not clear",
         "external_after_failed_condition": "Reached only when a condition fails and something outside fails too",
         "unavailable_unhandled": "The event it triggers may not be possible, and what to return then is not written",
@@ -2922,6 +2924,7 @@
         "subjects_too_few": "Too few subjects were looked at together",
         "threshold_not_reached": "The sizes that were tried do not reach the point where the result may change",
         "fresh_not_exhausted": "What happens when the values to pick run out was not seen",
+        "fresh_not_exhausted__uncounted": "The pattern is too complex to count how many texts match it",
         "values_not_covered": "Not every value was tried, so it cannot be called impossible",
         "not_found_in_range": "No way was found within the range; there may be one outside it",
         "budget": "The check reached its limit",

@@ -20,6 +20,7 @@ import { IN_MOMENT, type Call, type Pick, type Picks, type Step, type Stepper } 
 import { creatorsOf, environmentTouches, lifecycleSubject, operationTouches, ownerOf } from './subjects'
 import type { Pool } from './pools'
 import { nounPlace, type Place } from './terms'
+import { textFormat } from './texts'
 import { enumTexts, identitiesOf, valuesAt, wordKey, type Bounds, type Domain, type NameGroup, type Values } from './values'
 
 /**
@@ -191,12 +192,15 @@ export function stateSystem({ world, relevant, values, stepper, evaluator, condi
 	}
 	const fixed = (group: NameGroup): readonly string[] => [...asked.names, ...asked.given].filter(([noun, value]) => typeof value === 'string' && values.group(noun) === group).map(([, value]) => value as string)
 	/** 這一組可以給的名字：寫出來的、現在有的、這次已經用過的，`fresh` 挑不到的（每一類一個，要合 `noun` 的型別），和一個全新的。 */
-	const namesFor = (state: State, noun: string, group: NameGroup, taken: Iterable<unknown>): Readonly<{ known: readonly string[]; barred: readonly string[]; next: string }> => {
-		const own = [...taken].filter((item): item is string => typeof item === 'string' && (group.indexOf(item) !== undefined || group.barred.some(values => values.includes(item))))
+	const namesFor = (state: State, noun: string, group: NameGroup, taken: Iterable<unknown>): Readonly<{ known: readonly string[]; barred: readonly string[]; next: readonly string[] }> => {
+		const own = [...taken].filter((item): item is string => typeof item === 'string' && (group.kinds.some(kind => kind.indexOf(item) !== undefined) || group.barred.some(values => values.includes(item))))
 		const known = [...new Set([...group.reserved, ...fixed(group), ...inState(state, group), ...own])]
-		let index = 0
-		while (known.includes(group.generic(index))) index++
-		return { known, barred: group.barred.flatMap(own => own.find(value => !known.includes(value) && values.fits(noun, value)) ?? []), next: group.generic(index) }
+		const next = group.kinds.filter(kind => kind.fits(noun)).map((kind) => {
+			let index = 0
+			while (known.includes(kind.generic(index))) index++
+			return kind.generic(index)
+		})
+		return { known: known.filter(value => values.fits(noun, value)), barred: group.barred.flatMap(own => own.find(value => !known.includes(value) && values.fits(noun, value)) ?? []), next }
 	}
 	const identities = identitiesOf(world)
 	const enums = enumTexts(world)
@@ -239,7 +243,7 @@ export function stateSystem({ world, relevant, values, stepper, evaluator, condi
 	/** `fresh` 可以挑的名字：現在有的、`for` 的值和寫出來的編號裡挑得到的，和一個全新的。 */
 	const newNames = (state: State, noun: string, group: NameGroup, taken: ReadonlyMap<string, unknown>): readonly Readonly<{ value: string; unsure: readonly string[] }>[] => {
 		const { known, next } = namesFor(state, noun, group, taken.values())
-		return [...known.filter(mayPick(state, noun, group, taken)).map(value => ({ value, unsure: doubtful(state, noun, group, value) })), { value: next, unsure: [] }]
+		return [...known.filter(mayPick(state, noun, group, taken)).map(value => ({ value, unsure: doubtful(state, noun, group, value) })), ...next.map(value => ({ value, unsure: [] }))]
 	}
 	// ---- 值用得完的 `fresh`（17 §1.1〔共識：D556〕） ----
 	/** 這一組的值：現在的資料裡的、由操作建立的主體的名字、以前挑過的。`unclear` 是哪些名詞現在的值看不到、不知道，可能是組裡的任何一個。 */
@@ -324,7 +328,7 @@ export function stateSystem({ world, relevant, values, stepper, evaluator, condi
 		const names = [...found, ...others].flatMap(([place, value]) => {
 			const pool = values.pool(place)
 			const key = pool && values.spentKey(place.type, value)
-			return key !== undefined ? [poolKey(pool!, key)] : typeof value === 'string' ? [nameKey(values.group(place), value)] : []
+			return key !== undefined ? [poolKey(pool!, key)] : typeof value !== 'string' ? [] : [textFormat(world, place.type) && !values.group(place) ? `${LOOSE}${values.word(place.type, value)}` : nameKey(values.group(place), value)]
 		})
 		return names.length === 0 ? state.picked : [...new Set([...state.picked, ...names])].sort()
 	}
@@ -338,7 +342,7 @@ export function stateSystem({ world, relevant, values, stepper, evaluator, condi
 		if (!group || type?.type === 'set') return values.domain(noun)
 		const { known, barred, next } = namesFor(state, noun, group, taken)
 		const more = values.spent.has(group.integers ? 'integer' : 'text') ? barred : []
-		return { values: [...absent, ...known.filter(value => !group.reserved.includes(value) || values.written(noun).includes(value)), ...more, next], complete: true }
+		return { values: [...absent, ...known.filter(value => !group.reserved.includes(value) || values.written(noun).includes(value)), ...more, ...next], complete: values.tried(noun) }
 	}
 
 	// ---- 起點 ----
@@ -854,6 +858,11 @@ function mostPicks(size: number): number {
 
 /** 值用得完的一組裡挑過的一個值，和 {@link nameKey} 分得開。 */
 const poolKey = ({ index }: Pool, key: string): string => `pool${index} ${key}`
+/**
+ * 值有限、不在哪一組裡的文字。只在先只放主張說的那一個時才會記到：名字是沒有放進來的主體用掉的，碰到它的那一步本來就不確定，不會單靠這一筆說出確定的答案；
+ * 真的放進來之後，名字在 `others` 裡看得到。仍然照字面記對，不靠別的地方擋住。
+ */
+const LOOSE = 'pool- '
 /** {@link poolKey} 裡的值；不是的是 undefined。 */
 const wordInPool = (key: string): string | undefined => key.startsWith('pool') ? key.slice(key.indexOf(' ') + 1) : undefined
 

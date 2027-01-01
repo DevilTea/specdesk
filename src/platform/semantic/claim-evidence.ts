@@ -304,6 +304,7 @@ export function claimNames(world: ExpressionWorld) {
 			case 'number': return { kind: item.kind, noun: place(item.place) }
 			case 'values': return { kind: item.kind, noun: place(item.noun), ...(item.operation === undefined ? {} : { operation: operation(item.operation) }) }
 			case 'setting': return { kind: item.kind, noun: place(item.noun), value: storedToKeyValue(world.noun(item.noun)?.data[INITIAL_FIELD], exampleColumnInfo({ noun: item.noun }, world, () => undefined)) }
+			case 'treated_as_endless':
 			case 'start': return { kind: item.kind, noun: place(item.noun) }
 			case 'names_apart': return { kind: item.kind, nouns: item.nouns.map(place) }
 			default: {

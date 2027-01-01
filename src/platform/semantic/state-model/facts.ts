@@ -268,7 +268,7 @@ export function amountsOf(world: ExpressionWorld, value: unknown, given: Readonl
 		return { found: found.slice(0, MOST_AMOUNTS), open, many: many || found.length > MOST_AMOUNTS }
 	}
 	if (!isRecord(value)) return OPEN
-	if (isRecord(value.literal)) return listed([numberOf(value.literal.value)].flatMap(item => item ?? []))
+	if (isRecord(value.literal)) return listed(literalValues(value.literal).flatMap(item => numberOf(item.value) ?? []))
 	const amounts = (item: unknown) => amountsOf(world, item, given, known)
 	if (value.op === undefined) {
 		const to = value.follow === undefined ? referenceOf(world, value, given) : undefined
@@ -450,7 +450,7 @@ export function readPlaces(world: ExpressionWorld, facts: Facts, value: unknown,
 }
 
 /** 一欄的型別：名詞、公式、輸出的；其他是 undefined。 */
-function columnType(world: ExpressionWorld, source: Readonly<Record<string, unknown>>): StoredNounType | StoredFieldType | undefined {
+export function columnType(world: ExpressionWorld, source: Readonly<Record<string, unknown>>): StoredNounType | StoredFieldType | undefined {
 	if (typeof source.noun === 'string') return world.noun(source.noun)?.type
 	if (typeof source.output === 'string') return worldOutputs(world).get(source.output)?.type
 	const formula = typeof source.formula === 'string' ? world.definition(source.formula)?.element.formula : undefined

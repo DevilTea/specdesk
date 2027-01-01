@@ -25,7 +25,8 @@ import { createStepper } from './step'
 import { creatorsOf, identifies, lifecycleSubject, operationTouches, ownerOf } from './subjects'
 import { partialValues, type PartialValues } from './taint'
 import { thresholdsOf, unsolved, type Missed, type Stopped } from './thresholds'
-import { nounPlace } from './terms'
+import { nounPlace, placeKey, type Place } from './terms'
+import { textFormat, unlikeTexts } from './texts'
 import { identitiesOf, valuesOf, type Bounds, type Values } from './values'
 
 /**
@@ -33,7 +34,7 @@ import { identitiesOf, valuesOf, type Bounds, type Values } from './values'
  *
  * 別的主體做的事有關係時分兩段（17 §5.1「要放幾個主體」）：先只放主張說的那一個，別的主體的資料當成不知道；查不出來時每一種真的放 2 個，再不行放 3 個。
  *
- * 還沒有做的（計畫 §3.3，後面的 PR）：封頂、先少放資料、文字的樣式。碰到時都是沒有查完。
+ * 還沒有做的（計畫 §3.3，後面的 PR）：封頂、先少放資料。碰到時都是沒有查完。
  */
 
 /** 結論只在哪個範圍裡算數（17 §5.1）；一項都沒有才是證明。 */
@@ -47,6 +48,8 @@ export type Limit =
 	| Readonly<{ kind: 'values'; noun: string; operation?: string }>
 	| Readonly<{ kind: 'setting'; noun: string }>
 	| Readonly<{ kind: 'start'; noun: string }>
+	/** 值有限、但是至少有 2 的 63 次方個的文字，當成用不完（D564 (4)）：用 `fresh` 挑的，或指出主體的。這是假設，不影響「走不到」的反例。 */
+	| Readonly<{ kind: 'treated_as_endless'; noun: string }>
 	/** 編號之間當成不會重複，和是哪幾種編號（`placeKey`）：整數的（D559），或文字的可能被看不到的地方用掉（D585 (6)(7)）。 */
 	| Readonly<{ kind: 'names_apart'; nouns: readonly string[] }>
 
@@ -97,6 +100,8 @@ export type ClaimCheckOptions = Readonly<{
 const MAX_STATES = 300_000
 const MAX_TIME = 10_000
 const ROWS = 2
+/** `value_unknown` 的 `detail`：兩邊的文字型別寫法不同，把兩邊寫成一樣就比得出來（17 §5.1〔共識：D564 (5)〕）。 */
+export const UNLIKE_TEXTS = 'text_types_differ'
 /** 每一種主體先真的放幾個，最多幾個（17 §5.1）。 */
 const SUBJECTS = 2
 const MOST_SUBJECTS = 3
@@ -129,8 +134,14 @@ export function checkClaim(world: ExpressionWorld, claim: RuleClaim, rule: strin
 	if (!conditions) early.push({ code: 'spec_invalid', rule })
 	if (early.length > 0) return undecided(early)
 	const values = valuesOf(world, facts, relevant, claim)
+	// 型別的寫法不同的兩個文字比不出相不相等（D564 (5)）。一碰到就整條沒有查完：比 RFC 寫的保守，不會說錯。
+	const unlike = unlikeTexts(world, facts).map(({ comparison: { context, claim: field }, places }): Reason => ({ code: 'value_unknown', ...context.at, nouns: places.map(placeKey).sort(), detail: UNLIKE_TEXTS, ...field ? { comparison: field } : {} }))
+	if (unlike.length > 0) return undecided(distinctReasons(unlike))
+	if (values.unclear.length > 0) return undecided(values.unclear.map(detail => ({ code: 'construct_not_compared', detail })))
 	if (values.unsupported.length > 0) return undecided(values.unsupported.map(noun => ({ code: 'values_not_covered', noun })))
 	const search = new Search({ world, claim, kind, relevant, facts, evaluator, conditions: conditions!, values }, options)
+	const uncounted = search.uncounted()
+	if (uncounted.length > 0) return undecided(uncounted)
 	const answer = search.answer()
 	const outOfRange = [...search.outOfRange.values()]
 	return outOfRange.length > 0 ? { ...answer, outOfRange } : answer
@@ -221,6 +232,13 @@ class Search {
 		})()
 		return !known.has(noun) && !identifies(world, noun)
 	}
+	/** 和主張有關的地方用到、算不出有幾個值的文字（17 §1.1〔共識：D564 (4)〕）；只有沒有地方讀的參數不算。 */
+	uncounted(): readonly Reason[] {
+		const { world, relevant, facts, values, claim } = this.on
+		const used = new Set([...relevant.nouns.keys(), ...relevant.subjects.keys(), ...claimSubjects(claim.claim), ...facts.parts.flatMap(({ outcomes }) => outcomes.flatMap(({ outcome }) => (outcome.choices ?? []).map(choice => choice.noun)))])
+		const idle = ({ noun, fields }: Place) => fields.length === 0 && !used.has(noun) && !identifies(world, noun) && facts.parts.every(({ operation, params }) => !params.has(noun) || this.unread(operation.id, noun))
+		return values.uncounted.filter(({ place, joined }) => joined || !idle(place)).map(({ place }) => ({ code: 'fresh_not_exhausted', noun: placeKey(place), detail: 'uncounted' }))
+	}
 	private readonly readParams = new Map<string, ReadonlySet<string>>()
 
 	/** 要各問一次的每一組：主張說的主體的名字和 `for` 的值（17 §2）。 */
@@ -249,7 +267,7 @@ class Search {
 			const group = values.group(noun)
 			const lacks = identifies(world, noun) ? [] : values.domain(noun).values.filter(value => value === null)
 			const own = group && world.noun(noun)?.type?.type !== 'set'
-				? [...new Set([...lacks, ...[...values.written(noun), ...group.barred.flatMap(own => own.find(value => ![...chosen.values()].includes(value) && values.fits(noun, value)) ?? [])], ...[...chosen].filter(([other]) => values.group(other) === group).map(([, value]) => value).filter(value => value !== null), group.generic(FIXED_FROM + chosen.size)])]
+				? [...new Set([...lacks, ...[...values.written(noun), ...group.barred.flatMap(own => own.find(value => ![...chosen.values()].includes(value) && values.fits(noun, value)) ?? [])], ...[...chosen].filter(([other]) => values.group(other) === group).map(([, value]) => value).filter(value => value !== null && values.fits(noun, String(value))), ...group.newAt(noun, FIXED_FROM + chosen.size)])]
 				: values.domain(noun).values.filter(value => value !== null || lacks.length > 0)
 			return own.filter(value => listed.includes(noun) || exists(chosen, noun, value)).map(value => new Map([...chosen, [noun, value]]))
 		})
@@ -263,7 +281,7 @@ class Search {
 		const { world, relevant, facts, values, claim } = this.on
 		const limits: Limit[] = []
 		const bounds: Reason[] = []
-		const some = (noun: string) => values.group(noun) === undefined && !values.domain(noun).complete
+		const some = (noun: string) => !values.tried(noun)
 		for (const { operation, params, outcomes } of facts.parts) {
 			const given = [...[...params].filter(noun => !this.unread(operation.id, noun) && !values.settled(operation.id, noun)), ...outcomes.flatMap(({ outcome }) => (outcome.choices ?? []).map(choice => choice.noun))]
 			for (const noun of new Set(given)) if (some(noun)) {
@@ -292,6 +310,8 @@ class Search {
 				bounds.push({ code: 'values_not_covered', noun })
 			}
 		}
+		const endless = new Set([...facts.parts.flatMap(({ outcomes }) => outcomes.flatMap(({ outcome }) => (outcome.choices ?? []).filter(choice => choice.fresh).map(choice => choice.noun))), ...relevant.subjects.keys()])
+		for (const noun of [...endless].sort()) if (textFormat(world, world.noun(noun)?.type)?.supply === 'treatedAsEndless') limits.push({ kind: 'treated_as_endless', noun })
 		// 文字的編號可能已經用掉，這裡看不到（D585 (6)(7)）：被和主張無關的操作，或一開始就在、沒有寫起始值的清單。少看到的只會讓路變少，所以不影響「沒有路」的反例。
 		const unseen = values.sought.has('text') && (textsSpentUnseen(world, relevant, values.spent.has('text') ? undefined : 'relevant') || this.startUnseen())
 		const apart = [...values.apart, ...(unseen ? [...values.soughtPicks].filter(noun => nameKind(world, world.noun(noun)?.type) === 'text') : [])].sort()
@@ -710,15 +730,15 @@ class Search {
 			const { exists, nouns, picked, others } = normalise(world, values, state)
 			return single.system.key({ ...state, exists, nouns, picked, others })
 		}
-		const used = new Map(values.groups.map(group => [group, FIXED_FROM / 2]))
+		const used = new Map(values.groups.flatMap(group => group.kinds.map(kind => [kind, FIXED_FROM / 2])))
 		/** 走法裡現在的名字 → 重放的名字。 */
 		let names: Renaming = new Map()
 		const real = (noun: string, value: unknown): unknown => {
-			mapNames(values, noun, value, (key, { group, index }) => {
+			mapNames(values, noun, value, (key, { kind, index }) => {
 				if (names.has(key) || index >= FIXED_FROM / 2) return undefined
-				const next = used.get(group)!
-				used.set(group, next + 1)
-				names = new Map([...names, [key, group.generic(next)]])
+				const next = used.get(kind)!
+				used.set(kind, next + 1)
+				names = new Map([...names, [key, kind.generic(next)]])
 				return undefined
 			})
 			return rename(values, noun, value, names)

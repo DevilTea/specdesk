@@ -2887,6 +2887,7 @@
         "setting": "照現在的設定：{noun}是 {value}",
         "start": "{noun}一開始的值沒有寫，只試了幾種可能",
         "names_apart": "不同的編號之間當成不會重複：{noun}",
+        "treated_as_endless": "編號的值有限，當成用不完：{noun}",
         "other": "其他限定（{kind}）{details}"
       },
       "extra": {
@@ -2911,6 +2912,7 @@
         "effect_missing": "寫了會改，但沒有寫改成什麼",
         "effect_conflict": "同一個結果有好幾個效果，改成什麼對不起來",
         "value_unknown": "值不知道",
+        "value_unknown__text_types_differ": "兩邊的文字型別寫法不同，比不出相不相等；把兩邊的型別寫成一樣",
         "outcome_undecided": "看不出會不會發生，或會是哪個結果",
         "external_after_failed_condition": "要條件不通過、外部又剛好失敗才走得到",
         "unavailable_unhandled": "要觸發的事件可能不能發生，沒有寫這時回什麼",
@@ -2922,6 +2924,7 @@
         "subjects_too_few": "同時看的對象不夠多",
         "threshold_not_reached": "試過的筆數或大小還沒有碰到會讓結果不同的地方",
         "fresh_not_exhausted": "沒有看到可以挑的值用完時會怎樣",
+        "fresh_not_exhausted__uncounted": "樣式太複雜，算不出符合的文字有幾個",
         "values_not_covered": "值沒有全部試過，不能說做不到",
         "not_found_in_range": "在看過的範圍裡沒有找到路，範圍外可能有",
         "budget": "檢查的上限用完了",

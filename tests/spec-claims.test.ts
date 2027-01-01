@@ -4,7 +4,7 @@ import enUS from '../app/i18n/locales/en-US.json'
 import zhTW from '../app/i18n/locales/zh-TW.json'
 import { claimText, reachedText, type Claim, type ClaimCopy } from '../app/utils/spec-claims'
 import type { ClaimResultView, Named, OutOfRangeView } from '../src/platform/semantic/claim-evidence'
-import type { Limit } from '../src/platform/semantic/state-model/check-claim'
+import { UNLIKE_TEXTS, type Limit } from '../src/platform/semantic/state-model/check-claim'
 import type { ReasonCode } from '../src/platform/semantic/state-model/reasons'
 
 // 主張的結果在 Workbench 寫成的句子（17 §5.3、§5.6、§9.4，計畫 4a (3)）。驗收：
@@ -36,7 +36,7 @@ const CODES = all<ReasonCode>({
 	subject_not_given: true, subject_unclear: true, construct_not_compared: true, owner_missing: true, start_guessed: true, assume_never_holds: true, subjects_too_few: true, threshold_not_reached: true, fresh_not_exhausted: true, values_not_covered: true,
 	not_found_in_range: true, budget: true, replay_mismatch: true,
 })
-const LIMITS = all<Limit['kind']>({ rows: true, subjects: true, number: true, values: true, setting: true, start: true, names_apart: true })
+const LIMITS = all<Limit['kind']>({ rows: true, subjects: true, number: true, values: true, setting: true, start: true, names_apart: true, treated_as_endless: true })
 
 describe.each([['en-US', enUS], ['zh-TW', zhTW]])('每一個代碼都有句子（S1）：%s', (_locale, catalog) => {
 	it('原因、限定和狀態', () => {
@@ -79,8 +79,8 @@ describe('句子（S2）', () => {
 	it('限定和原因帶位置；認不得的照寫代碼', () => {
 		expect(done({ conclusion: 'holds', level: 'bounded', limits: [{ kind: 'setting', noun: named('most', '最多試幾次'), value: '3' }, { kind: 'names_apart', nouns: [named('a', '訂單編號'), named('b', '票號')] }, { kind: 'rows', noun: { ...named('l', '清單'), fields: [named('f', '欄位')] }, most: 3 }, { kind: 'later', noun: named('x') }], excluded: [[{ noun: named('a', '訂單編號'), value: 'ab' }]] }))
 			.toMatchObject({ limits: ['照現在的設定：「最多試幾次」是 3', '不同的編號之間當成不會重複：「訂單編號」、「票號」', '「清單 的 欄位」最多看到 3 筆', '其他限定（later）「x」'], notes: ['沒有問永遠不會存在的：訂單編號 是 ab。'] })
-		expect(done({ conclusion: 'undecided', reasons: [{ code: 'effect_missing', operation: named('add', '加一'), outcome: named('done', '完成'), nouns: [named('a', '數量')] }, { code: 'budget', detail: 'cpu' }, { code: 'budget', detail: 'later' }, { code: 'newer' }, { code: 'spec_invalid', node: named('add', '加一'), errors: ['effect.missing'] }] }).reasons)
-			.toEqual(['寫了會改，但沒有寫改成什麼：「加一」的結果「完成」、「數量」', '檢查的時間用完了', '檢查的上限用完了（later）', '其他原因（newer）', '和它有關的 Spec 有錯，改好才能往下查：「加一」、effect.missing'])
+		expect(done({ conclusion: 'undecided', reasons: [{ code: 'effect_missing', operation: named('add', '加一'), outcome: named('done', '完成'), nouns: [named('a', '數量')] }, { code: 'budget', detail: 'cpu' }, { code: 'budget', detail: 'later' }, { code: 'value_unknown', detail: UNLIKE_TEXTS, operation: named('add', '加一'), nouns: [named('a', '數量')] }, { code: 'newer' }, { code: 'spec_invalid', node: named('add', '加一'), errors: ['effect.missing'] }] }).reasons)
+			.toEqual(['寫了會改，但沒有寫改成什麼：「加一」的結果「完成」、「數量」', '檢查的時間用完了', '檢查的上限用完了（later）', '兩邊的文字型別寫法不同，比不出相不相等；把兩邊的型別寫成一樣：「加一」、「數量」', '其他原因（newer）', '和它有關的 Spec 有錯，改好才能往下查：「加一」、effect.missing'])
 	})
 
 	it('只差在細節的原因和限定寫出來也不同（S4）', () => {
