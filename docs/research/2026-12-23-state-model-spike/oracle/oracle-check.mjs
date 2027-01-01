@@ -4879,6 +4879,43 @@ const free = { size: undefined, only: undefined, subjects: undefined, wide: unde
   }
 }
 
+// ═══ 寫死的集合裡的值要試到 ═══
+// 集合 {1000, 2000, 9000}；last 一開始是 1000，use(code) 存進去。要試到 2000 或 9000 才知道 last 會變。整數另外看一直加一、要加到 40 才碰到 {12, 40} 的。
+// 驗算不支援集合（§7：沒有對照過），寫成 contains、in 一律是沒有查完；同一個意思寫成一個一個比（any 加 eq）、決策表格子的陣列，答案要對
+{
+  const sys = { per: 'system' }, free = { size: undefined, only: undefined, subjects: undefined, wide: undefined }, no1 = { key: 'no', kind: 'failure', changes: [] }, boo = { type: 'boolean' }, own = (k, t, initial) => noun(k, t, { initial, ...sys })
+  const P = (k, ps, set, c) => [op(k, ps, ok(Object.keys(set)), ...(c ? [no1] : [])), ...(c ? [cond(k, c)] : []), eff(k, set)], V = ['1000', '2000', '9000'], inv = (assert, x = {}) => claim({ kind: 'invariant', ...x, assert })
+  const If = (condition, a, b) => ({ op: 'if', condition, then: a, else: b }), form = expression => rule({ expression: { formulas: { fx: { expression } } } })
+  const table = (key, input, cells) => [rule({ anchors: [{ operationId: key, kind: 'condition' }], decisionTable: { key: 'tb', inputs: [input], rules: [{ when: { [input]: cells }, then: { result: 'ok' } }] } })] // 別的值沒有列會中，做了什麼不知道；集合裡的值是確定的
+  for (const [w, type, t] of [['文字', { type: 'text', pattern: '[0-9]{4}' }, 'text'], ['整數', int(0, 9999), 'integer'], ['enum', E('0001', ...V), 'enum']]) {
+    const lv = v => ({ literal: { type: t, value: v } }), last = N('last'), code = N('code'), was = eq(last, lv('1000')), base = [noun('code', type), own('last', type, '1000')], set = { literal: { type: 'set', ...(t === 'enum' ? {} : { of: t }), values: V } }
+    for (const [how, isIn] of [['一個一個比', x => any(...V.map(v => eq(x, lv(v))))], ['contains', x => o('contains', set, x)], ['in', x => ({ op: 'in', args: [x, V.map(lv)] })]]) {
+      const use = P('use', ['code'], { last: code }), asks = {
+        條件: [...P('use', ['code'], { last: code }, isIn(code)), inv(was)],
+        invariant: [...use, inv(not(all(isIn(last), not(was))))],
+        absence: [...use, claim({ kind: 'absence', after: was, never: all(isIn(last), not(was)) })],
+        公式: [form(If(isIn(code), L(1), L(0))), ...P('use', ['code'], { last: code }, eq({ formula: 'fx' }, L(1))), inv(was)],
+        for: [...use, noun('w', type), inv(not(all(isIn(N('w')), eq(last, N('w')), not(was))), { for: ['w'] })],
+        effect: [...P('use', ['code'], { last: If(isIn(code), code, lv('1000')) }), inv(was)],
+        ...(how === '一個一個比' ? { 決策表: [...P('use', ['code'], { last: code }).map(x => x.kind === 'operation' ? op('use', ['code'], ok(['last']), no1) : x), ...table('use', 'code', V), inv(was)] } : {}),
+      }
+      for (const [k, x] of Object.entries(asks)) { const nm = `寫死的集合 ${w}，${how}，${k}`, a = tn(nm, [...base, ...x], how === '一個一個比' ? 'fails' : 'unfinished', free); if (a && how !== '一個一個比') check(`${nm}：原因`, a.reason.includes(`沒有做的運算：${how}`), a.reason) }
+    }
+  }
+  { // n 從 0 一直加一。最前面碰到的是 12；要走到 40 才不成立
+    const n = N('n'), isIn = x => any(eq(x, L(12)), eq(x, L(40))), late = x => all(isIn(x), o('gt', x, L(12))), base = [own('n', int(0), '0'), ...P('inc', [], { n: o('add', n, L(1)) })], hit = own('hit', boo, false), last = own('last', int(0), '0'), low = inv(o('lte', N('last'), L(12)))
+    for (const [k, x] of Object.entries({
+      條件: [hit, ...P('use', [], { hit: L(true) }, late(n)), inv(not(N('hit')))],
+      invariant: [inv(not(late(n)))],
+      absence: [claim({ kind: 'absence', after: eq(n, L(0)), never: late(n) })],
+      公式: [hit, form(If(isIn(n), n, L(0))), ...P('use', [], { hit: L(true) }, o('gt', { formula: 'fx' }, L(12))), inv(not(N('hit')))],
+      for: [noun('w', int(0)), inv(not(all(isIn(N('w')), eq(n, N('w')), o('gt', n, L(12)))), { for: ['w'] })],
+      effect: [last, ...P('use', [], { last: If(isIn(n), n, L(0)) }), low],
+      決策表: [last, op('use', [], ok(['last']), no1), eff('use', { last: n }), ...table('use', 'n', ['12', '40']), low],
+    })) tn(`寫死的集合 加到 40，${k}`, [...base, ...x], 'fails', { ...free, maxMs: 20000 })
+  }
+}
+
 // ═══ 拿去算、比大小，或和小數、算出來的數比的整數，也是要剛好某一個數（§6 第 8 點，D587 (13)）═══
 // pick 用 fresh 挑 i 存進 last，只挑一次。e 只有 last 是 1 才會對。other 一直是 1（只有 tie 比過它）：1 被占住，挑不到，不能給反例；other 是 7 就挑得到
 {
