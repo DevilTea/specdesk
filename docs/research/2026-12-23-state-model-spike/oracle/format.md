@@ -6,7 +6,7 @@
 - 型別、運算式、決策表、主張：只看和主張有關的。無關的地方看不懂，不影響。
 - 操作、結果、錨點、Lifecycle、effect 的骨架和資源的 `kind`：這些決定誰和主張有關，所以有一個看不懂，整份都沒有查完。
 - `id`、`key`、`title`、`description` 不影響結論，寫了沒關係。
-- 沒有做的例如：`duration`、`instant` 的 `min`／`max`，欄位的 `onlyIf`，`record` 名詞，清單裡的清單，`money`、`decimal`，`mul`、`matches`，決策表的 `guards` 和 `unique` 以外的 `hitPolicy`。
+- 沒有做的例如：`duration`、`instant` 的 `min`／`max`，欄位的 `onlyIf`，`record` 名詞，清單裡的清單，`money`、`uuid`，小數的加減和加總，`mul`、`matches`，決策表的 `guards` 和 `unique` 以外的 `hitPolicy`。
 
 **輸入要合法**：驗算只檢查下面「主體」列的那幾種寫錯（`invalid`）和少寫的 `per`（`undeclared`）。其他的寫錯，例如指到不存在的 `key`、型別對不起來、`creates` 用在寫了 `"system"` 或 `{ lifecycleId }` 的 Lifecycle、同一個操作的一個結果建立一種主體、另一個結果又改到同一種主體，前提是呼叫的人已經擋掉，結果沒有定義，不能拿來比對。
 
@@ -15,7 +15,9 @@
 - `type`：
   - `{ type: "integer", min?, max? }`：`min`、`max` 是字串，例如 `"0"`。
   - `{ type: "boolean" }`、`{ type: "enum", values: [...] }`、`{ type: "text" }`、`{ type: "duration" }`、`{ type: "instant" }`。
-  - `text` 可以加 `pattern`（`"[A-Z]{3}"`，語法照 `packages/bedrock/docs/expression/wire-format.md`「文字的樣式」）、`maxLength`（數字或數字的字串，算 Unicode 碼位）。值有幾個照 17 章 §1.1 算；看不懂的樣式算不出來，和主張有關的地方用到它（沒有地方讀的參數不算）時回 `unfinished`，已經找得到的反例也不回。和主張有關的地方拿文字、`enum`、`boolean` 比先後（`lt`、`lte`、`gt`、`gte`、決策表的區間）時也一律回 `unfinished`。小數、金額這些沒有做的型別，和大到 JavaScript 分不出來的整數（超過 2^53 − 1），和主張有關時同樣回 `unfinished`，原因寫是哪一個。整數可以加 `unit`，只影響型別檢查，這裡不看。
+  - `text` 可以加 `pattern`（`"[A-Z]{3}"`，語法照 `packages/bedrock/docs/expression/wire-format.md`「文字的樣式」）、`maxLength`（數字或數字的字串，算 Unicode 碼位）。值有幾個照 17 章 §1.1 算；看不懂的樣式算不出來，和主張有關的地方用到它（沒有地方讀的參數不算）時回 `unfinished`，已經找得到的反例也不回。和主張有關的地方拿文字、`enum`、`boolean` 比先後（`lt`、`lte`、`gt`、`gte`、決策表的區間）時也一律回 `unfinished`。金額這些沒有做的型別，和大到 JavaScript 分不出來的整數（超過 2^53 − 1），和主張有關時同樣回 `unfinished`，原因寫是哪一個。整數可以加 `unit`，只影響型別檢查，這裡不看。
+  - `{ type: "decimal", scale, min?, max? }`：只做比較、存入、參數、不是 `fresh` 的挑值、起始值和清單的欄位；5 和整數的 5 是同一個值（D587）。有加減或加總、用 `fresh` 挑小數、小數當識別欄位或指出主體、決策表的輸入是小數、寫了 `unit`，和主張有關時照沒有做的型別回 `unfinished`。
+  - 產品沒有 `uuid` 型別，這裡也不認得；編號寫成帶 `pattern` 的 `text`。
   - `{ type: "ref", list: "<清單名詞的 key>" }`：值是那份清單某一筆的識別欄位的值。
   - `{ type: "list", identity?: "<欄位>", ordered?: true, maxItems?, fields: { <欄位>: <型別> } }`。
   - `{ noun: "<另一個名詞的 key>" }`：型別和它相同。
@@ -103,6 +105,7 @@
 - 和主張有關的比較沒有加減出來的整數、只比清單的筆數和參數存進去的值時，不分組，會說錯成立（17 章 §5.1「仍然抓不到的」）。
 - `truth` 回 `holds` 時多一個 `unseen`：`[{ operationId, over: [...] }]`，系統保證會做的哪個操作，會超出哪幾份清單的筆數、哪幾個數字的上限，或哪幾種主體的個數（寫成 `"主體 L:<Lifecycle>"`、`"主體 N:<名詞>"`）；超出之後的走法沒有看（semantics.md §5.1）。沒有就是 `[]`。
 - `limits` 有 `ids`：靠「不同的編號之間當成不會重複」（17 章 §5.3，D559）。和主張有關的比較拿不同組的整數編號來比就會有，不看結論有沒有真的靠它。挑的編號的值有地方拿去比，或用它指出主張說的主體，而相關的操作還會用掉別的整數（用 `fresh` 挑、建立主體、放進清單的識別欄位、存進有關的名詞，或當這次的參數），兩邊的值又不會從一個流到另一個時也有（D587 (13)）。`for` 的編號也會問到別組的編號裡寫出來的數（包括起始資料裡的識別值）；那個數是別組的、因此走不到時，結論是沒有查完，不是確定的反例。編號（文字和整數）可能被和主張無關的操作用掉，或一開始就在沒有寫起始值的清單裡，這裡看不到時也有（D585 (6)(7)、D587 (7)）。
+- 結果有 `unborn`（一組一組的 `for` 和主體名字）：`fresh` 在每一種走法上都挑不到，所以沒有拿來問的主體（17 章 §2，D588）。沒有就沒有這個欄位。整數的排除了也會在 `limits` 列 `ids`。看不出來是不是永遠挑不到、而結論靠它時是沒有查完。整數只因為單一名詞的起始值寫了那個數、之後又清得掉時，也當成看不出來。
 - 結果有 `assumes`（名詞的陣列）：這些文字的值有限、但至少有 2 的 63 次方個，當成用不完（17 章 §5.3，D564 (4)、D579 (11)）。和主張有關的操作用 `fresh` 挑它、它指出相關的主體，或相關的保證的 `each` 列了它時就有，不看結論有沒有真的靠它。它不是限定，不放在 `limits`；有它就不能標證明。
 - `limits` 有 `numbers/start` 也包括文字：值有限、多到列不完（超過 64 個）的參數或挑的值，只試了規格寫出來的和幾個別的。
 - `replay(batch, claimKey, options, cex, { tickSeconds, only })`：`only` 是 `{ operations: [...], nouns: [...] }`，只放這些操作（和它們的保證）；省略時用反例的 `cex.only`，也沒有就是全部。`truth` 的 `range.only` 是同一個形狀、同一個意思，省略時只放和主張有關的。沒有列在 `nouns` 的名詞只是不放值、不算它的 `effect`：操作碰到哪幾種主體、要不要先存在、知不知道是哪一對，照整份規格看（semantics.md §6「篩掉的是值，不是碰到了誰」）。
