@@ -252,9 +252,9 @@ describe('改到了哪些（B5）', () => {
 })
 
 describe('用完 CPU 時間而沒有查完的（B6）', () => {
-	/** 一個變更集的驗證服務，內容固定是 `index`，base 沒有主張。 */
-	async function validator(index: DerivedIndex, waitMs = 20_000) {
-		const base = { commit: 'base', index: await stateIndex(await claimsWorkspace(cleanup, [FEATURE])) }
+	/** 一個變更集的驗證服務，內容固定是 `index`，`baseIndex` 沒給時 base 沒有主張。 */
+	async function validator(index: DerivedIndex, waitMs = 20_000, baseIndex?: DerivedIndex) {
+		const base = { commit: 'base', index: baseIndex ?? await stateIndex(await claimsWorkspace(cleanup, [FEATURE])) }
 		const service = createWorkspaceValidationService({ waitMs, changeSets: () => ({
 			read: async (_project: string, _id: string, _actor: unknown, run: (reader: unknown) => Promise<unknown>) => run({ origin: { projectId: 'project' }, derivedIndex: async () => index, headIndex: async () => index, uncommittedIndex: async () => undefined }),
 			compareIndexes: async () => ({ head: { commit: 'head', index }, base }),
@@ -283,6 +283,26 @@ describe('用完 CPU 時間而沒有查完的（B6）', () => {
 		// 這次查完了：有人要求也不再重算。
 		for (const recheck of [false, true]) expect(await validate({ wait: true, recheck })).toMatchObject({ complete: true })
 		expect(asked).toHaveLength(3)
+	})
+
+	it('目標分支那一邊用完的也再算一次；兩邊內容相同的只算一次（D594 (3)）', async () => {
+		const space = await workspace()
+		const index = await stateIndex(space)
+		const base = await changedIndex(space, CLAIMS_WORKSPACE_INDEX, ({ id, data }) => id === space.ids['tmp:b'] ? { ...data, initial: '1' } : data)
+		for (const [there, distinct] of [[base, 4], [index, 2]] as const) {
+			const runs = new Map<string, number>()
+			setClaimExecutor(async (job) => {
+				if (job.subject.kind !== 'stateClaim') return structuredClone(await claimInSlice(structuredClone(job)))
+				runs.set(job.key, (runs.get(job.key) ?? 0) + 1)
+				return stoppedStateClaim('cpu')
+			})
+			const validate = await validator(index, 20_000, there)
+			await validate({ wait: true })
+			for (let at = 0; at < 3; at++) await validate({ wait: true })
+			expect([...runs.values()]).toEqual(Array.from({ length: distinct }, () => 2))
+			await validate({ wait: true, recheck: true })
+			expect([...runs.values()]).toEqual(Array.from({ length: distinct }, () => 3))
+		}
 	})
 
 	it('很多條都用完、等不到全部算完時，舊的結果一直都在，每一條最多自動再算一次；有人要求才再算', async () => {

@@ -1,6 +1,7 @@
 import { runClaim } from '../semantic/claim-runner'
 import type { ClaimGate } from '../semantic/claim-plan'
 import type { ReplayOutcome } from '../semantic/operation-conclusions'
+import { claimContentDigest } from '../semantic/claim-format'
 import { specErrors } from '../semantic/claim-errors'
 import { indexWorld } from '../semantic/index-contributors'
 import { replaySubject } from '../semantic/replay'
@@ -31,7 +32,7 @@ export async function replayedOn(base: DerivedIndex, result: DerivedIndex, items
 	const found: ContradictionOrigin[] = []
 	const world = indexWorld(base)
 	for (const item of items) {
-		const again = item.kind === 'knownContradiction' ? await stateClaimOrigin(base, item, gate) : undefined
+		const again = item.kind === 'knownContradiction' ? await stateClaimOrigin(base, result, item, gate) : undefined
 		if (again) {
 			found.push(again)
 			continue
@@ -49,18 +50,24 @@ export async function replayedOn(base: DerivedIndex, result: DerivedIndex, items
 }
 
 /**
- * 一筆狀態模型的反例（主張不成立，或確定走得到的不合型別）在 `base` 上是不是新的；不是這種反例時是 undefined。位置上已經有的不會來問。不合型別的看替它走狀態的每一條主張：有一條沒有查完就分不出來。
+ * 一筆狀態模型的反例（主張不成立，或確定走得到的不合型別）在 `base` 上是不是新的；不是這種反例時是 undefined。位置上已經有的不會來問。不合型別的看替它走狀態的每一條主張〔共識：D594〕：有一條確定是新的
+ * 就是新的；沒有這種、有一條還沒有結果時等它；再來才看有沒有查完。那裡沒有這條主張，或同一個 ID 的內容不同，都是新的。
  * 算過沒有結果的當成那裡沒有這個矛盾，和其他主張相同。
  */
-async function stateClaimOrigin(base: DerivedIndex, item: ValidationDiagnostic, gate: ClaimGate): Promise<'new' | 'unsettled' | 'pending' | undefined> {
+async function stateClaimOrigin(base: DerivedIndex, result: DerivedIndex, item: ValidationDiagnostic, gate: ClaimGate): Promise<'new' | 'unsettled' | 'pending' | undefined> {
 	const claims = item.code === CLAIM_COUNTEREXAMPLE ? [{ rule: item.node!, claim: item.path.split('/').at(-1)! }] : item.code === CLAIM_OUT_OF_RANGE ? item.claims ?? [] : undefined
 	if (!claims) return undefined
 	const world = indexWorld(base)
+	const asked = (index: DerivedIndex, rule: string, claim: string) => {
+		const resource = indexWorld(index).rule(rule)
+		const own = resource && stateClaimsOf(indexWorld(index), resource).find(other => other.id === claim)
+		return own && claimContentDigest(own.claim)
+	}
 	const there = claims.filter(({ rule, claim }) => {
-		const resource = world.rule(rule)
-		return resource !== undefined && stateClaimsOf(world, resource).some(own => own.id === claim)
+		const content = asked(base, rule, claim)
+		return content !== undefined && content === asked(result, rule, claim)
 	})
-	if (there.length === 0) return 'new'
+	if (there.length < claims.length || claims.length === 0) return 'new'
 	const errors = specErrors(base, await contentDiagnostics(base))
 	const states = new Set<'new' | 'unsettled' | 'pending'>()
 	for (const { rule, claim } of there) {
@@ -70,7 +77,7 @@ async function stateClaimOrigin(base: DerivedIndex, item: ValidationDiagnostic, 
 		else if (look === 'skipped') states.add('unsettled')
 		else states.add(look === 'ready' && readStateClaim(await runClaim(world, subject)).status !== 'holds' ? 'unsettled' : 'new')
 	}
-	return states.has('unsettled') ? 'unsettled' : states.has('pending') ? 'pending' : 'new'
+	return states.has('new') ? 'new' : states.has('pending') ? 'pending' : 'unsettled'
 }
 
 /** 每一筆診斷在 `base` 上是不是就有（`preExisting`，D459）：比位置，已知矛盾另外重放。還沒重放完的先不標，記在 `gate.open`。 */
