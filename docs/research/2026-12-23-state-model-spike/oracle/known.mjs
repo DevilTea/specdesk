@@ -29,7 +29,8 @@ function oddValue(where, type, v) {
 }
 
 // ── 型別 ──
-const TYPE = { boolean: [], integer: ['min', 'max', 'unit'], enum: ['values'], text: ['pattern', 'maxLength'], duration: [], instant: [], ref: ['list'], list: ['identity', 'ordered', 'maxItems', 'fields'] }
+const TYPE = { boolean: [], integer: ['min', 'max', 'unit', 'scale'], // scale 是 readable 把小數換成的，整數自己寫的在 oddDecimal 擋掉
+  enum: ['values'], text: ['pattern', 'maxLength'], duration: [], instant: [], ref: ['list'], list: ['identity', 'ordered', 'maxItems', 'fields'] }
 // where：哪個名詞、哪個欄位。inside：清單的欄位
 export function oddType(where, t, inside = false) {
   if (!isMap(t)) return `看不懂的型別：${where}`
@@ -38,6 +39,7 @@ export function oddType(where, t, inside = false) {
   if (inside && t.type === 'list') return `沒有做的型別：${where} 是清單裡的清單`
   const x = extra(`${where} 的型別 ${t.type}`, t, ['type', 'optional', ...TYPE[t.type]])
   if (x) return x
+  if (t.scale) return null // 小數：oddDecimal 看過了
   if (t.type === 'integer') return oddValue(`${where} 的 min`, 'integer', t.min) ?? oddValue(`${where} 的 max`, 'integer', t.max)
   if (t.type === 'enum') return Array.isArray(t.values) && t.values.every(v => typeof v === 'string') ? null : `看不懂的寫法：${where} 的 values`
   if (t.type === 'list') return isMap(t.fields) ? first(Object.entries(t.fields), ([k, f]) => oddType(`${where}.${k}`, f, true)) : `看不懂的寫法：${where} 的 fields`
@@ -52,9 +54,9 @@ export function oddNoun(n) {
 // 起始值。base(型別) 是拿掉 ref、{ noun } 之後的型別
 export function oddInitial(n, t, base) {
   if (!has(n, 'initial') || n.initial === null) return null
-  if (t.type !== 'list') return oddValue(`${n.key} 的 initial`, base(t).type, n.initial)
+  if (t.type !== 'list') return base(t).scale ? null : oddValue(`${n.key} 的 initial`, base(t).type, n.initial)
   if (!Array.isArray(n.initial) || !n.initial.every(isMap)) return `看不懂的寫法：${n.key} 的 initial`
-  return first(n.initial, r => first(Object.entries(t.fields), ([k, f]) => oddValue(`${n.key}.${k} 的 initial`, base(f).type, r[k])))
+  return first(n.initial, r => first(Object.entries(t.fields), ([k, f]) => base(f).scale ? null : oddValue(`${n.key}.${k} 的 initial`, base(f).type, r[k])))
 }
 
 // ── 運算式的一個節點。沒有值、固定的值也算節點；子節點只看是不是物件，自己的內容輪到它時再看 ──
@@ -77,8 +79,8 @@ export function oddNode(x) {
     }
     return `沒有做的運算：${x.op}`
   }
-  if (x.literal !== undefined) return extra('固定的值', x, ['literal']) ?? extra('固定的值', x.literal, ['type', 'value', 'absent', ...(x.literal.type === 'integer' ? ['unit'] : [])])
-    ?? (['boolean', 'integer', 'enum', 'text', 'duration', 'instant'].includes(x.literal.type) ? oddValue('固定的值', x.literal.type, x.literal.value) : `沒有做的型別：固定的值是 ${x.literal.type}`)
+  if (x.literal !== undefined) return extra('固定的值', x, ['literal']) ?? extra('固定的值', x.literal, ['type', 'value', 'absent', ...(x.literal.type === 'integer' ? ['unit', 'scale'] : [])])
+    ?? (x.literal.scale ? null : ['boolean', 'integer', 'enum', 'text', 'duration', 'instant'].includes(x.literal.type) ? oddValue('固定的值', x.literal.type, x.literal.value) : `沒有做的型別：固定的值是 ${x.literal.type}`)
   if (x.absent !== undefined) return extra('沒有值', x, ['absent'])
   for (const k of ['noun', 'formula', 'predicate']) if (x[k] !== undefined) return extra(`運算式 ${k}`, x, [k]) ?? (isText(x[k]) ? null : `看不懂的運算式：${show()}`)
   if (x.field !== undefined) return extra('運算式 field', x, ['field', 'of']) ?? (isText(x.field) && isText(x.of) ? null : `看不懂的運算式：${show()}`)
@@ -135,6 +137,57 @@ function oddLc(where, l, root = true) {
     ?? first(Object.values(l.events ?? {}), ds => Array.isArray(ds) ? first(ds, d => to('events', d)) : `看不懂的寫法：${where} 的 events`)
     ?? first(l.routes ?? [], r => extra(`${where} 的 routes`, r, ['from', 'to']) ?? extra(`${where} 的 routes`, r.from, ['member', 'signal']) ?? first(r.to, d => to('routes', d)))
     ?? first(Object.values(l.emits ?? {}), e => extra(`${where} 的 emits`, e, ['member', 'signal', 'final']))
+}
+
+// ── 小數：只做比較、存進去、參數、挑的（不是 fresh）、起始值和清單的欄位 ──
+// 加減、加總、當編號、fresh 挑、決策表的輸入、帶單位的都不做：規格裡有小數又用到這些，就不換，和主張有關的小數照「沒有做的型別」沒有查完
+const DECIMAL = /^-?\d+(\.\d+)?$/
+const isMoreThan = (v, s) => Number(Number(v).toFixed(s)) !== Number(v)
+function types(batch, f) { for (const { kind, data } of batch) if (kind === 'noun' && isMap(data.type)) { f(data.type, data.key, data); if (isMap(data.type.fields)) for (const [k, t] of Object.entries(data.type.fields)) if (isMap(t)) f(t, `${data.key}.${k}`, data) } }
+const everyNode = (x, f) => { if (Array.isArray(x)) x.forEach(y => everyNode(y, f)); else if (isMap(x)) { f(x); Object.values(x).forEach(y => everyNode(y, f)) } }
+function oddDecimal(batch) {
+  let why = null, any = false
+  const dec = new Set(), no = s => { why ??= s }
+  types(batch, (t, at) => {
+    if (t.type !== 'decimal') return
+    any = true; dec.add(at)
+    const x = extra(`${at} 的型別 decimal`, t, ['type', 'optional', 'scale', 'min', 'max'])
+    if (x) return no(x)
+    if (!Number.isInteger(t.scale) || t.scale < 0 || t.scale > 6) return no(`看不懂的小數：${at} 的 scale`)
+    for (const k of ['min', 'max']) if (t[k] !== undefined && t[k] !== null && (!DECIMAL.test(String(t[k])) || isMoreThan(t[k], t.scale))) no(`看不懂的小數：${at} 的 ${k} ${t[k]}`)
+  })
+  everyNode(batch.map(b => b.data), x => { if (!isMap(x.literal)) return
+    if (x.literal.type !== 'decimal') return
+    any = true
+    const y = extra('固定的值', x.literal, ['type', 'value', 'absent']); if (y) no(y); else if (x.literal.value != null && !DECIMAL.test(String(x.literal.value))) no(`看不懂的小數：${x.literal.value}`) })
+  if (!any || why) return why
+  const nouns = new Map(batch.filter(b => b.kind === 'noun').map(b => [b.data.key, b.data]))
+  for (const n of nouns.values()) { // 起始值要在格點上，不合就當成看不懂
+    const t = n.type, bad = (v, q) => q?.type === 'decimal' && v !== null && v !== undefined && (!DECIMAL.test(String(v)) || isMoreThan(v, q.scale))
+    if (isMap(t) && t.type !== 'list' ? bad(n.initial, t) : Array.isArray(n.initial) && n.initial.some(r => isMap(r) && Object.entries(t.fields ?? {}).some(([f, q]) => bad(r[f], q)))) no(`看不懂的小數：${n.key} 的 initial`)
+    if (t?.type === 'list' && t.fields?.[t.identity]?.type === 'decimal') no(`沒有做的型別：${n.key} 的識別欄位是 decimal`)
+  }
+  everyNode(batch.map(b => b.data), x => { if (['add', 'sub', 'sum'].includes(x.op)) no(`沒有做的運算：規格裡有小數，又用 ${x.op}`); if (x.fresh && dec.has(x.noun)) no(`沒有做的運算：用 fresh 挑小數 ${x.noun}`)
+    if (Array.isArray(x.inputs)) for (const i of x.inputs) if (dec.has(i) || !nouns.has(i)) no(`沒有做的設定：規格裡有小數，決策表的輸入是 ${isText(i) ? i : '別的寫法'}`) })
+  for (const b of batch) if (b.kind === 'lifecycle' && dec.has(b.data.per?.nounId ?? b.data.per?.noun)) no(`沒有做的型別：${b.data.key} 用小數指出主體`)
+  return why
+}
+// 換成帶 scale 的 integer，值換成 JavaScript 的數。scale 是 0 的就是整數
+function noDecimal(batch) {
+  const decimals = !oddDecimal(batch)
+  let any = false
+  const own = o => { const { scale, ...r } = o; any = true; return { ...r, '自己寫的 scale': scale } } // 整數沒有 scale：換個名字，後面才認得出是看不懂的欄位
+  const t1 = t => { if (t?.type === 'integer' && t.scale !== undefined) return own(t); if (t?.type !== 'decimal' || !decimals) return t; any = true; const { scale, ...r } = t; return { ...r, type: 'integer', ...(scale ? { scale } : {}), ...(t.min != null ? { min: Number(t.min) } : {}), ...(t.max != null ? { max: Number(t.max) } : {}) } }
+  const v1 = (v, t) => decimals && t?.type === 'decimal' && v !== null && v !== undefined ? Number(v) : v
+  const expr = x => { if (Array.isArray(x)) return x.map(expr); if (!isMap(x)) return x; if (x.literal?.type === 'integer' && x.literal.scale !== undefined) return { literal: own(x.literal) }; if (decimals && x.literal?.type === 'decimal') { any = true; return { literal: { ...x.literal, type: 'integer', value: v1(x.literal.value, x.literal), scale: 6 } } } return Object.fromEntries(Object.entries(x).map(([k, v]) => [k, expr(v)])) }
+  const out = batch.map(b => {
+    if (b.kind === 'rule') return { ...b, data: expr(b.data) }
+    const t = b.data.type
+    if (b.kind !== 'noun' || !isMap(t)) return b
+    if (t.type !== 'list') return { ...b, data: { ...b.data, type: t1(t), ...(has(b.data, 'initial') ? { initial: v1(b.data.initial, t) } : {}) } }
+    return { ...b, data: { ...b.data, type: { ...t, fields: Object.fromEntries(Object.entries(t.fields ?? {}).map(([k, f]) => [k, t1(f)])) }, ...(Array.isArray(b.data.initial) ? { initial: b.data.initial.map(r => isMap(r) ? Object.fromEntries(Object.entries(r).map(([k, v]) => [k, v1(v, t.fields?.[k])])) : r) } : {}) } }
+  })
+  return any ? out : batch
 }
 
 // ── 整份規格的骨架：操作、結果、錨點、Lifecycle ──
@@ -233,7 +286,7 @@ export function readable(batch) {
       d = { ...d, expression: { ...d.expression, predicates: { ...d.expression?.predicates, [k]: { predicate: { op: 'odd', args: leaves(t), why } } } }, decisionTable: { key: t.key, inputs: [k], rules: (Array.isArray(t.rules) ? t.rules : []).filter(r => isText(r?.then?.result)).map(r => ({ when: {}, then: { result: r.then.result } })) } }
     }
     return d === b.data ? b : { ...b, data: d }
-  })(batch)
+  })(noDecimal(batch))
   cache.set(batch, out); cache.set(out, out)
   return out
 }
