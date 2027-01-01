@@ -2,6 +2,7 @@ import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type JsonObject } from '../../domain/validation'
 import type { DerivedIndex, IndexedResource } from '../derived-index/index'
+import { claimTargets, type ClaimTarget } from './claim-results'
 import { shapeSamples, type ShapeSamples } from './shape-evidence'
 import { anchorsOf, isDerivableAnchor, isNounAnchor, isOperationAnchor, resourceDeleted, type AnchorKind, type LifecycleAnchor } from './anchors'
 import { collectBoundaryFacts, domainEndName, ruleBoundaryCoverage, withoutImpossible, type RuleBoundaryCoverage, type UncoveredBoundary } from './boundary-coverage'
@@ -254,6 +255,8 @@ export type CoverageRow = Readonly<{
 	normalization: RuleNormalization
 	/** 範例的目標、命中和斷言（D455 第 (1) 點，`example-targets.ts`）：只是報告，不改變上面的覆蓋。 */
 	exampleTargets: RuleExampleTargets
+	/** 狀態模型的主張，每一條是一個目標，標結論和層級（17 §9.3〔推得：D492 (1)、D563〕）：只是報告，不改變上面的覆蓋。沒有主張、或還沒有開放時沒有。 */
+	claims?: readonly ClaimTarget[]
 }>
 
 /**
@@ -399,10 +402,14 @@ export type CoverageLevelCounts = Readonly<Record<EvidenceLevel, number>>
  * 最強層級分開數（11 §6〔共識：D451〕，加起來等於 `covered`）；`shapeOnly` 是 `covered` 裡依據只有形狀的（「只有宣告」，11 §6「形狀的錨點」；沒有時沒有這個欄位）；`normalization` 是正規化覆蓋率（W-07，D402）；`exampleTargets` 是這些列的主張目標依結果分別數，和沒有任何
  * 目標的列數（D455 第 (1) 點）；`operationOutcomes` 是操作的結果目標（D491 (2)，操作不屬於 Feature，追溯矩陣篩選 Feature 時照樣是整個 Workspace 的）。
  */
-export type CoverageSummary = Readonly<{ counted: number; covered: number; gaps: number; undecided?: number; shapeOnly?: number; byLevel: CoverageLevelCounts; normalization: NormalizationSummary; exampleTargets: ExampleTargetSummary; operationOutcomes: OperationOutcomeSummary }>
+export type CoverageSummary = Readonly<{ counted: number; covered: number; gaps: number; undecided?: number; shapeOnly?: number; byLevel: CoverageLevelCounts; normalization: NormalizationSummary; exampleTargets: ExampleTargetSummary; operationOutcomes: OperationOutcomeSummary; claims?: ClaimTargetSummary }>
+/** 主張的目標：`covered` 是成立而且前提碰得到的，`proved`、`bounded` 把它依層級分開數；`unchecked` 是現在沒有檢查結果的，不算進 `covered`。 */
+export type ClaimTargetSummary = Readonly<{ targets: number; covered: number; proved: number; bounded: number; unchecked: number }>
 
 /** 一組列的 {@link CoverageSummary}（覆蓋回報和追溯矩陣篩選之後的列用同一份）；`operations` 是操作的結果目標。 */
-export function summarizeCoverage(rows: readonly Pick<CoverageRow, 'status' | 'evidence' | 'strongestLevel' | 'normalization' | 'exampleTargets'>[], operations: readonly Pick<CoverageOperationRow, 'counts'>[] = []): CoverageSummary {
+export function summarizeCoverage(rows: readonly Pick<CoverageRow, 'status' | 'evidence' | 'strongestLevel' | 'normalization' | 'exampleTargets' | 'claims'>[], operations: readonly Pick<CoverageOperationRow, 'counts'>[] = []): CoverageSummary {
+	const claims = rows.flatMap(row => row.claims ?? [])
+	const proved = claims.filter(claim => claim.covered && claim.level === 'proved').length
 	const byLevel: Record<EvidenceLevel, number> = { structure: 0, examples: 0, sampled: 0, bounded: 0, proved: 0 }
 	let covered = 0
 	let undecided = 0
@@ -414,7 +421,7 @@ export function summarizeCoverage(rows: readonly Pick<CoverageRow, 'status' | 'e
 		if (row.evidence.every(evidence => evidence.kind === 'shape')) shapeOnly += 1
 		if (row.strongestLevel !== undefined) byLevel[row.strongestLevel] += 1
 	}
-	return { counted: rows.length, covered, gaps: rows.length - covered - undecided, ...(undecided > 0 ? { undecided } : {}), ...(shapeOnly > 0 ? { shapeOnly } : {}), byLevel, normalization: summarizeNormalization(rows.map(row => row.normalization)), exampleTargets: summarizeExampleTargets(rows.map(row => row.exampleTargets)), operationOutcomes: summarizeOperationOutcomes(operations) }
+	return { counted: rows.length, covered, gaps: rows.length - covered - undecided, ...(undecided > 0 ? { undecided } : {}), ...(shapeOnly > 0 ? { shapeOnly } : {}), byLevel, normalization: summarizeNormalization(rows.map(row => row.normalization)), exampleTargets: summarizeExampleTargets(rows.map(row => row.exampleTargets)), operationOutcomes: summarizeOperationOutcomes(operations), ...(claims.length > 0 ? { claims: { targets: claims.length, covered: claims.filter(claim => claim.covered).length, proved, bounded: claims.filter(claim => claim.covered).length - proved, unchecked: claims.filter(claim => !claim.checked).length } } : {}) }
 }
 
 export type CoverageReport = Readonly<{
@@ -1241,6 +1248,7 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 				evidence.push({ kind: 'accepted', level: 'structure', decisionId: decision.id, claim: ACCEPTED_CLAIM(decision.id), assumptions: [] })
 		}
 
+		const claims = await claimTargets(index, nodeId, gate)
 		const strongestLevel = strongestEvidenceLevel(evidence)
 		rows.push({
 			nodeId,
@@ -1258,6 +1266,7 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 			...(boundaries ? { boundaries } : {}),
 			normalization,
 			exampleTargets,
+			...(claims.length > 0 ? { claims } : {}),
 		})
 	}
 	const blocking = options.gapsBlock === true

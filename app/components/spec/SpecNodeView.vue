@@ -14,6 +14,7 @@ import SpecLifecycleViews from './SpecLifecycleViews.vue'
 import SpecNounType from './SpecNounType.vue'
 import SpecRuleExamples from './SpecRuleExamples.vue'
 import SpecProblemLine from './SpecProblemLine.vue'
+import SpecReached from './SpecReached.vue'
 import SpecRuleExample from './SpecRuleExample.vue'
 import SpecScenarioPath from './SpecScenarioPath.vue'
 import SpecSegments from './SpecSegments.vue'
@@ -30,6 +31,7 @@ import { useSpecCommit } from '../../composables/useSpecCommit'
 import { useSpecMode } from '../../composables/useSpecMode'
 import { useSpecThreadPins } from '../../composables/useSpecThreadPins'
 import { diagnosticText } from '../../utils/diagnostic-copy'
+import { reachedOf } from '../../utils/spec-claims'
 import { specStateLayout } from '../../utils/spec-state'
 import { exampleTableLayout } from '../../utils/spec-structured'
 import { cellText, decisionTableLayout, outlineNames, specNodeKind, specStepGroups, SPEC_KIND_ICONS, type SpecSource } from '../../utils/spec-view'
@@ -297,6 +299,7 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
                 :key="index"
               >
                 {{ diagnosticText(diagnostic) }}
+                <SpecReached :items="reachedOf(diagnostic)" />
               </li>
             </ul>
           </template>
@@ -507,6 +510,7 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
                 :key="index"
               >
                 {{ diagnosticText(diagnostic) }}
+                <SpecReached :items="reachedOf(diagnostic)" />
               </li>
             </ul>
           </template>
@@ -1067,6 +1071,7 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
           <SpecClaims
             :claims="view.claims"
             :link-to="props.linkTo"
+            :reading="reading"
           />
         </SpecSection>
         <!-- Rule：效果把名詞改成什麼（D463） -->

@@ -1137,7 +1137,8 @@ function setEnumValues(world: ExpressionWorld, type: StoredSetType): readonly Re
 	return element?.type === 'enum' ? element.values : undefined
 }
 
-function valueBack(world: ExpressionWorld, type: StoredNounType, value: unknown): unknown {
+/** 一個 bedrock 的值換回傳輸值（{@link inputsBack} 的一格）。 */
+export function valueBack(world: ExpressionWorld, type: StoredNounType, value: unknown): unknown {
 	const scalar = (raw: unknown, scalarType: StoredScalarType): unknown => {
 		// 集合（D466）：ID 衍生的名稱換回 enum 的傳輸值；文字、整數照原樣（補格式組 2d）。
 		if (scalarType.type === 'set' && Array.isArray(raw)) {

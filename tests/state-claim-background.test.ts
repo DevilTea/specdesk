@@ -2,6 +2,7 @@ import { rm } from 'node:fs/promises'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { MCP_TOOLS } from '../src/mcp/tools'
 import { readForValidation } from '../src/platform/derived-index/focused'
 import { buildDerivedIndex, type DerivedIndex, type WorkspaceIndexConfig } from '../src/platform/derived-index/index'
 import { checkedNow, compareForMerge } from '../src/platform/derived-index/merge-check'
@@ -15,7 +16,8 @@ import type { AskedSubject } from '../src/platform/semantic/claim-slice'
 import { indexWorld } from '../src/platform/semantic/index-contributors'
 import { readStateClaim, type StateClaimSubject, stoppedStateClaim } from '../src/platform/semantic/state-claim'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
-import { createWorkspaceValidationService } from '../src/server/projects/workspace-validation'
+import { createWorkspaceValidationService, writtenChecks } from '../src/server/projects/workspace-validation'
+import { validateQuerySchema } from '../src/server/semantic-http'
 import { useSlicedClaims } from './support/expressions'
 import { does, n, number, plus } from './support/state-claim'
 import { claimsWorkspace, CLAIMS_WORKSPACE_INDEX, cmp, FEATURE, int, type Json, rule, stateIndex, type StateSpace } from './support/state-model'
@@ -363,5 +365,28 @@ describe('用完 CPU 時間而沒有查完的（B6）', () => {
 		await settled(2)
 		expect([count, claimMayDiffer(open[0]!.key)]).toEqual([6, { runs: 3, running: false }])
 		expect((await looked(index)).open).toEqual([])
+	})
+})
+
+describe('參數和寫入的回應（D593）', () => {
+	it('`recheck` 要和 `wait` 一起帶，HTTP 和 MCP 相同', () => {
+		const tool = MCP_TOOLS.find(item => item.name === 'validate_change_set')!
+		for (const [input, accepted] of [[{}, true], [{ wait: true }, true], [{ wait: true, recheck: true }, true], [{ recheck: true }, false], [{ wait: false, recheck: true }, false], [{ recheck: false }, true]] as const) {
+			expect(validateQuerySchema.safeParse(input).success, JSON.stringify(input)).toBe(accepted)
+			expect(tool.input.safeParse({ changeSetId: '01900000-0000-7000-8000-000000000001', ...input }).success, JSON.stringify(input)).toBe(accepted)
+		}
+	})
+
+	it('寫到的 Rule 裡還沒有結果的主張列在 `checks`，用名稱寫位置；改了別的資源而要重算的不列', async () => {
+		const space = await workspace()
+		const before = await stateIndex(space)
+		const after = await changedIndex(space, CLAIMS_WORKSPACE_INDEX, ({ id, data }) => id === space.ids['tmp:b'] ? { ...data, initial: '1' } : data)
+		setClaimExecutor(() => new Promise(() => {}))
+		const listedFor = async (alias: string) => {
+			const { complete, open } = await (await writtenChecks(before, after, new Set([space.ids[alias]!]))).view([])
+			return [complete || open.length > 0, open.filter(item => item.claim === 'stateClaim').map(item => [item.node, item.path])]
+		}
+		expect(await listedFor('tmp:claims')).toEqual([true, ['one', 'two'].map(key => [space.ids['tmp:claims'], `/expression/claims/${key}`])])
+		expect(await listedFor('tmp:b')).toEqual([true, []])
 	})
 })

@@ -100,7 +100,7 @@ export type ImpactPolicy = Readonly<{
 	 * 值的語意改變沿依賴遞移（21 §5〔共識：D330〕，W-03d）：被改的資源（`base` 是比較的基準，沒有時是改之前先查）讓哪些資源遞移地受影響。
 	 * 回傳受影響的資源、造成影響的被改資源和位置；直接引用的一方照常由反向查詢列出。
 	 */
-	dependents?: (head: DerivedIndex, base: DerivedIndex | undefined, sources: ReadonlySet<string>) => readonly Readonly<{ affected: string; file: string; path: string; changed: string; relation: string; unit?: EmbeddedUnit }>[]
+	dependents?: (head: DerivedIndex, base: DerivedIndex | undefined, sources: ReadonlySet<string>) => readonly Readonly<{ affected: string; file: string; path: string; changed: string; relation: string; unit?: EmbeddedUnit; indirect?: true }>[]
 	/**
 	 * 被改的節點只有一部分的引用方受影響時（17 §9.3：名詞只改了 `initial`，只影響讀它的主張），回傳判斷一筆引用算不算的函式；沒有這種限制時是 undefined。要有 `base` 才看得出改了什麼。
 	 */

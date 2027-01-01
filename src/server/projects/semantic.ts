@@ -16,7 +16,7 @@ import { applySemanticBatch, type SemanticBatchInput, type SemanticBatchResult }
 import { readDerivedScenarios, replayLifecycleEvents, type DerivedScenariosInput, type DerivedScenariosView, type EventReplayInput, type EventReplayView } from '../../platform/semantic/derived-scenarios'
 import { claimGate, type ClaimGate, type OpenClaim } from '../../platform/semantic/claim-plan'
 import { indexGuardAbstraction, indexSemanticSource } from '../../platform/semantic/index-contributors'
-import { stateModelViews } from '../../platform/semantic/state-model-views'
+import { checkedStateModelViews } from '../../platform/semantic/state-model-views'
 import { evaluateInIndex, listNames, type EvaluationInput, type EvaluationView, type NameKind, type NameListing } from '../../platform/semantic/expression-reads'
 import { ruleClaims } from '../../platform/semantic/claim-format'
 import { ruleDefinitions, ruleProperties } from '../../platform/semantic/expression-format'
@@ -157,7 +157,7 @@ export type SemanticService = Readonly<{
 	nodeByKey(idOrSlug: string, at: ContentAt, key: string, actor: ProjectActor, options?: SemanticNodeReadOptions): Promise<SemanticNodeView>
 	outline(idOrSlug: string, at: ContentAt, actor: ProjectActor, options?: OutlineOptions): Promise<SemanticOutline>
 	search(idOrSlug: string, at: ContentAt, actor: ProjectActor, options: SearchOptions): Promise<SemanticSearch>
-	validate(idOrSlug: string, changeSetId: string, actor: ProjectActor, input?: Readonly<{ wait?: boolean }>): Promise<WorkspaceValidationReport>
+	validate(idOrSlug: string, changeSetId: string, actor: ProjectActor, input?: Readonly<{ wait?: boolean; recheck?: boolean }>): Promise<WorkspaceValidationReport>
 	/** 語意 diff（P1-13，24 §1 的 `get_changes(base?)`）。 */
 	changes: ImpactService['changes']
 	/** Impact（P1-13，24 §1 的 `get_impact(refs | base)`）。 */
@@ -310,7 +310,7 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 	 */
 	async function withIndexReads(content: SemanticNodeView, index: DerivedIndex | undefined, gate: ClaimGate): Promise<SemanticNodeView> {
 		if (!index) return content
-		const view = { ...content, ...stateModelViews(index, content.node) }
+		const view = { ...content, ...await checkedStateModelViews(index, content.node, gate) }
 		if (view.node.kind === 'rule' && Object.hasOwn(view.node.data, 'decisionTable')) {
 			const check = (await readNodeContentById(indexSemanticSource(index), view.node.id, { decisionTableCheck: true })).view?.decisionTableCheck
 			return check ? { ...view, decisionTableCheck: check } : view
@@ -364,9 +364,12 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 		const comparison = await options.changeSets().compareIndexes(idOrSlug, changeSetId, actor, PRODUCT_WORKSPACE_INDEX)
 		if (at !== 'base') throw new SemanticReadError('semantic.invalid_query', 'A change set\'s node can be read at its base (at=base). Leave at out to read the change set itself.')
 		const content = await readNodeContentById(indexSemanticSource(comparison.base.index), id, readOptions)
-		const read = await withoutWaiting(idOrSlug, { projectId: idOrSlug, source: { changeSetId }, commit: comparison.changeSet.headCommit }, actor, `base:${id}`, gate => completeNodeRead(content, gate))
+		const read = await withoutWaiting(idOrSlug, { projectId: idOrSlug, source: { changeSetId }, commit: comparison.changeSet.headCommit }, actor, `base:${id}`, async (gate) => {
+			const complete = await completeNodeRead(content, gate)
+			return complete.view ? { ...complete, view: { ...complete.view, ...await checkedStateModelViews(comparison.base.index, complete.view.node, gate) } } : complete
+		})
 		if (!read.view) throw new SemanticReadError('semantic.node_not_found', `${id} is not a semantic node at this change set's base.`)
-		return { ...read.view, ...stateModelViews(comparison.base.index, read.view.node) }
+		return read.view
 	}
 
 	/** 用名稱讀一個定義（F-02 是名詞的 `key`；24 §1、D341：只看沒有刪除的定義，同名超過一個時不替呼叫端挑）。 */
