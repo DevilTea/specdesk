@@ -114,6 +114,7 @@ export function writtenAnywhere(world: ExpressionWorld, claim: RuleClaim, initia
 		const { literal } = value
 		if (isRecord(literal)) {
 			if (literal.type === 'text') note(literal.value)
+			else if (Array.isArray(literal.values)) literal.values.forEach(note)
 			return
 		}
 		if (value.type === 'enum' && Array.isArray(value.values)) for (const item of value.values) note(isRecord(item) ? item.value : item)

@@ -229,6 +229,26 @@ describe('值有限、列不完：規格裡任何地方寫得出來、放得進�
 	})
 })
 
+/** 寫死的文字集合（#420 審查）：裡面的每一個字都要試。 */
+describe('寫死的集合裡的字', () => {
+	const set = (...values: readonly string[]): Json => ({ literal: { type: 'set', of: 'text', values } })
+	const among = (key: string, values: readonly string[] = ['0000', '4321']) => cmp('contains', set(...values), n(key))
+	const put = [noun('p', FOUR), noun('last', FOUR, { ...SYSTEM, initial: '0000' }), ...does('put', { last: n('p') }, { params: ['p'] })]
+	const start = is('last', '0000')
+	const rows: Readonly<Record<string, readonly [operations: readonly SemanticOperation[], claim: Json, answer: RegExp]>> = {
+		操作的條件: [[noun('code', FOUR), noun('last', FOUR, { ...SYSTEM, initial: '1000' }), ...does('use', { last: n('code') }, { params: ['code'], when: among('code', ['1000', '2000', '9000']) })], always(is('last', '1000')), /^fails use\(code=(?:2000|9000)\):done$/u],
+		主張: [put, always(any(start, not(among('last')))), /^fails put\(p=4321\):done$/u],
+		走得到: [put, reach(all(among('last'), not(start))), /^holds put\(p=4321\):done$/u],
+		'`absence`': [put, { kind: 'absence', after: not(start), never: all(among('last'), not(start)) }, /^fails put\(p=4321\):done$/u],
+		'`for` 的值': [[noun('q', FOUR), flag('x')], always(any(is('q', '0000'), not(among('q'))), { for: ['q'] }), /^fails$/u],
+		公式: [[...put, rule('tmp:own', { expression: { formulas: { d: { type: { type: 'set', of: FOUR }, expression: set('0000', '4321') } } } })], always(any(start, not(cmp('contains', { formula: 'd' }, n('last'))))), /^fails put\(p=4321\):done$/u],
+		'`effect` 存進去的': [[...put, noun('tags', { type: 'set', of: FOUR }, { ...SYSTEM, initial: ['0000'] }), ...does('mark', { tags: set('0000', '4321') })], always(any(start, not(cmp('contains', n('tags'), n('last'))))), /^fails /u],
+	}
+	it.each(Object.entries(rows))('%s', async (_, [operations, claim, answer]) => {
+		expect((await at(operations, { c: claim })).ask()).toMatch(answer)
+	})
+})
+
 describe('照字面和 `fresh` 挑的一樣（D587 (1)）', () => {
 	// `z` 挑不到這次的參數：`q` 剛好是那一個時走不到。
 	const types: Readonly<Record<string, readonly [acc: Json, literal: string]>> = {
