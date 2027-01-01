@@ -14,18 +14,20 @@ const camel = (name: string) => name.replace(/_(\w)/gu, (_, letter: string) => l
 
 const BOTH = [true, false].map(value => ({ literal: { type: 'boolean', value } }))
 const ALWAYS = { op: 'eq', args: [BOTH[0], BOTH[0]] }
-const LIFECYCLES = new Set(['changeSet', 'token'])
+const LIFECYCLES: ReadonlySet<string> = new Set(['changeSet', 'token'])
 
-function converted(value: unknown): unknown {
-	if (Array.isArray(value)) return value.map(converted)
+/** prototype 的寫法換成產品的批次寫入。`lifecycles` 是規格裡的 Lifecycle。 */
+export function converted(value: unknown, lifecycles = LIFECYCLES): unknown {
+	const inner = (item: unknown) => converted(item, lifecycles)
+	if (Array.isArray(value)) return value.map(inner)
 	if (!isRecord(value)) return value
 	const { type } = value
 	// 產品的寫法：整份清掉也要寫條件，布林的 `effect` 要是一個值。
 	if (isRecord(value.remove) && value.remove.where === undefined) return { ...value, remove: { ...value.remove, where: ALWAYS } }
-	if (isRecord(value.set) && typeof value.outcome === 'string') return { ...value, set: Object.fromEntries(Object.entries(value.set).map(([key, item]) => [key, isRecord(item) && (item.op === 'any' || item.op === 'all') ? { op: 'if', condition: converted(item), then: BOTH[0], else: BOTH[1] } : converted(item)])) }
-	if (type === 'list' && isRecord(value.fields)) return { ...value, fields: Object.entries(value.fields).map(([key, own]) => ({ key, type: converted(own) })) }
+	if (isRecord(value.set) && typeof value.outcome === 'string') return { ...value, set: Object.fromEntries(Object.entries(value.set).map(([key, item]) => [key, isRecord(item) && (item.op === 'any' || item.op === 'all') ? { op: 'if', condition: inner(item), then: BOTH[0], else: BOTH[1] } : inner(item)])) }
+	if (type === 'list' && isRecord(value.fields)) return { ...value, fields: Object.entries(value.fields).map(([key, own]) => ({ key, type: inner(own) })) }
 	if (type === 'enum' && Array.isArray(value.values)) return { ...value, values: value.values.map((item: unknown) => ({ value: item })) }
-	return Object.fromEntries(Object.entries(value).map(([key, item]) => [camel(key), key === 'member' && typeof item === 'string' ? [item] : key === 'predicate' && typeof item === 'string' ? camel(item) : (key === 'lifecycleId' || key === 'creates') && LIFECYCLES.has(String(item)) ? `tmp:${String(item)}` : converted(item)]))
+	return Object.fromEntries(Object.entries(value).map(([key, item]) => [camel(key), key === 'member' && typeof item === 'string' ? [item] : key === 'predicate' && typeof item === 'string' ? camel(item) : (key === 'lifecycleId' || key === 'creates') && lifecycles.has(String(item)) ? `tmp:${String(item)}` : inner(item)]))
 }
 
 /** 一章的規格（主張另外給）。 */
