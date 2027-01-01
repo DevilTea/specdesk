@@ -140,6 +140,12 @@ describe('寫法不同的兩個文字比相等（D564 (5)）', () => {
 		expect((await space(FOUR)).ask('never')).toMatch(/^fails /u)
 	})
 
+	it('集合裡的一項', async () => {
+		const tags = noun('tags', { type: 'set', of: DIGITS }, { ...SYSTEM, initial: [] })
+		const space = await at([noun('p', FOUR), tags, flag('hit'), ...does('go', { hit: TRUE }, { params: ['p'], when: not(cmp('contains', n('tags'), n('p'))) })], claims)
+		expect(space.ask('never')).toMatch(/^undecided .*text_types_differ/u)
+	})
+
 	it('`happens` 的 `with`', async () => {
 		const space = await at([noun('p', FOUR), noun('q', DIGITS), flag('hit'), ...does('go', { hit: TRUE }, { params: ['p'] })], { c: always(not(happens('go', 'done', { p: n('q') })), { for: ['q'] }) })
 		expect(space.ask()).toBe('undecided value_unknown(p q text_types_differ assert)')
@@ -232,6 +238,12 @@ describe('照字面和 `fresh` 挑的一樣（D587 (1)）', () => {
 	it.each(Object.entries(types))('%s指出主體', async (name, [acc]) => {
 		const spec = (z: Json) => [noun('acc', acc), noun('z', z), noun('q', z), noun('name', z, { per: { nounId: 'tmp:acc' }, initial: 'zz' }), ...does('pick', { name: n('z') }, { params: ['acc'], extra: fresh('z') })]
 		for (const z of [TEXT, like('[a-z]+'), short(40)]) expect((await at(spec(z), { c: reach(same('name', 'q'), { for: ['q'] }) })).ask()).toMatch(name === '列不完的樣式' ? /^undecided /u : /^fails$/u)
+	})
+
+	it('一開始就用掉的，放得進的型別不同的各試一個', async () => {
+		const spent = [noun('codes', { type: 'list', identity: 'id', fields: [field('id', TEXT)] }, { ...SYSTEM, initial: [{ id: 'AAA' }, { id: 'zzz' }] })]
+		const spec = [...spent, noun('z', TEXT), noun('q', like('[a-z]+')), noun('last', TEXT, { ...SYSTEM, initial: 'start' }), noun('copy', like('[a-z]+'), { ...SYSTEM, initial: 'start' }), ...does('pick', { last: n('z') }, { extra: fresh('z') }), ...does('move', { copy: n('last') })]
+		expect((await at(spec, { c: reach(same('copy', 'q'), { for: ['q'] }) })).ask()).not.toMatch(/^holds/u)
 	})
 
 	it.each(Object.entries(types))('%s當參數', async (_, [p]) => {

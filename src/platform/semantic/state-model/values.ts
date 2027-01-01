@@ -522,6 +522,12 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 		}
 		return kind
 	}
+	const formatsOf = new Map<string, TextFormat | undefined>()
+	/** 走每一步都會問，記著。 */
+	const formatAt = (noun: string): TextFormat | undefined => {
+		if (!formatsOf.has(noun)) formatsOf.set(noun, textFormat(world, world.noun(noun)?.type))
+		return formatsOf.get(noun)
+	}
 	const groups: NameGroup[] = []
 	const groupAt = new Map<string, NameGroup>()
 	const unsupported = new Set([...odd, ...tooMany])
@@ -547,7 +553,8 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 		const own = sought.has(integers ? 'integer' : 'text') ? places.filter(place => place.fields.length === 0 && fresh.has(place.noun)).map(place => place.noun).sort() : []
 		const classes = new Map<string, string[]>()
 		for (const value of [...new Set(own.flatMap(noun => [...barred(noun)]))].sort()) if (!reserved.includes(value)) {
-			const by = own.filter(noun => barred(noun).has(value)).join()
+			// 放得進的型別不同的，不能互相對調。
+			const by = [...own.filter(noun => barred(noun).has(value)), ...new Map(formats.map(format => [format.key, format])).values().map(format => String(fitsText(format, value)))].join()
 			classes.set(by, [...classes.get(by) ?? [], value])
 		}
 		const index = groups.length + 1
@@ -560,7 +567,6 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 		const base = far.top / far.bottom + (downward ? -1000n : 1000n) * BigInt(index)
 		// 不和寫出來的任何一個文字撞到，不管是哪一組的：文字的名字不看放在哪裡就認得。
 		const prefix = Array.from({ length: everyText.size + 1 }, (_, at) => `n${index}${'x'.repeat(at)}_`).find(item => ![...everyText].some(text => text.startsWith(item)))!
-		const formatOf = (noun: string): TextFormat => textFormat(world, world.noun(noun)?.type)!
 		const plain = new Set(formats.map(({ key }) => key)).size === 1 && formats[0]!.pattern === undefined && (formats[0]!.maxLength ?? PLAIN) >= PLAIN
 		const group: NameGroup = {
 			index,
@@ -580,7 +586,7 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 					}]
 				: plain
 					? [{ generic: at => `${prefix}${at}`, indexOf: value => typeof value === 'string' && !taken.has(value) && value.startsWith(prefix) ? Number(value.slice(prefix.length)) : undefined, fits: () => true }]
-					: plan!.endless.map(({ formats: own, texts }) => listedKind(texts, noun => own.has(formatOf(noun).key))),
+					: plan!.endless.map(({ formats: own, texts }) => listedKind(texts, noun => own.has(formatAt(noun)!.key))),
 			newAt: (noun, at) => group.kinds.filter(kind => kind.fits(noun)).map(kind => kind.generic(at)),
 		}
 		groups.push(group)
@@ -615,9 +621,9 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 	}
 
 	const fits: Values['fits'] = (noun, item) => {
+		const own = formatAt(noun)
+		if (own) return fitsText(own, item)
 		const type = fieldValueType(world.noun(noun)?.type as StoredFieldType | undefined, world.lists)
-		const format = textFormat(world, type)
-		if (format) return fitsText(format, item)
 		const { min, max } = isNumeric(type) ? boundsOf(type) : { min: undefined, max: undefined }
 		const value = numberOf(item)
 		return value === undefined || ((min === undefined || order(min, value) <= 0) && (max === undefined || order(value, max) <= 0))
