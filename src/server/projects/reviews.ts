@@ -51,7 +51,8 @@ import { approvalRulesFromWorkspace } from './approvals'
 import type { ChangeSetComparison, ChangeSetService } from './change-sets'
 import type { LifecycleBehavior } from '../../platform/semantic/lifecycle-impact'
 import { comparisonDiff, fullImpact, lifecycleBehaviorOf, type FullImpact } from './impact'
-import { claimGate, onlyClaims, type ClaimGate } from '../../platform/semantic/claim-plan'
+import { claimGate, claimsAbout, onlyClaims, type ClaimGate } from '../../platform/semantic/claim-plan'
+import { indexWorld } from '../../platform/semantic/index-contributors'
 import { validateWith } from '../../platform/derived-index/validate'
 import { sourceOwner } from './claim-owners'
 import { isCurrent, whenChecked } from './claim-wait'
@@ -316,6 +317,8 @@ export type ImpactConfirmationResource = Readonly<{
 	status: ImpactResourceStatus
 	/** 內嵌元素（例子列，D357）：持有它的資源，畫面用來寫出它屬於哪個 Scenario。 */
 	holder?: string
+	/** 只有間接的原因（17 §9.3：沒有讀到改了的東西，但是會影響主張的結論）；畫面預設收起來，要不要確認照舊。 */
+	indirect?: true
 	/** 涵蓋它的最新影響確認串。 */
 	thread: string | null
 	/** `stale` 時：確認之後又被修改的上游節點。 */
@@ -1144,7 +1147,7 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 	 * 這個矛盾」（D499）；請求本身不成立時不等。還是不知道時不記，說清楚為什麼。
 	 */
 	async function bindChecked(projectId: string, threadId: string, at: ReviewAt, { index, commit }: Version, anchor: DecisionAnchor, request: DecisionRequest): Promise<Readonly<{ found: ReturnType<typeof bindDecision>; waited: boolean }>> {
-		const bind = async (gate: ClaimGate) => bindDecision(waiverEvaluator(index, policy), knownContradictionsIn(await validateWith(index, onlyClaims(gate, (_, place) => place.node === anchor.node))), anchor, request)
+		const bind = async (gate: ClaimGate) => bindDecision(waiverEvaluator(index, policy), knownContradictionsIn(await validateWith(index, onlyClaims(gate, claimsAbout(indexWorld(index), anchor.node)))), anchor, request)
 		if (request.kind === 'accept_as_evidence') return { found: bindDecision(waiverEvaluator(index, policy), [], anchor, request), waited: false }
 		const now = claimGate('now')
 		const found = await bind(now)
@@ -1979,6 +1982,7 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 						changed: item.node.changed,
 						status: item.status,
 						...(item.node.holder === undefined ? {} : { holder: item.node.holder }),
+						...(item.node.indirect ? { indirect: true as const } : {}),
 						thread: latestImpactThread(threads, item.node.id)?.id ?? null,
 						causes: item.pairs.map(pair => ({ upstream: pair.upstream, status: pair.status, ...(pair.reason ? { reason: pair.reason } : {}), thread: pair.thread?.id ?? null })),
 						...(modified.length > 0 ? { modifiedUpstream: modified } : {}),

@@ -6,9 +6,10 @@ import { coverageWithDecisions } from '../../platform/handoff/context'
 import type { HandoffSource } from '../../platform/handoff/pinned'
 import type { ImpactPolicy } from '../../platform/impact/semantic-diff'
 import { resourceDeleted } from '../../platform/semantic/anchors'
+import type { OutOfRangeView } from '../../platform/semantic/claim-evidence'
 import { operationEffectViews, ruleEffectViews, type EffectView } from '../../platform/semantic/effect-views'
 import { indexSemanticSource, indexWorld } from '../../platform/semantic/index-contributors'
-import { stateModelViews } from '../../platform/semantic/state-model-views'
+import { checkedStateModelViews } from '../../platform/semantic/state-model-views'
 import { localRelations, type LocalRelations, type RelationNode, type RelationOptions } from '../../platform/semantic/local-relations'
 import { nodeTitles, nounReferences } from '../../platform/semantic/node-extras'
 import { operationOutcomes } from '../../platform/semantic/operation'
@@ -21,7 +22,7 @@ import { firstExampleRowSteps } from '../../platform/semantic/gherkin'
 import { SCENARIO_SECTIONS, type ScenarioSection } from '../../platform/semantic/schema'
 import { validateWith } from '../../platform/derived-index/validate'
 import { waiverEvaluator } from '../../platform/handoff/waivers'
-import { claimGate, onlyClaims, type ClaimGate } from '../../platform/semantic/claim-plan'
+import { claimGate, claimsAbout, onlyClaims, type ClaimGate } from '../../platform/semantic/claim-plan'
 import { sourceOwner } from './claim-owners'
 import { isCurrent, requestOpen } from './claim-wait'
 import { completeNodeRead, readNodeContentById, readSemanticNodeById, semanticOutline, SemanticReadError, type OutlineEntry, type OutlineOptions, type RuleSummary, type SemanticNodeReadOptions, type SemanticNodeView } from '../../platform/semantic/reads'
@@ -148,9 +149,9 @@ export type ReadingTextView = Readonly<{
  * 節點自己的一個已知矛盾（{@link SemanticNodeSourceView.contradictions}）：診斷碼、位置和 validate 的訊息。位置用豁免的 `finding.path` 那種
  * 不隨順序改變的寫法（例子列寫列 ID，Rule 的錨點寫錨點內容的 digest；`decision-binding.ts` 的 `stableFindingPath`），照原樣當 `finding`
  * 送回去就對得上。`row`：位置在例子表的某一列時那一列的 ID。同一個位置、同一個診斷碼的好幾筆合成一項（一份寫了 `finding` 的豁免全部涵蓋，
- * 11 §7.4），`count` 是幾筆（只有一筆時沒有），`message` 是第一筆的。
+ * 11 §7.4），`count` 是幾筆（只有一筆時沒有），`message` 是第一筆的；`reached` 是檢查主張時真的走到的那幾筆和怎麼走到（17 §9.2）。
  */
-export type NodeContradictionView = Readonly<{ code: string; path: string; message: string; row?: string; count?: number }>
+export type NodeContradictionView = Readonly<{ code: string; path: string; message: string; row?: string; count?: number; reached?: readonly OutOfRangeView[] }>
 
 export type SemanticRuleExamplesView = Sourced & RuleExamplesView
 
@@ -231,7 +232,7 @@ async function readingTextOf(index: DerivedIndex, source: SemanticSource, view: 
 
 /** 一個節點自己的已知矛盾和覆蓋缺口（和 validate 同一份檢查，只看位置在這個節點的主張），以及已知矛盾的清單（挑要豁免的那一個）。沒有結果的主張記在 `gate`。 */
 async function problemsOf(index: DerivedIndex, policy: ImpactPolicy, id: string, gate: ClaimGate): Promise<Readonly<{ problems?: Readonly<{ knownContradiction: number; coverageGap: number }>; contradictions?: readonly NodeContradictionView[] }>> {
-	const diagnostics = await validateWith(index, onlyClaims(gate, (_, place) => place.node === id))
+	const diagnostics = await validateWith(index, onlyClaims(gate, claimsAbout(indexWorld(index), id)))
 	const contradictions = nodeContradictions(diagnostics, id, waiverEvaluator(index, policy).stablePath)
 	return { ...problemCounts(diagnostics, id), ...(contradictions.length > 0 ? { contradictions } : {}) }
 }
@@ -242,8 +243,8 @@ const STABLE_ROW_POSITION = /^\/examples\/rows\/([^/]+)(?:\/|$)/u
  * 位置在 `id` 這個節點的已知矛盾（{@link NodeContradictionView}）。`stablePath` 把 validate 用順序寫的位置換成不隨順序改變的寫法（和記錄豁免時
  * 同一個換法，`handoff/waivers.ts`）。依 validate 的順序，同一個診斷碼和位置只列一次。
  */
-export function nodeContradictions(diagnostics: readonly Readonly<{ node?: string; kind?: string; code: string; path: string; message: string }>[], id: string, stablePath: (node: string, path: string) => string): readonly NodeContradictionView[] {
-	const found = new Map<string, { code: string; path: string; message: string; row?: string; count: number }>()
+export function nodeContradictions(diagnostics: readonly Readonly<{ node?: string; kind?: string; code: string; path: string; message: string; reached?: OutOfRangeView }>[], id: string, stablePath: (node: string, path: string) => string): readonly NodeContradictionView[] {
+	const found = new Map<string, { code: string; path: string; message: string; row?: string; count: number; reached: OutOfRangeView[] }>()
 	for (const diagnostic of diagnostics) {
 		if (diagnostic.node !== id || diagnostic.kind !== 'knownContradiction') continue
 		const path = stablePath(id, diagnostic.path)
@@ -251,12 +252,13 @@ export function nodeContradictions(diagnostics: readonly Readonly<{ node?: strin
 		const same = found.get(key)
 		if (same) {
 			same.count += 1
+			if (diagnostic.reached) same.reached.push(diagnostic.reached)
 			continue
 		}
 		const row = STABLE_ROW_POSITION.exec(path)?.[1]
-		found.set(key, { code: diagnostic.code, path, message: diagnostic.message, ...(row === undefined ? {} : { row }), count: 1 })
+		found.set(key, { code: diagnostic.code, path, message: diagnostic.message, ...(row === undefined ? {} : { row }), count: 1, reached: diagnostic.reached ? [diagnostic.reached] : [] })
 	}
-	return [...found.values()].map(({ count, ...item }) => (count > 1 ? { ...item, count } : item))
+	return [...found.values()].map(({ count, reached, ...item }) => ({ ...item, ...(count > 1 ? { count } : {}), ...(reached.length > 0 ? { reached } : {}) }))
 }
 
 /** 位置在 `id` 這個節點的已知矛盾和覆蓋缺口有幾個（D439 (3)：只算這個節點自己的）；都沒有時是空物件。 */
@@ -355,7 +357,7 @@ export function createSemanticViewService(options: SemanticViewServiceOptions): 
 					...(feature ? { featurePage: feature } : {}),
 					...(view.node.kind === 'rule' ? { example: await ruleReadingExample(index, indexWorld(index), source, view.node.id, storedData(index, view.node.id) ?? {}, view.node.data), ...ruleOutcomeLabels(index, storedData(index, view.node.id) ?? {}) } : {}),
 					...effectsOf(index, view.node),
-					...stateModelViews(index, view.node),
+					...await checkedStateModelViews(index, view.node, own),
 					...(scenario ? { scenarioReading: scenario } : {}),
 					...await readingTextOf(index, source, view, { ...(scenario ? { scenario } : {}), ...(feature ? { feature } : {}) }),
 					...(view.node.kind === LIFECYCLE_RESOURCE_KIND ? { scenarios: await lifecycleScenarios(source, view.node.id) } : {}),

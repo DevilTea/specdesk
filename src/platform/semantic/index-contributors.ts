@@ -21,9 +21,9 @@ import { lifecycleModelOf } from './lifecycle-model'
 import { membersReached } from './lifecycle-touch'
 import { compileAnchorAssume, createEvaluationMemo, effectCompositionFindings, ruleCompositionFindings, worldResources, type EvaluationMemo, type SetOfTarget } from './expression-compile'
 import { claimFindings } from './claim-check'
-import { specErrors } from './claim-errors'
 import { ruleClaims as statedClaims } from './claim-format'
-import { claimsAreOpen, openClaims, stateClaimsOf } from './state-claim'
+import { claimsAreOpen, openClaims } from './state-claim'
+import { stateClaimFindings } from './state-claim-findings'
 import { expressionReferences, inlineTypeElements, isListChange, ruleDefinitions, ruleEffects, ruleProperties, type ExpressionReference } from './expression-format'
 import { anchorSamplingFindings, ruleSamplingFindings } from './expression-sampling'
 import { ExpressionWorld } from './expression-world'
@@ -645,7 +645,6 @@ async function ruleClaims(resource: IndexedResource, index: DerivedIndex, contex
 	const world = indexWorld(index)
 	if (world.rule(resource.id)?.file !== resource.file || resourceDeleted(index, resource)) return []
 	const found: ValidationDiagnostic[] = []
-	await lookAtStateClaims(resource, index, context)
 	const anchors = anchorsOf(resource.data)
 	if (anchors.some(anchor => anchor.assume !== undefined)) {
 		const counted = new Set(indexInvariantAnchors(index).ofRule(resource.id).map(anchor => anchor.index))
@@ -664,16 +663,10 @@ async function ruleClaims(resource: IndexedResource, index: DerivedIndex, contex
 }
 
 /**
- * 狀態模型的主張（17 §2；`state-claim.ts`）：現在沒有結果的記在閘門裡，由背景去算（D499）。還沒有開放，所以平常一條都沒有；結果也還沒有人讀，診斷由後面的 PR 做（計畫 4a (3)），要等結果的閘門（`wait`）因此不會算它。
- * 只看幾個資源的驗證（`focused`）不問：索引只有一部分的規格，走狀態要看整份（`claim-slice.ts`）。
+ * 狀態模型的主張（17 §2、§9.2；`state-claim-findings.ts`）的診斷，位置在這個資源的。一次驗證算一份，Rule、操作和名詞各拿自己的：同一個名詞沒寫 `per`，好幾條主張牽連到時只報一筆。
+ * 還沒有開放，所以平常一筆都沒有。
  */
-async function lookAtStateClaims(resource: IndexedResource, index: DerivedIndex, context: ValidationContext): Promise<void> {
-	if (context.focused || !context.claims || !context.content) return
-	const claims = stateClaimsOf(indexWorld(index), resource)
-	if (claims.length === 0) return
-	const errors = specErrors(index, await context.content())
-	for (const { id, path } of claims) context.claims.look(indexWorld(index), { kind: 'stateClaim', rule: resource.id, claim: id, invalid: errors.ids(resource.id, id) }, { node: resource.id, path })
-}
+const stateFindings = async (resource: IndexedResource, index: DerivedIndex, context: ValidationContext): Promise<readonly ValidationDiagnostic[]> => (await stateClaimFindings(index, context)).get(resource.file) ?? []
 
 /** 一個操作的主張：同一個結果的兩個 `effect` 不一致（D464 (2)、D495，`operation-conclusions.ts`），系統挑不挑得到值（D524，`choice-checks.ts`），操作後的值合不合型別（D519，`effect-results.ts`），和有沒有輸入選得到每個結果（D531，`outcome-selection.ts`）。 */
 async function operationClaims(resource: IndexedResource, index: DerivedIndex, context: ValidationContext): Promise<readonly ValidationDiagnostic[]> {
@@ -1150,7 +1143,9 @@ export const semanticIndexContributors = ({ claims = false }: Readonly<{ claims?
 		directory: SEMANTIC_DIRECTORIES[kind],
 		extract: (resource: IndexedResource) => extract(kind, resource, claims),
 		check: async (resource: IndexedResource, index: DerivedIndex, context: ValidationContext) => [...dataInconsistencyFindings(kind, resource, index), ...(own ? await own(resource, index, context) : [])],
-		...(kind === 'rule' ? { claims: ruleClaims } : kind === 'operation' ? { claims: operationClaims } : {}),
+		...(kind === 'rule' || kind === 'operation' || kind === 'noun'
+			? { claims: async (resource: IndexedResource, index: DerivedIndex, context: ValidationContext) => [...kind === 'rule' ? await ruleClaims(resource, index, context) : kind === 'operation' ? await operationClaims(resource, index, context) : [], ...await stateFindings(resource, index, context)] }
+			: {}),
 		// 操作也是引用方（D463 (4)）：Lifecycle 的條件事件、Rule 的事件錨點和 `eventPath` 經過的事件要知道哪些操作觸發它。
 		...(kind === 'rule' || kind === 'operation' ? { referrerSource: true } : {}),
 		// 讀到的名詞是不是別的操作挑的、有沒有操作存著它（D528）：要讀引用閉包裡的名詞的操作（`closureReferrers`）。

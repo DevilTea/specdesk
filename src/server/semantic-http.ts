@@ -155,9 +155,14 @@ const impactPage = {
 
 /** 語意 diff（MCP `get_changes`）。 */
 /** `validate`（24 §1）的參數，HTTP 和 MCP 共用。 */
-export const validateQuerySchema = z.object({
+export const validateQueryShape = z.object({
 	wait: z.boolean().optional().describe('Wait until every claim has a result, for at most 40 seconds, and then report; without it the report comes at once with what is known so far (D499).'),
+	recheck: z.boolean().optional().describe('Only with wait: true. Check once more the claims about how the system runs (claims of a Rule) that ran out of CPU time; wait alone already does that once for the same content. Until the new result is there, the last one is reported (17 §9.4, D593).'),
 }).strict()
+type ValidateQuery = z.infer<typeof validateQueryShape>
+/** 參數之間的規則：`recheck` 單獨帶是參數錯誤（17 §9.4〔共識：D593〕）。 */
+export const recheckWaits: [(value: ValidateQuery) => boolean, { message: string; path: string[] }] = [value => value.recheck !== true || value.wait === true, { message: 'recheck: true only works together with wait: true.', path: ['recheck'] }]
+export const validateQuerySchema = validateQueryShape.refine(...recheckWaits)
 
 export const changesQuerySchema = z.object({ base: baseCommit.optional(), ...impactPage }).strict()
 
@@ -259,7 +264,7 @@ export async function searchSemanticNodesForHttp(event: H3Event, services: HttpS
 
 /** 變更集內容的驗證（P1-04，24 §1 的 `validate`；MCP `validate_change_set`）。 */
 export async function getChangeSetValidationForHttp(event: H3Event, services: HttpSemanticServices = defaults) {
-	const parsed = projectQuery(event, validateQuerySchema, { wait: flag(getQuery(event).wait) })
+	const parsed = projectQuery(event, validateQuerySchema, { wait: flag(getQuery(event).wait), recheck: flag(getQuery(event).recheck) })
 	if (!parsed.ok) return parsed.response
 	return runProjectRoute(event, async actor => semanticOf(services).validate(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), actor, parsed.data))
 }

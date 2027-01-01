@@ -85,7 +85,7 @@ describe('算不出有幾個值：和主張有關的地方用到，整條沒有�
 	it.each(Object.entries(cases))('%s', async (_, [spec, where, extra = {}]) => {
 		const q = extra.for ? not(is('q', '1')) : hit
 		const space = await at(spec, { never: always(not(all(hit, q)), extra), some: reach(all(hit, q), extra) })
-		for (const key of ['never', 'some']) expect(space.ask(key)).toBe(`undecided fresh_not_exhausted(${where})`)
+		for (const key of ['never', 'some']) expect(space.ask(key)).toBe(`undecided fresh_not_exhausted(${where} uncounted)`)
 	})
 
 	it('沒有地方讀的參數不算', async () => {

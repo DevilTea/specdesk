@@ -129,6 +129,11 @@ watch(() => [[...rowHolders.value.values()].sort().join('\n'), props.version], (
 type Resource = NonNullable<typeof groups.value>[number]['resources'][number]
 /** 要看的受影響資源：這個變更集沒改到的（要確認，或已經在影響確認串裡）。 */
 const attention = (resources: readonly Resource[]) => resources.filter(resource => !resource.changed)
+/** 間接影響的（17 §9.3）另外收起來，寫出數量。 */
+const attentionSections = (resources: readonly Resource[]) => [
+	{ indirect: false, resources: attention(resources).filter(resource => !resource.indirect) },
+	{ indirect: true, resources: attention(resources).filter(resource => resource.indirect) },
+].filter(section => section.resources.length > 0)
 /** 這個變更集也改了的：照核准規則不用確認（D149），預設收起來。 */
 const changedHere = (resources: readonly Resource[]) => resources.filter(resource => resource.changed)
 /**
@@ -326,62 +331,74 @@ const refName = (ref: Readonly<{ id: string; key?: string }>) => ref.key ?? ref.
         data-impact-no-finalizers
       />
 
-      <ul
-        v-if="attention(group.resources).length"
-        class="space-y-1.5 text-sm"
-        :aria-label="t('changeSet.impact.affected')"
+      <component
+        :is="section.indirect ? 'details' : 'div'"
+        v-for="section in attentionSections(group.resources)"
+        :key="String(section.indirect)"
+        :data-impact-indirect="section.indirect ? '' : undefined"
       >
-        <li
-          v-for="resource in attention(group.resources)"
-          :key="resource.id"
-          class="space-y-0.5"
-          :data-impact-resource="resource.id"
-          :data-impact-status="resource.status"
-          :data-impact-needs="needsConfirmation(resource) ? 'true' : 'false'"
+        <summary
+          v-if="section.indirect"
+          class="cursor-pointer rounded-sm text-sm text-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
         >
-          <div class="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-            <ImpactNodeLabel
-              :id="resource.id"
-              :kind="resource.kind"
-              :holder="resource.holder"
-              :row="rowOf(resource)"
-              :names="names"
-              :to="resource.deleted ? undefined : nodeLink"
-            />
-            <UBadge
-              :color="STATUS_COLOR[resource.status]"
-              variant="subtle"
-              size="sm"
-              :label="t(`changeSet.impact.status.${resource.status}`)"
-            />
-            <span
-              v-if="resource.deleted"
-              class="text-xs text-muted"
-            >{{ t('changeSet.impact.deleted') }}</span>
-          </div>
-          <ul class="ps-4 text-xs text-muted">
-            <li
-              v-for="cause in resource.causes"
-              :key="cause.upstream"
-              class="flex flex-wrap items-baseline gap-x-1.5"
-              :data-impact-cause="cause.upstream"
-            >
-              {{ t('changeSet.impact.cause') }}
+          {{ t('changeSet.impact.indirectCount', { n: section.resources.length }, section.resources.length) }}
+        </summary>
+        <ul
+          class="space-y-1.5 text-sm"
+          :aria-label="t('changeSet.impact.affected')"
+        >
+          <li
+            v-for="resource in section.resources"
+            :key="resource.id"
+            class="space-y-0.5"
+            :data-impact-resource="resource.id"
+            :data-impact-status="resource.status"
+            :data-impact-needs="needsConfirmation(resource) ? 'true' : 'false'"
+          >
+            <div class="flex flex-wrap items-baseline gap-x-2 gap-y-1">
               <ImpactNodeLabel
-                :id="cause.upstream"
-                :holder="holderOf(cause.upstream)"
-                :row="rowOfId(cause.upstream)"
+                :id="resource.id"
+                :kind="resource.kind"
+                :holder="resource.holder"
+                :row="rowOf(resource)"
                 :names="names"
-                :to="nodeLink"
+                :to="resource.deleted ? undefined : nodeLink"
               />
-              · {{ t(`changeSet.impact.status.${cause.status}`) }}
-              <template v-if="cause.reason">
-                （{{ t(`changeSet.impact.reason.${cause.reason}`) }}）
-              </template>
-            </li>
-          </ul>
-        </li>
-      </ul>
+              <UBadge
+                :color="STATUS_COLOR[resource.status]"
+                variant="subtle"
+                size="sm"
+                :label="t(`changeSet.impact.status.${resource.status}`)"
+              />
+              <span
+                v-if="resource.deleted"
+                class="text-xs text-muted"
+              >{{ t('changeSet.impact.deleted') }}</span>
+            </div>
+            <ul class="ps-4 text-xs text-muted">
+              <li
+                v-for="cause in resource.causes"
+                :key="cause.upstream"
+                class="flex flex-wrap items-baseline gap-x-1.5"
+                :data-impact-cause="cause.upstream"
+              >
+                {{ t('changeSet.impact.cause') }}
+                <ImpactNodeLabel
+                  :id="cause.upstream"
+                  :holder="holderOf(cause.upstream)"
+                  :row="rowOfId(cause.upstream)"
+                  :names="names"
+                  :to="nodeLink"
+                />
+                · {{ t(`changeSet.impact.status.${cause.status}`) }}
+                <template v-if="cause.reason">
+                  （{{ t(`changeSet.impact.reason.${cause.reason}`) }}）
+                </template>
+              </li>
+            </ul>
+          </li>
+        </ul>
+      </component>
       <!-- 這個變更集也改了的資源不用確認（D149）：只寫數量，展開才列出，不讓它們蓋過要處理的那幾個。 -->
       <details
         v-if="layer.full.value && changedHere(group.resources).length"

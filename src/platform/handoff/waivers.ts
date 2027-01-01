@@ -2,6 +2,7 @@ import { canonicalJsonBytes } from '../../domain/canonical-json'
 import { isRecord } from '../../domain/validation'
 import type { DerivedIndex, ValidationDiagnostic } from '../derived-index/index'
 import { sha256Digest } from '../derived-index/snapshot'
+import { coveredRanges } from '../derived-index/validate'
 import { pinDigestOf, type ImpactPolicy } from '../impact/semantic-diff'
 import { bindUnit, DECISION_BINDS_MAX, stableFindingPath, type DecisionBind, type DecisionBinding, type DecisionFinding, type DecisionKind } from '../reviews/decision-binding'
 import { contradictionScope, type ContradictionScope } from '../semantic/contradiction-scope'
@@ -26,9 +27,9 @@ import { contradictionScope, type ContradictionScope } from '../semantic/contrad
 
 export type KnownContradiction = Readonly<{ code: string; node: string; path: string }>
 
-/** validate 的診斷裡的已知矛盾（11 §7.4 的四種診斷之一，D276）。 */
+/** validate 的診斷裡的已知矛盾（11 §7.4 的四種診斷之一，D276）；沒有列出來的走得到的不合型別也算，比對時可能單獨列出來擋（17 §5.4，D594），要豁免得了。 */
 export function knownContradictionsIn(diagnostics: readonly ValidationDiagnostic[]): readonly KnownContradiction[] {
-	return diagnostics.flatMap(diagnostic => diagnostic.kind === 'knownContradiction' && diagnostic.node !== undefined ? [{ code: diagnostic.code, node: diagnostic.node, path: diagnostic.path }] : [])
+	return [...diagnostics, ...coveredRanges(diagnostics).map(({ item }) => item)].flatMap(diagnostic => diagnostic.kind === 'knownContradiction' && diagnostic.node !== undefined ? [{ code: diagnostic.code, node: diagnostic.node, path: diagnostic.path }] : [])
 }
 
 export type WaiverEvaluator = Readonly<{

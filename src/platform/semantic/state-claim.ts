@@ -3,10 +3,13 @@ import { UNKNOWN_VALUE } from 'bedrock/expression'
 import { isRecord, type JsonObject } from '../../domain/validation'
 import { happensWith, mapHappens, ruleClaims, type RuleClaim, type StoredClaim } from './claim-format'
 import type { ExpressionWorld, WorldResource } from './expression-world'
-import { checkClaim, type ClaimAnswer, type ClaimCheckOptions } from './state-model/check-claim'
+import { initialUnknown } from './noun-start'
+import { checkClaim, type ClaimAnswer, type ClaimCheckOptions, type Trace } from './state-model/check-claim'
+import { relevantTo } from './state-model/relevant'
+import { operationTouches } from './state-model/subjects'
 
 /**
- * 狀態模型的主張（17 §2、§5，計畫 4a (3)）怎麼交給背景算（D499）：問的是什麼（{@link StateClaimQuestion}）、算出來的是什麼（{@link ClaimAnswer}）。
+ * 狀態模型的主張（17 §2、§5，計畫 4a (3)）怎麼交給背景算（D499）：問的是什麼（{@link StateClaimQuestion}）、算出來的是什麼（{@link StateClaimAnswer}）。
  *
  * - **問的**：主張的內容直接寫在問題裡，不留在切出來的規格裡（`claim-slice.ts`），所以改別條主張不用重算。名稱和標題不帶：不影響結論。
  * - **結果**經過 structured clone：裡面「不知道」的值（`UNKNOWN_VALUE`）比的是物件本身，複製過就認不得。讀結果的一律先過 {@link readStateClaim}。
@@ -23,6 +26,28 @@ export type StateClaimSubject = Readonly<{
 
 /** 交給算的那一邊的問題。`happens` 的 `with` 寫成一組一組的：換 ID 時物件的 key 會重排，而原因裡的「第幾個比較」照寫的順序數。 */
 export type StateClaimQuestion = Readonly<{ kind: 'stateClaim'; rule: string; content: unknown; invalid: readonly string[] }>
+
+/**
+ * 一條主張牽連到的規格裡，還沒寫完、或這種寫法還不檢查的地方（17 §9.2，只有主張牽連到才提醒）。看的是牽連到哪些（§6「哪些算相關」），不是走到哪裡：主張因為別的原因不往下查、或成立，
+ * 照樣列得出來，作者不用改好一個才看到下一個。
+ */
+export type ClaimGaps = Readonly<{
+	/** 該寫 `per` 而沒有寫的名詞。 */
+	ownerMissing: readonly string[]
+	/** 不知道一開始的值的名詞（{@link initialUnknown}）。 */
+	initialMissing: readonly string[]
+	/** 建立一種主體、又在別的結果改到同一種的操作。 */
+	createsAndChanges: readonly Readonly<{ operation: string; subject: string }>[]
+	/** 看不出碰到的是哪一對主體、或有沒有碰到別種的操作；只因為名詞沒寫 `per` 的不算，那是 {@link ownerMissing}（§5.6）。 */
+	subjectUnclear: readonly string[]
+}>
+
+/**
+ * 背景算出來的。`gaps` 在規格錯到看不出牽連到什麼、或被停掉時沒有。`outOfRange` 是確定走得到的不合型別（§5.4）：哪個操作的哪個結果讓哪個名詞超出，和怎麼走到（最後一步之後沒有狀態）；任何結論都可能帶。走狀態的那一邊還不會給，
+ * 沒有就是不知道，不是沒有發生。
+ */
+export type StateClaimAnswer = ClaimAnswer & Readonly<{ gaps?: ClaimGaps; outOfRange?: readonly OutOfRange[] }>
+export type OutOfRange = Readonly<{ operation: string; outcome: string; noun: string; trace?: Trace }>
 
 const open = new WeakSet<object>()
 /** 這個資源是用開放主張的設定擷取的。 */
@@ -58,13 +83,27 @@ export function askedClaim({ content }: StateClaimQuestion): RuleClaim {
 }
 
 /** 只用給的規格回答；`options` 只有測試給。 */
-export function answerStateClaim(world: ExpressionWorld, question: StateClaimQuestion, options: ClaimCheckOptions = {}): ClaimAnswer {
+export function answerStateClaim(world: ExpressionWorld, question: StateClaimQuestion, options: ClaimCheckOptions = {}): StateClaimAnswer {
 	const invalid = new Set(question.invalid)
-	try { return checkClaim(world, askedClaim(question), question.rule, { ...options, invalid }) }
+	try {
+		const claim = askedClaim(question)
+		return { ...checkClaim(world, claim, question.rule, { ...options, invalid }), gaps: gapsOf(world, claim) }
+	}
 	catch (error) {
 		// 繞過服務的內容可能錯到走不了。規格有錯時本來就不往下查；沒有錯卻丟例外是程式的錯，照樣丟出去。
 		if (invalid.size === 0) throw error
 		return { rows: new Map(), states: 0, status: 'undecided', reasons: [{ code: 'spec_invalid', rule: question.rule }] }
+	}
+}
+
+function gapsOf(world: ExpressionWorld, claim: RuleClaim): ClaimGaps {
+	const { nouns, operations, ownerMissing } = relevantTo(world, claim)
+	const touched = [...operations.keys()].map(operation => ({ operation, ...operationTouches(world, operation) }))
+	return {
+		ownerMissing: [...ownerMissing],
+		initialMissing: [...nouns.keys()].filter(noun => initialUnknown(world, noun)),
+		createsAndChanges: touched.flatMap(({ operation, createdAndChanged }) => [...createdAndChanged].map(subject => ({ operation, subject }))),
+		subjectUnclear: touched.filter(({ createdAndChanged, unclear }) => createdAndChanged.size === 0 && [...unclear.values()].flat().some(({ why }) => why !== 'unwritten')).map(({ operation }) => operation),
 	}
 }
 
@@ -79,8 +118,8 @@ export function ranOutOfCpu(result: unknown): boolean {
 }
 
 /** 複製過的結果裡「不知道」的值換回 `UNKNOWN_VALUE`。`record` 的欄位是 ID 衍生的名稱，不會和它的欄位 `unknown` 撞到。 */
-export function readStateClaim(result: unknown): ClaimAnswer {
-	return restored(result) as ClaimAnswer
+export function readStateClaim(result: unknown): StateClaimAnswer {
+	return restored(result) as StateClaimAnswer
 }
 
 function restored(value: unknown): unknown {

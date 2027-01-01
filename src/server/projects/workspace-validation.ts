@@ -4,6 +4,7 @@ import type { DerivedIndex, ValidationDiagnostic, WorkspaceIndexConfig } from '.
 import { SnapshotReadError } from '../../platform/derived-index/snapshot'
 import { checkedNow, compareForMerge, type MergeValidation } from '../../platform/derived-index/merge-check'
 import { changeSetOwner } from './claim-owners'
+import { ruleClaims } from '../../platform/semantic/claim-format'
 import { claimGate, claimMark, type ClaimGate, type OpenClaim, type SeenClaim } from '../../platform/semantic/claim-plan'
 import { claimMayDiffer, claimsSettled, releaseClaims, requestClaims } from '../../platform/semantic/claim-runner'
 import { preExistingIn } from '../../platform/derived-index/new-contradictions'
@@ -166,7 +167,7 @@ export type OpenCheckView = Readonly<{
 	node: string
 	path: string
 	target?: string
-	/** `definition`：公式、Predicate 或性質；`anchor`：在 `assume` 下抽樣的 invariant 錨點；`effect`：兩個 `effect` 的比對；`effectValues`：`effect` 會不會讀到沒給的值（D498 (1)）；`effectResult`：操作後的值合不合型別（D519）；`choice`：結果自己挑的值有沒有挑不到（D524）；`outcomeSelection`：有沒有輸入選得到一個操作的每個結果（D531）；`invariant`：`effect` 之後的 invariant。 */
+	/** `definition`：公式、Predicate 或性質；`anchor`：在 `assume` 下抽樣的 invariant 錨點；`effect`：兩個 `effect` 的比對；`effectValues`：`effect` 會不會讀到沒給的值（D498 (1)）；`effectResult`：操作後的值合不合型別（D519）；`choice`：結果自己挑的值有沒有挑不到（D524）；`outcomeSelection`：有沒有輸入選得到一個操作的每個結果（D531）；`invariant`：`effect` 之後的 invariant；`stateClaim`：狀態模型的主張（17 §2）。 */
 	claim: 'definition' | 'anchor' | 'effect' | 'effectValues' | 'effectResult' | 'choice' | 'outcomeSelection' | 'invariant' | 'stateClaim'
 	/** `running` 還在算、`queued` 排隊中、`unavailable` 算過沒有結果（檢查的 worker 中途死掉）。 */
 	state: 'running' | 'queued' | 'unavailable'
@@ -252,8 +253,11 @@ export async function annotateDiagnostics(index: DerivedIndex, diagnostics: read
 }
 
 export type WorkspaceValidationService = Readonly<{
-	/** `wait`：等到主張都算完，或等到這次呼叫的上限（{@link VALIDATE_WAIT_MS}），再回那時候有的；不給時馬上回。算過沒有結果的，`wait` 時再試一次。 */
-	validate(idOrSlug: string, changeSetId: string, actor: ProjectActor, input?: Readonly<{ wait?: boolean }>): Promise<WorkspaceValidationReport>
+	/**
+	 * `wait`：等到主張都算完，或等到這次呼叫的上限（{@link VALIDATE_WAIT_MS}），再回那時候有的；不給時馬上回。算過沒有結果的，`wait` 時再試一次；用完 CPU 時間而沒有查完的（17 §5.6）
+	 * 每個主張最多自動再試一次，還要再試時給 `recheck`。再試的時候照舊回原本的結果。
+	 */
+	validate(idOrSlug: string, changeSetId: string, actor: ProjectActor, input?: Readonly<{ wait?: boolean; recheck?: boolean }>): Promise<WorkspaceValidationReport>
 }>
 
 /** `wait` 最多等多久。MCP 的用戶端通常 60 秒沒有回應就放棄，留時間給前後的讀取和其他檢查。 */
@@ -261,18 +265,24 @@ export const VALIDATE_WAIT_MS = 40_000
 
 /** `waiting` 是全部沒有結果的，和這次要再算一次的（`keys` 是它們的鍵）。 */
 type ClaimState = Readonly<{ gate: ClaimGate; baseOpen: readonly OpenClaim[]; waiting: readonly Pick<OpenClaim, 'key' | 'status'>[]; keys: readonly string[] }>
+/** 結果可能和上次不同的（17 §5.6 用完 CPU 時間）要不要再算：`once` 是每個主張最多自動再算一次，`asked` 是有人明確要求。 */
+type Again = 'once' | 'asked'
+/** 自動再算之後最多算過幾次。 */
+const AUTOMATIC_RUNS = 2
+/** `retry`：算過沒有結果的再試一次。 */
+type RequestOptions = Readonly<{ retry?: boolean; again?: Again }>
 /** 一個變更集的內容和 base 各自驗證一次，不等主張（{@link checkChangeSet}）。 */
 type ChangeSetCheck = ClaimState & Readonly<{ diagnostics: readonly ValidationDiagnostic[]; compared?: Readonly<{ preExisting: readonly boolean[]; merge: MergeValidation }> }>
 
 /** 用現在有的結果驗證一個變更集的內容，還沒有的在背景算（{@link requestChangeSetClaims}）。 */
-async function checkChangeSet(changeSetId: string, index: DerivedIndex, base: DerivedIndex | undefined, options: Readonly<{ retry?: boolean }> = {}): Promise<ChangeSetCheck> {
+async function checkChangeSet(changeSetId: string, index: DerivedIndex, base: DerivedIndex | undefined, options: RequestOptions = {}): Promise<ChangeSetCheck> {
 	const own = await checkedNow(index)
 	if (!base) return { diagnostics: own.diagnostics, ...await requestOpen(changeSetId, own.gate, [], base, options) }
 	const before = await checkedNow(base)
 	const merge = await compareForMerge(own, before)
 	const replays = claimGate('now')
 	const preExisting = await preExistingIn(before, { index, diagnostics: merge.diagnostics }, replays)
-	return { diagnostics: merge.diagnostics, compared: { preExisting, merge }, ...await requestOpen(changeSetId, own.gate, [...before.gate.open, ...replays.open], base, { ...options, merge: merge.open }) }
+	return { diagnostics: merge.diagnostics, compared: { preExisting, merge }, ...await requestOpen(changeSetId, own.gate, [...before.gate.open, ...replays.open], base, { ...options, merge: merge.open, baseSeen: before.gate.seen }) }
 }
 
 /**
@@ -283,20 +293,27 @@ export async function requestChangeSetClaims(changeSetId: string, index: Derived
 	const [gate, baseGate] = [claimGate('now'), claimGate('now')]
 	await claimDiagnostics(index, gate)
 	await claimDiagnostics(base, baseGate)
-	await requestOpen(changeSetId, gate, baseGate.open, base)
+	await requestOpen(changeSetId, gate, baseGate.open, base, { baseSeen: baseGate.seen })
 }
 
-/** `baseOpen` 是 base 上的主張和在 base 上的重放；`merge` 是 merge 要等的（{@link MergeValidation.open}），通常都在前兩種裡，中間算完一部分時才會多出來。 */
-async function requestOpen(changeSetId: string, gate: ClaimGate, baseOpen: readonly OpenClaim[], base: DerivedIndex | undefined, options: Readonly<{ retry?: boolean; merge?: readonly OpenClaim[] }> = {}): Promise<ClaimState> {
+/** `baseOpen` 是 base 上的主張和在 base 上的重放；`merge` 是 merge 要等的（{@link MergeValidation.open}），通常都在前兩種裡，中間算完一部分時才會多出來；`baseSeen` 是 base
+ * 上有結果的，用完 CPU 時間的一樣再算（17 §9.4〔共識：D594〕）。 */
+async function requestOpen(changeSetId: string, gate: ClaimGate, baseOpen: readonly OpenClaim[], base: DerivedIndex | undefined, options: RequestOptions & Readonly<{ merge?: readonly OpenClaim[]; baseSeen?: readonly SeenClaim[] }> = {}): Promise<ClaimState> {
 	const existing = base && gate.open.length > 0 ? await indexClaimMarks(base) : new Set<string>()
 	const byNode = (a: OpenClaim, b: OpenClaim) => a.node < b.node ? -1 : a.node > b.node ? 1 : 0
 	const open = [...gate.open].sort(byNode)
 	const listed = new Set([...open, ...baseOpen].map(item => item.key))
 	const rest = (options.merge ?? []).filter(item => !listed.has(item.key))
 	const wanted = [...open.filter(item => !existing.has(claimMark(item))), ...open.filter(item => existing.has(claimMark(item))), ...[...baseOpen, ...rest].sort(byNode)]
-	// 用完 CPU 時間而沒有查完的（17 §5.6），再算一次可能查得完；有人要求等結果時才重算。
-	const again = options.retry === true ? gate.seen.flatMap(({ world, subject, key }) => key !== undefined && claimMayDiffer(key) ? [{ world, subject, key, status: { state: 'queued' } as const }] : []) : []
-	return { gate, baseOpen, waiting: [...gate.open, ...baseOpen, ...rest, ...again], keys: await requestClaims(changeSetOwner(changeSetId), [...wanted, ...again.map(({ world, subject }) => ({ world, subject }))], { retry: options.retry === true }) }
+	// 正在再算的照樣要著，不然沒有人要就停掉，等不到新的結果。
+	const asked = new Set<string>()
+	const again = [...gate.seen, ...options.baseSeen ?? []].flatMap(({ world, subject, key }) => {
+		// 兩邊內容相同的是同一個結果，只算一次。
+		const known = key === undefined || asked.has(key) ? undefined : claimMayDiffer(key)
+		if (key !== undefined) asked.add(key)
+		return known && (known.running || options.again === 'asked' || (options.again === 'once' && known.runs < AUTOMATIC_RUNS)) ? [{ world, subject, key: key!, again: known.runs, status: { state: 'queued' } as const }] : []
+	})
+	return { gate, baseOpen, waiting: [...gate.open, ...baseOpen, ...rest, ...again], keys: await requestClaims(changeSetOwner(changeSetId), [...wanted, ...again], { retry: options.retry === true }) }
 }
 
 /** `validate` 從 merge 服務用的部分：豁免的判斷，和衍生索引以外只看內容的檢查。 */
@@ -305,12 +322,12 @@ export type MergeContentChecks = Pick<MergeService, 'waivedContradictions' | 'co
 /** `merges` 沒給時（只測語意層的測試）沒有豁免，也沒有看 merge 的其他內容檢查，所以 `mergeBlocked` 不會是 false；伺服器一定給。 */
 export function createWorkspaceValidationService(options: Readonly<{ changeSets: () => ChangeSetService; config?: WorkspaceIndexConfig; waitMs?: number; merges?: () => MergeContentChecks }>): WorkspaceValidationService {
 	return Object.freeze({
-		async validate(idOrSlug: string, changeSetId: string, actor: ProjectActor, input: Readonly<{ wait?: boolean }> = {}): Promise<WorkspaceValidationReport> {
+		async validate(idOrSlug: string, changeSetId: string, actor: ProjectActor, input: Readonly<{ wait?: boolean; recheck?: boolean }> = {}): Promise<WorkspaceValidationReport> {
 			const config = options.config ?? PRODUCT_WORKSPACE_INDEX
 			const changeSets = options.changeSets()
 			const read = () => readContent(changeSets, options.merges?.(), config, idOrSlug, changeSetId, actor)
 			let content = await read()
-			let checked = await checkChangeSet(changeSetId, content.index, content.base?.index, { retry: input.wait === true })
+			let checked = await checkChangeSet(changeSetId, content.index, content.base?.index, { retry: input.wait === true, ...(input.recheck === true ? { again: 'asked' } : input.wait === true ? { again: 'once' } : {}) })
 			if (input.wait === true) {
 				let timer: NodeJS.Timeout | undefined
 				let expired = false
@@ -497,10 +514,11 @@ async function checksView(index: DerivedIndex, { open, done, skipped, baseOpen =
 	}
 }
 
-/** 公式、Predicate 和性質的位置換成 key 檢視的名稱（D353：寫入的回應一律用名稱位置）。 */
+/** 公式、Predicate、性質和狀態模型的主張的位置換成 key 檢視的名稱（D353：寫入的回應一律用名稱位置）。 */
 function atKey(claim: OpenClaim): OpenClaim {
-	if (claim.subject.kind !== 'definition') return claim
-	const key = claim.world.definition(claim.subject.id)?.element.key ?? claim.world.property(claim.subject.id)?.element.key
+	const { subject } = claim
+	if (subject.kind !== 'definition' && subject.kind !== 'stateClaim') return claim
+	const key = subject.kind === 'stateClaim' ? ruleClaims(claim.world.rule(subject.rule)?.data.expression).find(item => item.id === subject.claim)?.key : claim.world.definition(subject.id)?.element.key ?? claim.world.property(subject.id)?.element.key
 	return key === undefined ? claim : { ...claim, path: [...claim.path.split('/').slice(0, 3), key].join('/') }
 }
 
@@ -519,7 +537,8 @@ export async function writtenChecks(before: DerivedIndex, after: DerivedIndex, w
 	const gate = claimGate('now')
 	await claimDiagnostics(after, gate)
 	// 沒有鍵（沒有裝執行的地方）又不是超過上限的，看不出有沒有影響到：算進來，不能因為不知道就說一個都沒有。
-	const affected = ({ key, ...claim }: SeenClaim) => written.has(claim.node) || (key === undefined ? claim.skipped !== true : !known.has(claimMark({ ...claim, key })))
+	// 狀態模型的主張讀整份規格，改什麼都要重算：只列寫到的 Rule 自己的（17 §9.4〔共識：D593〕）。
+	const affected = ({ key, ...claim }: SeenClaim) => written.has(claim.node) || (claim.subject.kind !== 'stateClaim' && (key === undefined ? claim.skipped !== true : !known.has(claimMark({ ...claim, key }))))
 	const seen = gate.seen.filter(affected)
 	const open = gate.open.filter(affected)
 	const placeOf = (claim: OpenClaim) => JSON.stringify([claim.node, claim.path, claim.target ?? null])

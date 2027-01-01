@@ -7,6 +7,7 @@ import WbChoiceGroup from '../workbench/WbChoiceGroup.vue'
 import WbConfirmDialog from '../workbench/WbConfirmDialog.vue'
 import WbErrorDetails from '../workbench/WbErrorDetails.vue'
 import WbLoadError from '../workbench/WbLoadError.vue'
+import SpecReached from '../spec/SpecReached.vue'
 import MentionPicker from './MentionPicker.vue'
 import { useAction } from '../../composables/useAction'
 import type { MentionSource } from '../../composables/useMentionCandidates'
@@ -193,7 +194,7 @@ function contradictionWhere(item: Readonly<{ path: string; row?: string }>): str
 const contradictionItems = computed(() => waivable.value.map(item => ({
 	value: contradictionKey(item),
 	label: diagnosticText(item),
-	description: [contradictionWhere(item), item.code, ...(item.count ? [t('changeSet.threads.decision.waive.count', { n: item.count }, item.count)] : [])].join(' · '),
+	description: [contradictionWhere(item), item.code, ...(item.count ? [t('changeSet.threads.decision.waive.count', { n: item.count }, item.count)] : []), ...(item.reached ? [t('changeSet.threads.decision.waive.reached')] : [])].join(' · '),
 })))
 watch(decisionKind, (kind) => {
 	refusal.value = undefined
@@ -548,6 +549,10 @@ async function finalize(): Promise<void> {
           >
             {{ anchorNode?.row === undefined ? t('changeSet.threads.decision.waive.none') : t('changeSet.threads.decision.waive.noneRow') }}
           </p>
+          <SpecReached
+            :items="chosenFinding?.reached"
+            class="text-sm"
+          />
           <!-- 還在檢查、檢查沒有結果（D499）：清單可能不完整，不能看起來像沒有（別的）矛盾。 -->
           <p
             v-if="nodeView.data.value?.checksPending || nodeView.data.value?.checksUnavailable"

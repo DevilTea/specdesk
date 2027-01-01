@@ -22,7 +22,7 @@
 
 ## 2. Findings
 
-`validate_change_set` with `wait: true`, until `checks.complete` is true. Before that, contradictions can be missing: "still checking" is not a pass. The response to a write is never the full answer, and it does not list problems in other Rules.
+`validate_change_set` with `wait: true`, until `checks.complete` is true. Before that, contradictions can be missing: "still checking" is not a pass. `recheck: true`, only together with `wait: true`, tries once more the claims about how the system runs that ran out of CPU time; `wait` alone does that once for the same content. The response to a write is never the full answer, and it does not list problems in other Rules.
 
 | Kind | Examples | Stops the merge | What to do |
 | --- | --- | --- | --- |

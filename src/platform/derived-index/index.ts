@@ -39,8 +39,10 @@ export type ValidationLevel = 'error' | 'warning' | 'advisory'
  * `target` 是引用的目標。`kind` 是建議性診斷的種類（11 §7.4，D265、D276，`src/domain/diagnostic-kinds.ts`），目前只有 Lifecycle 的
  * 整合層檢查標上（P1-19）。
  */
+/** `reasons`、`claims`：狀態模型的主張沒有查完的原因，和這筆提醒牽連到的主張（17 §5.6、§9.2，`state-claim-findings.ts`）。 */
+/** `reached`：檢查主張時確定走到了這個不合型別，和怎麼走到（17 §9.2）；沒有不代表走不到。 */
 /** `example`：例子表一致性檢查的附加資訊（哪一列、哪個欄、哪一層、列的來源和提示，W-03f）。 */
-export type ValidationDiagnostic = Diagnostic & Readonly<{ level: ValidationLevel; file?: string; node?: string; target?: string; missing?: string; unmatched?: string; kind?: DiagnosticKind; example?: import('../semantic/examples-check').ExampleFindingDetail; sampling?: import('../semantic/expression-sampling').SamplingDetail }>
+export type ValidationDiagnostic = Diagnostic & Readonly<{ level: ValidationLevel; file?: string; node?: string; target?: string; missing?: string; unmatched?: string; kind?: DiagnosticKind; example?: import('../semantic/examples-check').ExampleFindingDetail; sampling?: import('../semantic/expression-sampling').SamplingDetail; reasons?: readonly import('../semantic/claim-evidence').ClaimReason[]; claims?: readonly import('../semantic/state-claim-findings').NamedClaim[]; reached?: import('../semantic/claim-evidence').OutOfRangeView }>
 
 export type IndexedNode = Readonly<{
 	id: string

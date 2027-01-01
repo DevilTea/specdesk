@@ -236,7 +236,7 @@ class Search {
 		const { world, relevant, facts, values, claim } = this.on
 		const used = new Set([...relevant.nouns.keys(), ...relevant.subjects.keys(), ...claimSubjects(claim.claim), ...facts.parts.flatMap(({ outcomes }) => outcomes.flatMap(({ outcome }) => (outcome.choices ?? []).map(choice => choice.noun)))])
 		const idle = ({ noun, fields }: Place) => fields.length === 0 && !used.has(noun) && !identifies(world, noun) && facts.parts.every(({ operation, params }) => !params.has(noun) || this.unread(operation.id, noun))
-		return values.uncounted.filter(({ place, joined }) => joined || !idle(place)).map(({ place }) => ({ code: 'fresh_not_exhausted', noun: placeKey(place) }))
+		return values.uncounted.filter(({ place, joined }) => joined || !idle(place)).map(({ place }) => ({ code: 'fresh_not_exhausted', noun: placeKey(place), detail: 'uncounted' }))
 	}
 	private readonly readParams = new Map<string, ReadonlySet<string>>()
 

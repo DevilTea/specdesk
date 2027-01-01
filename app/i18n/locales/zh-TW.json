@@ -817,7 +817,9 @@
       "per_not_allowed": "這個名詞不用寫「屬於誰」：它由定義算出，或沒有操作會改它。拿掉「屬於誰」，或把它列進會改它的結果。",
       "outside_changed": "名詞寫了由外面決定、不會變，卻有操作會改它。拿掉「自己怎麼變」，或從那些結果會改的名詞裡拿掉它。",
       "initial_type": "名詞一開始的值不合它沿用的型別。",
-      "initial_ref_missing": "名詞一開始的值參照到清單裡沒有的那一筆。把那一筆加進那份清單一開始的值，或改成參照有的那一筆。"
+      "initial_ref_missing": "名詞一開始的值參照到清單裡沒有的那一筆。把那一筆加進那份清單一開始的值，或改成參照有的那一筆。",
+      "per_missing": "操作會改這個名詞，但沒有寫它屬於誰：是每一個主體各一份，還是整個系統共用一份。和它有關的主張因此沒有查完。",
+      "initial_missing": "不知道這個名詞一開始是什麼。寫「一開始」，或在建立它的主體的每個結果用效果給值；由外面決定時，寫「自己怎麼變」。"
     },
     "validation": {
       "unreadable_resource": "有 Workspace 檔案讀不懂，它是在 specdesk 之外改的。",
@@ -939,7 +941,11 @@
       "happens_outcome_missing": "主張裡「剛做的事」寫的結果不是那個操作的結果。",
       "happens_without_with": "主張對每一個值各問一次，「剛做的事」的操作也有同一種參數，卻沒有寫是誰做的。要說的是同一個時，寫明那個參數是哪一個值。",
       "with_not_param": "主張裡「剛做的事」寫明的名詞，不是那個操作的參數，也不是它挑的名詞。",
-      "with_deleted": "主張裡「剛做的事」寫明的名詞已刪除。"
+      "with_deleted": "主張裡「剛做的事」寫明的名詞已刪除。",
+      "counterexample": "這個主張不成立：照現在的 Spec，從一開始走得到不符合它的地方。",
+      "out_of_range_reached": "從一開始走得到值超出型別的地方。",
+      "check_incomplete": "這個主張沒有查完，還不知道成不成立。",
+      "vacuous": "這個主張可能什麼都沒有檢查到：它說的對象沒有建立過，或它的條件沒有發生過。"
     },
     "effect": {
       "conflict": "有一組會得到這個結果的輸入，同一個結果的兩個效果把同一個名詞改成不同的值。",
@@ -992,7 +998,10 @@
       "creates_shared_subject": "這個結果建立的 Lifecycle 跟著另一個主體或整個系統一起開始，不能再建立。不要建立它，把「還沒開始」寫成一個狀態。",
       "when_exists_effects": "主體已經有了時改成的那個結果，另外寫了會做的事，但那時什麼都不會做。把它們拿掉，或換一個失敗結果。",
       "when_exists_unused": "寫了主體已經有了時改成哪個結果，但用不到：這個結果沒有建立主體，或建立的一定是新的。",
-      "when_exists_not_named": "主體不是用名詞指出來的，不會有「已經有了」。在 Lifecycle 的「屬於誰」指到那個名詞，或拿掉「已經有了時」改成的結果。"
+      "when_exists_not_named": "主體不是用名詞指出來的，不會有「已經有了」。在 Lifecycle 的「屬於誰」指到那個名詞，或拿掉「已經有了時」改成的結果。",
+      "creates_and_changes": "這個操作的一個結果建立主體，另一個結果改到同一個主體。這個版本還不檢查這種寫法。",
+      "subject_unclear": "看不出這個操作同時碰到的是哪幾個主體。用參數或它挑的值指出每一個。",
+      "exists_unhandled": "要建立的主體可能已經有了，這個結果沒有寫那時怎麼辦。加上「已經有了時」要改成哪個失敗結果。"
     }
   },
   "diagnosticFallback": {
@@ -2173,7 +2182,8 @@
         "titled": "{holder}的例子列「{title}」",
         "position": "{holder}的第 {n} 個例子列",
         "unknown": "{holder}的一個例子列"
-      }
+      },
+      "indirectCount": "間接影響到的 {n} 個資源：沒有直接用到改了的內容，但主張的結論可能變 | 間接影響到的 {n} 個資源：沒有直接用到改了的內容，但主張的結論可能變"
     },
     "readiness": {
       "title": "交接前還缺什麼",
@@ -2318,7 +2328,8 @@
           "whereAnchor": "規則的錨點",
           "whereNode": "整個節點",
           "wherePath": "位置 {path}",
-          "count": "這個位置有 {n} 筆 | 這個位置有 {n} 筆"
+          "count": "這個位置有 {n} 筆 | 這個位置有 {n} 筆",
+          "reached": "檢查時真的走到了"
         },
         "refusal": {
           "title": "沒有記錄這個 Decision",
@@ -2826,6 +2837,134 @@
         "after": "從這件事之後",
         "until": "直到",
         "never": "不會"
+      },
+      "separator": "、",
+      "group": "；",
+      "quoted": "「{name}」",
+      "field": " 的 ",
+      "is": "{noun} 是 {value}",
+      "state": {
+        "running": "正在檢查",
+        "queued": "排隊等著檢查",
+        "unavailable": "檢查的程式中途停掉，還沒有結果"
+      },
+      "conclusion": {
+        "proved": "成立（證明）",
+        "bounded": "成立，只在下面列的範圍裡",
+        "empty": "什麼都沒有檢查到",
+        "unsure": "不確定有沒有檢查到東西",
+        "fails": "不成立",
+        "undecided": "沒有查完",
+        "overLimit": "沒有檢查"
+      },
+      "value": {
+        "unknown": "不知道",
+        "none": "沒有值",
+        "empty": "空的"
+      },
+      "about": {
+        "each": "說的是每一個{subjects}。",
+        "system": "說的是整個系統。"
+      },
+      "owned": {
+        "each": "每一個{subject}各有一份：{nouns}。",
+        "system": "整個系統共用一份：{nouns}。"
+      },
+      "vacuous": {
+        "subject": "它說的對象從來沒有建立過，所以沒有東西可以檢查。",
+        "premise": "它的前提從來沒有發生，所以沒有東西可以檢查。",
+        "unsure": "不確定它的前提會不會發生，所以可能沒有東西可以檢查。"
+      },
+      "excluded": "沒有問永遠不會存在的：{values}。",
+      "limitsTitle": "這個結論只在這些範圍裡算數",
+      "reasonsTitle": "為什麼沒有查完",
+      "limit": {
+        "rows": "{noun}最多看到 {most} 筆",
+        "subjects": "{subject}最多同時看 {most} 個",
+        "number": "{noun}只看到某個大小為止",
+        "values": "{noun}只試了幾個值",
+        "valuesIn": "做{operation}時，{noun}只試了幾個值",
+        "setting": "照現在的設定：{noun}是 {value}",
+        "start": "{noun}一開始的值沒有寫，只試了幾種可能",
+        "names_apart": "不同的編號之間當成不會重複：{noun}",
+        "treated_as_endless": "編號的值有限，當成用不完：{noun}",
+        "other": "其他限定（{kind}）{details}"
+      },
+      "extra": {
+        "most": "最多 {most}",
+        "value": "值是 {value}",
+        "comparison": "比較 {comparison}",
+        "rule": "規則 {rule}",
+        "table": "決策表 {table}",
+        "effects": "效果在規則 {effects}"
+      },
+      "where": {
+        "outcome": "「{operation}」的結果「{outcome}」"
+      },
+      "reasonAt": "{reason}：{where}",
+      "reasonDetail": "{reason}（{details}）",
+      "reason": {
+        "spec_invalid": "和它有關的 Spec 有錯，改好才能往下查",
+        "construct_not_compared": "用到這個版本還不檢查的寫法",
+        "owner_missing": "沒有寫這些值屬於誰：是每一個對象各一份，還是整個系統共用一份",
+        "start_guessed": "不知道一開始的值是什麼",
+        "assume_never_holds": "一開始的狀態都不符合這個主張的前提",
+        "effect_missing": "寫了會改，但沒有寫改成什麼",
+        "effect_conflict": "同一個結果有好幾個效果，改成什麼對不起來",
+        "value_unknown": "值不知道",
+        "value_unknown__text_types_differ": "兩邊的文字型別寫法不同，比不出相不相等；把兩邊的型別寫成一樣",
+        "outcome_undecided": "看不出會不會發生，或會是哪個結果",
+        "external_after_failed_condition": "要條件不通過、外部又剛好失敗才走得到",
+        "unavailable_unhandled": "要觸發的事件可能不能發生，沒有寫這時回什麼",
+        "exists_unhandled": "要建立的可能已經有了，沒有寫這時回什麼",
+        "value_out_of_type": "做完之後的值可能超出它的型別",
+        "choice_impossible": "系統可能挑不到符合限制的值",
+        "subject_not_given": "可能沒有指出是哪一個",
+        "subject_unclear": "看不出碰到的是哪一個",
+        "subjects_too_few": "同時看的對象不夠多",
+        "threshold_not_reached": "試過的筆數或大小還沒有碰到會讓結果不同的地方",
+        "fresh_not_exhausted": "沒有看到可以挑的值用完時會怎樣",
+        "fresh_not_exhausted__uncounted": "樣式太複雜，算不出符合的文字有幾個",
+        "values_not_covered": "值沒有全部試過，不能說做不到",
+        "not_found_in_range": "在看過的範圍裡沒有找到路，範圍外可能有",
+        "budget": "檢查的上限用完了",
+        "budget__cpu": "檢查的時間用完了",
+        "budget__states": "可能的情況太多，沒有全部看完",
+        "budget__memory": "檢查用掉的記憶體太多",
+        "over_claim_limit": "主張的數量超過上限 {limit}，這一條沒有檢查",
+        "replay_mismatch": "工具自己的錯：找到的走法重做一次對不起來，請回報",
+        "other": "其他原因（{code}）"
+      },
+      "path": {
+        "given": "這一次看的是 {values}",
+        "start": "一開始",
+        "holds": "走得到的一條路",
+        "fails": "怎麼走會不成立",
+        "possible": "有一條可能的走法會出錯",
+        "reached": "走到了",
+        "broken": "到這裡，主張不成立",
+        "maybe": "到這裡，主張可能不成立",
+        "watched": "從這裡開始看",
+        "unsure": "這一步不確定"
+      },
+      "step": {
+        "call": "{operation}",
+        "outcome": "{operation}：{outcome}",
+        "event": "{lifecycle}發生「{event}」",
+        "outside": "外面把 {noun} 變成 {value}",
+        "idle": "時間過去，沒有做任何事",
+        "on": "對象：{values}",
+        "params": "帶入：{values}",
+        "picked": "系統挑的：{values}",
+        "created": "建立了{subjects}",
+        "changed": "{name}：{before} → {after}",
+        "member": "{lifecycle}（{member}）",
+        "other": "別的那一個，{change}"
+      },
+      "outOfRange": {
+        "note": "檢查時走到了不合規定的值。",
+        "title": "「{operation}」的結果「{outcome}」讓{noun}變成不合規定的值",
+        "end": "做完這一步，{noun}的值不合規定"
       }
     },
     "effects": {
@@ -2926,7 +3065,8 @@
       "operationOutcomeNoExpected": "有列命中，但沒有結果欄",
       "operationEnvironmentOutcomePassed": "有列得到這個結果，寫的預期值都相符",
       "operationEnvironmentOutcomeNoExpected": "有列命中，但沒有可以比對的操作後的值",
-      "operationOutcomeGap": "覆蓋缺口"
+      "operationOutcomeGap": "覆蓋缺口",
+      "claims": "主張：{total} 條裡有 {covered} 條成立"
     },
     "targetKind": {
       "formula": "公式",
@@ -3010,9 +3150,9 @@
       "empty": "這個節點沒有和其他節點的關聯。",
       "list": "有關聯的節點",
       "depth": {
-        "label": "層數",
         "1": "一層",
-        "2": "兩層"
+        "2": "兩層",
+        "label": "層數"
       },
       "distance": {
         "1": "直接關聯",
