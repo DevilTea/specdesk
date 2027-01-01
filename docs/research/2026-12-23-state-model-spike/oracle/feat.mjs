@@ -1,4 +1,5 @@
 // 數規格用到哪些寫法（RFC 17 §7 的清單用）。每一種寫法數三個數：規格裡有、和主張有關、有關而且結論是成立或不成立。
+// 給了 ask（再問一次的方法）時多一個數：把那種寫法拿掉（drop.mjs），結論從成立變不成立或反過來。有結論不代表真的比到那種寫法，這個數才是。
 // 有沒有關照驗算的 §6（Shape.cone）；相關的操作的參數、挑的值和 for 也算有關。
 // node feat.mjs --blocked <檔案>：verdict 可以不寫；數每一條主張被哪幾種不在 17 章 §7 清單上的寫法擋住（BLOCK 說明怎麼算）。
 // 當成模組：const t = new Tally(); t.add(batch, '<主張的 key>', 結論); t.print()
@@ -6,6 +7,7 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { internals } from './oracle.mjs'
+import { drops } from './drop.mjs'
 
 const PARTS = ['assume', 'when', 'assert', 'after', 'until', 'never'], CMP = ['eq', 'neq', 'lt', 'lte', 'gt', 'gte']
 const has = (o, k) => o !== undefined && o !== null && Object.hasOwn(o, k)
@@ -242,18 +244,26 @@ export function blocked(rows) {
 }
 
 export class Tally {
-  constructor() { this.counts = new Map(); this.total = 0; this.verdicts = {} }
-  add(batch, claimKey, verdict) {
+  constructor() { this.counts = new Map(); this.total = 0; this.verdicts = {}; this.asked = new Map() }
+  // group：同一份規格換幾種問法時給一樣的，只算一份（每一種寫法取最好的那一次）
+  add(batch, claimKey, verdict, { group, ask } = {}) {
+    if (group === undefined || group !== this.group) { this.group = group; this.done = new Map() }
     const { all, rel } = features(batch, claimKey), sure = verdict === 'holds' || verdict === 'fails'
     this.total++; this.verdicts[verdict] = (this.verdicts[verdict] ?? 0) + 1
     for (const f of all) {
-      const c = this.counts.get(f) ?? [0, 0, 0]
-      c[0]++; if (rel.has(f)) { c[1]++; if (sure) c[2]++ }
-      this.counts.set(f, c)
+      const c = this.counts.get(f) ?? [0, 0, 0, 0], had = this.done.get(f) ?? 0
+      let level = !rel.has(f) ? 1 : !sure ? 2 : 3
+      // 夠多了，或試了很多份都不變，就不再試（每一份都要多問好幾次）
+      if (ask && level === 3 && had < 4 && c[3] < 15 && (this.asked.get(f) ?? 0) < 400) {
+        this.asked.set(f, (this.asked.get(f) ?? 0) + 1)
+        if (drops(batch, claimKey, f).some(b => { const v = ask(b); return (v === 'holds' || v === 'fails') && v !== verdict })) level = 4
+      }
+      for (let i = had; i < level; i++) c[i]++
+      this.done.set(f, Math.max(had, level)); this.counts.set(f, c)
     }
   }
   print() {
-    console.log(`共 ${this.total} 份 ${JSON.stringify(this.verdicts)}；規格裡有／和主張有關／有關而且有結論`)
+    console.log(`共 ${this.total} 份 ${JSON.stringify(this.verdicts)}；規格裡有／和主張有關／有關而且有結論／拿掉就變（最多數到 15）`)
     for (const [f, c] of [...this.counts].sort((a, b) => a[0] < b[0] ? -1 : 1)) console.log(`${f}\t${c.join('/')}`)
   }
 }

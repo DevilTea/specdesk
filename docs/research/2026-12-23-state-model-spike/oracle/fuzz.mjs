@@ -1,8 +1,9 @@
 // 隨機產生規格，只看驗算自己會不會壞：丟例外、反例重放不過、換一個不該有差的設定答案卻不同、時間或記憶體收不住。
-// 用法：node fuzz.mjs [第一個種子] [幾份] [總共幾毫秒]。環境變數 FEATS=1 另外印出每一種寫法出現幾份（feat.mjs）；GEN=gen、hap、ids、nums、comp、text、refs、tried、vals、lims、many、keep、born、style、dec、used、later、twice、clear、lead 只用那一種產生器；PLAIN=1 只和 plain.mjs 比、不換寫法再問，gen、ids 每份快很多
+// 用法：node fuzz.mjs [第一個種子] [幾份] [總共幾毫秒]。環境變數 FEATS=1 另外印出每一種寫法出現幾份（feat.mjs），FEATS=2 再加上拿掉那種寫法答案就相反的有幾份（drop.mjs，慢很多）；GEN=ask、wire、never、start、gen、hap、ids、nums、comp、text、refs、tried、vals、lims、many、keep、born、style、dec、used、later、twice、clear、lead 只用那一種產生器；PLAIN=1 只和 plain.mjs 比、不換寫法再問，gen、ids 每份快很多
 import { truth, replay, internals } from './oracle.mjs'
 import { Tally } from './feat.mjs'
 import { plain } from './plain.mjs'
+import { drops } from './drop.mjs'
 let S = Number(process.argv[2] ?? 1)
 const count = Number(process.argv[3] ?? 300), t00 = Date.now(), budgetMs = Number(process.argv[4] ?? 240000)
 let s0 = 0
@@ -261,6 +262,41 @@ function noBoolEq(b) {
 }
 // 合成的 Lifecycle（17 章 §2、§8.1）：兩三台小狀態圖，一個公開事件送到一兩個 member，有時包一層、有 routes、有 finalMembers。
 // 沒有 routes 和 finalMembers 時，拆成好幾份 per 指到同一個主體的 Lifecycle 說的是同一件事（split），兩種寫法不能有相反的結論
+const aimed = {}
+// 找一個主張，把 aim 那種寫法拿掉（drop.mjs）答案就相反。用另外一份列舉（plain.mjs）看，不問驗算；找不到是 null
+function aimAt(b, aim, atoms, ops, seed) {
+  const h = k => hash(seed, 60 + k), one = k => { const [member, s] = atoms[Math.floor(h(k) * atoms.length)]; return { state: { lifecycleId: 'c', member }, in: [s] } }, done = k => ({ happens: { operationId: ops[Math.floor(h(k) * ops.length)], outcome: 'ok' } })
+  const see = q => { const p = plain(q, { size: 1 }); return p.skip || p.fails === p.holds ? null : p.holds }
+  for (let i = 0; i < 60; i++) {
+    const k = i * 5, r = aim.includes('until') ? 1 : h(k), cl = r < 0.3 ? { kind: 'invariant', assert: o('not', o('all', one(k + 1), one(k + 2))) } : r < 0.55 ? { kind: 'reachability', assert: o('all', one(k + 1), one(k + 2)) } : { kind: 'absence', after: h(k + 1) < 0.5 ? done(k + 2) : one(k + 2), ...(aim.includes('until') ? { until: one(k + 3) } : {}), never: h(k + 4) < 0.35 ? done(k + 3) : one(k + 4) }
+    const z = [...b, { kind: 'rule', data: { expression: { claims: { c: cl } } } }], mine = see(z)
+    if (mine !== null && drops(z, 'c', aim).some(q => see(q) === !mine)) { aimed[aim] = (aimed[aim] ?? 0) + 1; return cl }
+  }
+  aimed[`${aim} 找不到`] = (aimed[`${aim} 找不到`] ?? 0) + 1
+  return null
+}
+// 合成裡 member 之間的連線：有些事件只有 routes 送得到，所以拿掉 routes、finalMembers、做完的 signal 就走到別的地方
+function genWire(seed) {
+  s0 = seed * 7919 + 13; for (let i = 0; i < 5; i++) rnd()
+  const aim = ['合成 routes 必要', '合成 finalMembers', '合成 做完的 signal', '合成 routes 選填'][seed % 4], end = aim.includes('final') || aim.includes('做完')
+  // 一條線走下去，有時繞回來；x 是 routes 送的，y 是操作送的
+  const fsm = (id, last, more) => { const n = 2 + ri(2), on = i => ({ [more ? 'y' : i % 2 ? 'y' : 'x']: `s${i + 1}`, ...(more && P(0.6) ? { x: `s${P(0.5) ? i + 1 : 0}` } : {}) }), states = {}; for (let i = 0; i < n; i++) states[`s${i}`] = i < n - 1 ? { on: on(i) } : last ? { type: 'final' } : { on: P(0.5) ? { y: 's0' } : {} }; return { kind: 'fsm', id, initial: 's0', states, emits: { g: { target: `s${1 + ri(n - 1)}` } } } }
+  const has = (d, e) => Object.values(d.states).some(q => q.on?.[e]), b = [], w = writer(), c = { key: 'c', kind: 'composition', id: 'c', defs: {}, members: { a: 'A', b: 'B' }, events: {}, routes: [] }, leaf = {}
+  if (aim.includes('做完')) { // b 裡面的 p（有時還有 q）都做完，送一次 done 給 a
+    const two = P(0.5); leaf.a = fsm('a', false, false); leaf['b.p'] = fsm('p', true, true); leaf['b.q'] = fsm('q', two, true); c.defs = { A: leaf.a, B: { kind: 'composition', id: 'b', defs: { P: leaf['b.p'], Q: leaf['b.q'] }, members: { p: 'P', q: 'Q' }, events: { y: [{ member: 'p', event: 'y' }], z: [{ member: 'q', event: 'y' }] }, finalMembers: two ? ['p', 'q'] : ['p'], emits: { done: { final: true } } } }
+    c.events = { ep: [{ member: 'b', event: 'y' }], eq: [{ member: 'b', event: 'z' }], ...(has(leaf.a, 'y') ? { ea: [{ member: 'a', event: 'y' }] } : {}) }; c.routes = [{ from: { member: 'b', signal: 'done' }, to: [{ member: 'a', event: 'x', ...(P(0.7) ? { optional: true } : {}) }] }]
+  } else {
+    leaf.a = fsm('a', end, true); leaf.b = fsm('b', end && P(0.4), false); c.defs = { A: leaf.a, B: leaf.b }
+    c.events = { ea: [{ member: 'a', event: 'y' }], ...(has(leaf.b, 'y') ? { eb: [{ member: 'b', event: 'y' }] } : {}) }
+    if (!end || P(0.5)) c.routes = [{ from: { member: 'a', signal: 'g' }, to: [{ member: 'b', event: 'x', ...(aim.includes('必要') || (end && P(0.3)) ? {} : { optional: true }) }] }]; else { delete c.routes; c.events.eb = [{ member: 'b', event: 'x' }] }
+    if (end) c.finalMembers = leaf.b.states.s1.type === 'final' || leaf.b.states.s2?.type === 'final' ? pick([['a'], ['a', 'b']]) : ['a']
+  }
+  b.push({ kind: 'lifecycle', data: c }); w.b.length = 0
+  const ops = Object.keys(c.events).map(event => { const key = `go${event}`; w.op(key, [], {}, undefined, { events: [{ lifecycleId: 'c', event, whenUnavailable: 'no' }] }); return key })
+  b.push(...w.b)
+  const atoms = Object.keys(leaf).flatMap(p => Object.keys(leaf[p].states).map(s => [p, s])), cl = aimAt(b, aim, atoms, ops, seed) ?? { kind: 'reachability', assert: { state: { lifecycleId: 'c', member: pick(atoms)[0] }, in: ['s1'] } }
+  return { b: [...b, { kind: 'rule', data: { expression: { claims: { c: cl } } } }], timed: false, kind: cl.kind }
+}
 function genComp(seed) {
   s0 = seed * 7919 + 13; for (let i = 0; i < 5; i++) rnd()
   const fsm = id => {
@@ -304,7 +340,9 @@ function genComp(seed) {
   const kind = pick(['invariant', 'reachability', 'absence', 'eventually', 'recoverability']), cl = kind === 'absence' ? { kind, after: st(pick(paths)), ...late, never: body() } : { kind, assert: kind === 'invariant' ? o('any', o('not', st(pick(paths))), body()) : body(), ...(['eventually', 'recoverability'].includes(kind) && P(0.6) ? { when: st(pick(paths)) } : {}) }
   // a 停住之後整份就停住（finalMembers），隨機的主張很少碰得到，多問幾次
   const stop = c.finalMembers?.includes('a') && toB.length && P(0.7) ? { state: { lifecycleId: 'c', member: 'a' }, in: Object.entries(leaf.a.states).filter(q => q[1].type).map(q => q[0]) } : null, did = { happens: { operationId: pick(toB.length ? toB : opn), outcome: 'ok' } }
-  const ask = !stop ? { kind, cl } : P(0.5) ? { kind: 'absence', cl: { kind: 'absence', after: stop, never: did } } : { kind: 'reachability', cl: { kind: 'reachability', assert: o('all', stop, did) } }
+  let ask = !stop ? { kind, cl } : P(0.5) ? { kind: 'absence', cl: { kind: 'absence', after: stop, never: did } } : { kind: 'reachability', cl: { kind: 'reachability', assert: o('all', stop, did) } }
+  // 隨機的主張多半和合成的寫法無關，有時換一個問法
+  if (maybe(seed, 50, 0.5)) { const aims = ['讀 member 的狀態（主張 until）', ...(nest ? ['合成 巢狀'] : []), ...(b.some(x => x.data.expression?.effects && JSON.stringify(x).includes('"member"')) ? ['讀 member 的狀態（effect）', '讀 member 的狀態（effect）'] : []), ...((c.routes ?? []).some(r => r.to.some(t => t.optional)) ? ['合成 routes 選填'] : [])], cl = aimAt(b, aims[Math.floor(hash(seed, 51) * aims.length)], paths.flatMap(p => Object.keys(leaf[p].states).map(s => [p, s])), opn, seed); if (cl) ask = { kind: cl.kind, cl } }
   b.push({ kind: 'rule', data: { expression: { claims: { c: ask.cl } } } })
   // 拆開的寫法：沒有操作觸發的事件只送到一個 member 時才拆得開；routes、finalMembers 拆不開
   let split = null
@@ -614,7 +652,7 @@ function genUsed(seed) {
     const run = (name, spec, gone, soft) => { // soft：沒有查完也可以
       if (text && /一台車|一個主體/.test(name) && maybe(seed, 84, 0.5)) spec = swapText(spec, { pattern: '[-A-Za-z0-9]+' }) // 主體的名字帶樣式，用不完，答案一樣
       let a; try { a = truth(spec, 'c', {}, { maxStates: 20000, maxMs: 4000 }) } catch (e) { rep(seed, `例外 ${e.stack}`); return }
-      const say = `${text ? '文字' : '整數'} ${kind} ${name} ${gone ? '用掉了' : '沒有'}:${a.verdict}${a.limits?.includes('ids') ? '+ids' : ''}`; forcedStats[say] = (forcedStats[say] ?? 0) + 1; feats?.add(spec, 'c', a.verdict)
+      const say = `${text ? '文字' : '整數'} ${kind} ${name} ${gone ? '用掉了' : '沒有'}:${a.verdict}${a.limits?.includes('ids') ? '+ids' : ''}`; forcedStats[say] = (forcedStats[say] ?? 0) + 1; countIt(spec, a.verdict, seed, { maxStates: 3000, maxMs: 500 })
       const ids = a.limits?.includes('ids'), wrong = soft && a.verdict === 'unfinished' ? false : !gone ? a.verdict === 'fails' || (text && a.verdict !== 'holds') : text ? a.verdict !== 'fails' : a.verdict === 'fails' || (a.verdict === 'holds' && (!name.startsWith('每一個') || !ids))
       if (wrong || !['holds', 'fails', 'unfinished'].includes(a.verdict)) rep(seed, `先用掉再挑（${how}，${kind}，${name}）：${gone ? '挑不到' : '都挑得到'}，驗算是 ${a.verdict}${ids ? '，有 ids' : ''}`, [a.reason, uses, sv])
       if (a.cex && a.verdict === (kind === 'reachability' ? 'holds' : 'fails')) { const p = replay(spec, 'c', {}, a.cex, {}); if (!p.ok) rep(seed, `先用掉再挑，重放不過（${name}）：${p.why}`, a.cex) }
@@ -637,7 +675,7 @@ function genUsed(seed) {
     if (kind === 'reachability') for (const v of [...VS.slice(0, 2), text ? 'zz' : 9999]) {
       const it = text ? N('one') : L(v), abs = P(0.5), spec = [{ kind: 'noun', data: { key: 'one', type: { type: 'enum', values: text ? [v] : ['-'] } } }, ...b, { kind: 'rule', data: { expression: { claims: { c: { ...(text ? { for: ['one'] } : {}), ...(abs ? { kind: 'absence', after: pre, never: eq(N('last'), it) } : { kind: 'invariant', assert: o('neq', N('last'), it) }) } } } } }]
       let a; try { a = truth(spec, 'c', {}, { maxStates: 20000, maxMs: 4000 }) } catch (e) { rep(seed, `例外 ${e.stack}`); continue }
-      const gone = hit(v), ids = a.limits?.includes('ids'), say = `${text ? '文字' : '整數'} ${abs ? 'absence' : 'invariant'} ${gone ? '用掉了' : '沒有'}:${a.verdict}${ids ? '+ids' : ''}`; forcedStats[say] = (forcedStats[say] ?? 0) + 1; feats?.add(spec, 'c', a.verdict)
+      const gone = hit(v), ids = a.limits?.includes('ids'), say = `${text ? '文字' : '整數'} ${abs ? 'absence' : 'invariant'} ${gone ? '用掉了' : '沒有'}:${a.verdict}${ids ? '+ids' : ''}`; forcedStats[say] = (forcedStats[say] ?? 0) + 1; countIt(spec, a.verdict, seed, { maxStates: 3000, maxMs: 500 })
       if (gone ? text ? a.verdict !== 'holds' : a.verdict === 'fails' || !ids : text ? a.verdict !== 'fails' : a.verdict === 'holds') rep(seed, `先用掉再挑（${how}，${abs ? 'absence' : 'invariant'}，永遠不會是 ${v}）：${gone ? '挑不到' : '挑得到'}，驗算是 ${a.verdict}${ids ? '，有 ids' : ''}`, [a.reason, uses, sv, a.cex])
       if (a.cex && a.verdict === 'fails') { const p = replay(spec, 'c', {}, a.cex, {}); if (!p.ok) rep(seed, `先用掉再挑，重放不過（永遠不會是）：${p.why}`, a.cex) }
     }
@@ -690,7 +728,7 @@ function genLater(seed) {
     for (const [name, c, yes] of asks) {
       const spec = [...(c.for ? [{ kind: 'noun', data: { key: 'q', type: Z } }] : []), ...b, { kind: 'rule', data: { expression: { claims: { c } } } }]
       let a; try { a = truth(spec, 'c', {}, { maxStates: 20000, maxMs: 4000 }) } catch (e) { rep(seed, `例外 ${e.stack}`); continue }
-      feats?.add(spec, 'c', a.verdict)
+      countIt(spec, a.verdict, seed, { maxStates: 3000, maxMs: 500 })
       const ids = a.limits?.includes('ids'), good = (c.kind === 'reachability') === yes ? 'holds' : 'fails', say = `${text ? '文字' : '整數'} ${form} ${name} ${yes ? '會' : '不會'}:${a.verdict}${ids ? '+ids' : ''}`; forcedStats[say] = (forcedStats[say] ?? 0) + 1
       const open = a.verdict === 'unfinished' && (!text || form === 'pattern')
       const wrong = text || yes || free2 ? a.verdict !== good && !open : c.kind === 'reachability' ? a.verdict !== 'unfinished' || !ids : a.verdict === 'fails' || !ids // 整數不會相同，靠的是「不同的編號之間不會重複」
@@ -1081,7 +1119,7 @@ function genDec(seed) {
     for (const [name, c] of [['invariant', { kind: 'invariant', assert: o('not', hit) }], ['reachability', { kind: 'reachability', assert: hit }], ['absence', { kind: 'absence', after: L(true), never: hit }]]) {
       const spec = [...b, { kind: 'rule', data: { expression: { claims: { c } } } }]
       let a; try { a = truth(spec, 'c', {}, { maxStates: 20000, maxMs: 4000 }) } catch (e) { rep(seed, `例外 ${e.stack}`); continue }
-      feats?.add(spec, 'c', a.verdict)
+      countIt(spec, a.verdict, seed, { maxStates: 3000, maxMs: 500 })
       const ids = a.limits?.includes('ids'), reach = c.kind === 'reachability', say = `${pickId ? '編號' : '參數'} ${how} ${reach ? '走得到' : '不會'} ${yes ? '有' : blind ? '挑不到' : '沒有'}:${a.verdict}${ids ? '+ids' : ''}`; forcedStats[say] = (forcedStats[say] ?? 0) + 1
       const ok = yes ? a.verdict === (reach ? 'holds' : 'fails') : blind ? a.verdict === 'unfinished' || (!reach && a.verdict === 'holds' && ids) : a.verdict === (reach ? 'fails' : 'holds') || (pickId && a.verdict === 'unfinished')
       if (!ok) rep(seed, `整數和小數比（${way}，${first ? '先存小數' : '先後都可以'}，${how}，${name}）：${yes ? '會' : '不會'}發生，驗算是 ${a.verdict}${ids ? '，有 ids' : ''}`, [a.reason, dec(lo), dec(hi), said, a.cex])
@@ -1097,9 +1135,200 @@ function genStyle(seed) {
   const x = [{ pattern: '[-A-Za-z0-9]*' }, { maxLength: 30 }, { pattern: '[-A-Za-z0-9]+', maxLength: 36 }][Math.floor(hash(seed, 1) * 3)]
   return { b: swapText(z.b, x), timed: z.timed, kind: z.kind, plainOf: z.b }
 }
+// ── 直接問受影響的值 ──
+// 下面三個產生器都自己另外算一份答案：把狀態寫成一般的資料，next 列出每一步，全部走完再看主張（不經過驗算的程式）
+function explore(inits, next) {
+  const seen = new Map(), q = []
+  const put = s => { const k = JSON.stringify(s); if (!seen.has(k)) { seen.set(k, { s, to: [] }); q.push(k) } return k }
+  inits.forEach(put)
+  for (let i = 0; i < q.length; i++) { const n = seen.get(q[i]); for (const s of next(structuredClone(n.s))) n.to.push(put(s)) }
+  return [...seen.values()].map(n => ({ s: n.s, to: n.to.map(k => seen.get(k).s) }))
+}
+// 寫規格的小工具。op 的條件擋下來時是 no
+function writer(kind0 = 'condition') {
+  const b = [], sys = { per: 'system' }; let n = 0
+  const rule = (anchor, x) => b.push({ kind: 'rule', data: { ...(anchor ? { anchors: [anchor] } : {}), ...x } })
+  const noun = (key, type, x = {}) => b.push({ kind: 'noun', data: { key, type, ...x } }), own = (key, type, initial) => noun(key, type, { initial, ...sys })
+  const pred = e => { const k = `a${n++}`; return [k, { expression: { predicates: { [k]: { predicate: e } } } }] }
+  const cond = (operationId, e, kind = kind0, outcome = 'no') => { const [predicate, x] = pred(e); rule({ operationId, kind, outcome, predicate }, x) }
+  const eff = (operationId, outcome, set) => rule({ operationId, kind: 'effect', outcome }, { expression: { effects: [{ outcome, set }] } })
+  const op = (key, params, set, e, x = {}) => { b.push({ kind: 'operation', data: { key, params, outcomes: [{ key: 'ok', kind: 'success', changes: Object.keys(set), ...x }, { key: 'no', kind: 'failure', changes: [] }] } }); if (Object.keys(set).length) eff(key, 'ok', set); if (e) cond(key, e) }
+  const spec = c => [...b, { kind: 'rule', data: { expression: { claims: { c } } } }]
+  return { b, sys, rule, noun, own, pred, cond, eff, op, spec }
+}
+const all = (...x) => x.length === 1 ? x[0] : o('all', ...x), any = (...x) => x.length === 1 ? x[0] : o('any', ...x), not = x => o('not', x), eq = (x, y) => o('eq', x, y)
+const ENUM = (...values) => ({ type: 'enum', values }), INT = (min, max) => ({ type: 'integer', min: String(min), ...(max === undefined ? {} : { max: String(max) }) }), BOO = { type: 'boolean' }
+// 一份規格的幾個問法。want：holds、fails；loose：靠編號、數字的限定時可以是沒有查完
+const askAll = (title, asks) => seed => {
+  for (const [name, spec, want, loose] of asks) {
+    let a; try { a = truth(spec, 'c', {}, { maxStates: 20000, maxMs: 4000 }) } catch (e) { rep(seed, `例外 ${e.stack}`); continue }
+    const say = `${title} ${name} ${want}:${a.verdict}`; forcedStats[say] = (forcedStats[say] ?? 0) + 1; countIt(spec, a.verdict, seed, { maxStates: 3000, maxMs: 500 })
+    if (a.verdict !== want && !(a.verdict === 'unfinished' && loose)) rep(seed, `${title}（${name}）：另外算是 ${want}，驗算是 ${a.verdict}`, [a.reason, a.limits, a.cex])
+    const kind = spec.at(-1).data.expression.claims.c.kind
+    if (a.cex && a.verdict === (kind === 'reachability' ? 'holds' : 'fails')) { const p = replay(spec, 'c', {}, a.cex, {}); if (!p.ok) rep(seed, `${title}（${name}），重放不過：${p.why}`, a.cex) }
+  }
+}
+// 31 條真實主張用到、別的產生器裡拿掉多半不會改變答案的寫法：每一份挑一種，主張直接問它影響的那個值
+function genAsk(seed) {
+  s0 = seed * 7919 + 13; for (let i = 0; i < 5; i++) rnd()
+  const w = writer(maybe(seed, 1, 0.3) ? 'permission' : 'condition'), { noun, own, op, spec } = w, asks = [], way = ['list', 'list', 'list', 'fixed', 'free', 'table', 'table', 'happens', 'each', 'style', 'style'][seed % 11]
+  const ask2 = (nodes, e, test) => { asks.push(['永遠不會', spec({ kind: 'invariant', assert: not(e) }), nodes.some(n => test(n.s)) ? 'fails' : 'holds'], ['走得到', spec({ kind: 'reachability', assert: e }), nodes.some(n => test(n.s)) ? 'holds' : 'fails']) }, both = ask2
+  if (way === 'list') { // 清單的一個欄位：逐筆改、刪、加，開頭的內容，和有條件的 count、exists、forall
+    const kind = pick(['enum', 'integer', 'text', 'ref', 'boolean']), V = kind === 'boolean' ? [true, false] : kind === 'integer' ? ['0', '1', '2'] : kind === 'text' ? ['ab', 'ij', 'xy'] : ['X', 'Y', 'Z'], lv = v => lit(kind === 'ref' ? 'enum' : kind, v), ids = ['A', 'B', 'C'].slice(0, 2 + ri(2)), keyed = P(0.7)
+    if (kind === 'ref') own('tags', { type: 'list', identity: 'id', fields: { id: ENUM(...V) } }, V.map(id => ({ id })))
+    const ft = kind === 'enum' ? ENUM(...V) : kind === 'integer' ? INT(0, 2) : kind === 'text' ? { type: 'text' } : kind === 'boolean' ? BOO : { type: 'ref', list: 'tags' }, row = (id, v) => ({ id, f: v }), init = ids.filter(() => P(0.45)).slice(0, 2).map(id => row(id, pick(V)))
+    noun('id', ENUM(...ids)); own('rows', { type: 'list', ...(keyed ? { identity: 'id' } : {}), fields: { id: ENUM(...ids), f: ft } }, init)
+    // 值寫死；ref 沒有寫死的值，改用參數存進去，條件再限定是哪一個
+    const steps = [], set = v => kind === 'ref' ? N('v') : lv(v), ps = kind === 'ref' ? (noun('v', { type: 'ref', list: 'tags' }), ['v']) : [], is = v => kind === 'ref' ? [eq(N('v'), lv(v))] : []
+    const inRows = { op: 'exists', list: 'rows', as: 'r', holds: eq(F('id'), N('id')) }, size = { op: 'count', list: 'rows', as: 'r' }
+    { const v = pick(V); op('put', ['id', ...ps], { rows: { edit: { add: [{ record: { id: N('id'), f: set(v) } }] } } }, all(not(inRows), o('lt', size, L(2)), ...is(v))); steps.push(rs => rs.length < 2 ? ids.filter(id => !rs.some(r => r.id === id)).map(id => [...rs, row(id, v)]) : []) }
+    if (P(0.8)) { const [x, y] = [pick(V), pick(V)]; op('chg', ps, { rows: { edit: { change: { as: 'r', where: eq(F('f'), lv(x)), set: { f: set(y) } } } } }, is(y)[0]); steps.push(rs => [rs.map(r => r.f === x ? row(r.id, y) : r)]) }
+    if (P(0.7)) { const x = pick(V); op('del', [], { rows: { edit: { remove: { as: 'r', where: eq(F('f'), lv(x)) } } } }); steps.push(rs => [rs.filter(r => r.f !== x)]) }
+    const sort = rs => rs.sort((p, q) => p.id < q.id ? -1 : 1), run = on => explore([sort(structuredClone(init))], rs => steps.filter((_, i) => on(i)).flatMap(f => f(rs)).map(sort)), nodes = run(() => true)
+    // 少一個操作，或一開始是空的，答案就不同的問題排前面：那個操作（或開頭的內容）才真的有關係
+    const less = [...steps.map((_, i) => run(j => j !== i)), explore([[]], rs => steps.flatMap(f => f(rs)).map(sort))], qs = []
+    const both = (ns, e, test) => qs.push({ e, test, same: less.map(z => z.some(n => test(n.s)) === ns.some(n => test(n.s))) })
+    for (const v of V) for (let c = 0; c < 3; c++) {
+      const cmp = pick(['gt', 'gte', 'lt', 'lte']), T2 = { gt: (x, y) => x > y, gte: (x, y) => x >= y, lt: (x, y) => x < y, lte: (x, y) => x <= y }[cmp], hit = eq(F('f'), lv(v)), n = s => s.filter(r => r.f === v).length
+      both(nodes, o(cmp, { ...size, where: hit }, L(c)), s => T2(n(s), c)) // rows 沒有識別欄位時一樣：id 由條件擋住不重複
+      both(nodes, all({ op: 'forall', list: 'rows', as: 'r', holds: hit }, o('gte', size, L(1))), s => s.length >= 1 && n(s) === s.length)
+      both(nodes, { op: 'exists', list: 'rows', as: 'r', holds: hit }, s => n(s) > 0)
+    }
+    const aim = ri(less.length), take = [...qs.filter(q => !q.same[aim]), ...qs.filter(q => q.same[aim] && q.same.includes(false)), ...qs].slice(0, 3)
+    for (const { e, test } of take) ask2(nodes, e, test)
+  }
+  if (way === 'fixed') { // 設定是 fixed 的整數，assume 限定它；加減之後比
+    const lo = ri(2), m = 1 + ri(3), from = ri(2), sub = P(0.6), least = 1 + ri(2)
+    const mode = P(0.5) ? ['X', 'Y'] : null, off = pick(['X', 'Y']), isOff = eq(N('mode'), lit('enum', off)) // 有時另外有一個 enum 的設定，是 off 時不能加
+    if (mode) noun('mode', ENUM(...mode), { outside: 'fixed', ...w.sys })
+    noun('cap', INT(lo, 3), { outside: 'fixed', ...w.sys }); own('n', INT(0, 4), String(from)); op('inc', [], { n: o('add', N('n'), L(1)) }, all(...(mode ? [not(isOff)] : []), sub ? o('gt', o('sub', N('cap'), N('n')), L(0)) : o('lt', N('n'), N('cap')))); op('dec', [], { n: o('sub', N('n'), L(1)) }, o('gt', N('n'), L(0)))
+    for (const given of [false, true]) for (const [e, t] of [[o('gt', N('n'), L(m)), s => s.n > m], [not(o('lte', N('n'), N('cap'))), s => s.n > s.cap], [o('gte', o('sub', N('n'), N('cap')), L(1)), s => s.n - s.cap >= 1], [all(o('lte', N('cap'), L(m)), o('gte', N('n'), L(m))), s => s.cap <= m && s.n >= m], ...(mode ? [[all(isOff, o('gt', N('n'), L(0))), s => s.mode === off && s.n > 0], [all(not(isOff), o('gt', N('n'), L(0))), s => s.mode !== off && s.n > 0]] : [])]) {
+      const caps = [0, 1, 2, 3].filter(c => c >= lo && (!given || c >= least)), nodes = explore(caps.flatMap(cap => (mode ?? ['-']).map(mode => ({ cap, mode, n: from }))), s => [...(s.n < s.cap && !(mode && s.mode === off) ? [{ ...s, n: s.n + 1 }] : []), ...(s.n > 0 ? [{ ...s, n: s.n - 1 }] : [])])
+      asks.push([given ? 'fixed 有 assume' : 'fixed', spec({ kind: 'invariant', ...(given ? { assume: o('gte', N('cap'), L(least)) } : {}), assert: not(e) }), nodes.some(n => t(n.s)) ? 'fails' : 'holds'])
+    }
+  }
+  if (way === 'free') { // 外面隨時會改的開關
+    const on = P(0.5), on2 = P(0.5), on3 = P(0.5), is = v => v ? N('open') : not(N('open'))
+    noun('open', BOO, { outside: 'free', ...w.sys }); own('done', BOO, false); own('shut', BOO, false); op('go', [], { done: L(true) }, is(on)); op('stop', [], { shut: L(true) }, all(N('done'), is(on2)))
+    const flip = s => [s, { ...s, open: !s.open }], nodes = explore([true, false].map(open => ({ open, done: false, shut: false })), s => [...flip(s), ...(s.open === on ? flip({ ...s, done: true }) : []), ...(s.done && s.open === on2 ? flip({ ...s, shut: true }) : [])])
+    both(nodes, N('done'), s => s.done); both(nodes, N('shut'), s => s.shut); both(nodes, all(N('shut'), is(on3)), s => s.shut && s.open === on3); both(nodes, all(N('shut'), not(N('done'))), s => s.shut && !s.done)
+  }
+  if (way === 'table') { // 決策表挑成功的結果，有時另外有外部決定的結果
+    const stop = P(0.4), env = !stop && P(0.6), flip = P(0.5), by = pick(['param', 'state']), m = 1 + ri(2) // 選到失敗時，外部決定的結果只是可能（§1.5），所以不和 stop 一起
+    noun('vip', BOO); own('n', INT(0, 3), '0'); own('k', INT(0, 2), '0'); op('inc', [], { k: o('add', N('k'), L(1)) }, o('lt', N('k'), L(2)))
+    const [big, x] = w.pred(by === 'param' ? N('vip') : o('gte', N('k'), L(m))); w.b.push({ kind: 'rule', data: x })
+    const out = (key, more = {}) => ({ key, kind: 'success', changes: ['n'], ...more })
+    w.b.push({ kind: 'operation', data: { key: 'pay', params: by === 'param' ? ['vip'] : [], outcomes: [out('ok'), out('big'), ...(env ? [out('late', { source: 'environment' })] : []), { key: 'no', kind: 'failure', changes: [] }] } })
+    for (const [k, v] of [['ok', 1], ['big', 2], ...(env ? [['late', 3]] : [])]) w.eff('pay', k, { n: L(v) })
+    const yes = flip ? 'ok' : 'big', other = stop ? 'no' : flip ? 'big' : 'ok'
+    w.rule({ operationId: 'pay', kind: 'condition' }, { decisionTable: { key: 'tb', inputs: [big], rules: [{ when: { [big]: true }, then: { result: yes } }, { when: { [big]: false }, then: { result: other } }] } })
+    const V = { ok: 1, big: 2 }, nodes = explore([{ n: 0, k: 0 }], s => [...(s.k < 2 ? [{ ...s, k: s.k + 1 }] : []), ...(by === 'param' ? [true, false] : [s.k >= m]).flatMap(t => { const r = t ? yes : other; return r === 'no' ? [] : [{ ...s, n: V[r] }, ...(env ? [{ ...s, n: 3 }] : [])] })])
+    for (const v of [1, 2, 3]) both(nodes, all(eq(N('n'), L(v)), o('lt', N('k'), L(m))), s => s.n === v && s.k < m)
+  }
+  if (way === 'happens') { // 做過（帶什麼參數）之後、另一件事之前
+    const V = ['X', 'Y', 'Z'], ban = pick([null, ...V]), twice = P(0.5), reset = P(0.6), e = v => lit('enum', v)
+    noun('p', ENUM(...V)); own('last', { ...ENUM(...V), optional: true }, null)
+    op('pay', ['p'], { last: N('p') }, all(...(ban ? [o('neq', N('p'), e(ban))] : []), ...(twice ? [not(o('isPresent', N('last')))] : []), L(true))); op('back', [], { last: { absent: true } }, reset ? o('isPresent', N('last')) : L(false))
+    const hap = (operationId, v) => ({ happens: { operationId, outcome: 'ok', ...(v ? { with: { p: e(v) } } : {}) } }), [x, y] = [pick(V), pick(V)]
+    for (const until of [false, true]) if (x !== y || until) {
+      // armed：after 發生過、until 還沒；同一刻的先後不會碰到：x 和 y 不同時不會同一步，x = y 時只問 until 擋在中間的（twice）
+      if (x === y && !twice) continue
+      const nodes = explore([{ last: null, armed: false, bad: false }], s => [...V.filter(v => v !== ban && !(twice && s.last)).map(v => ({ last: v, armed: s.armed || v === x, bad: s.bad || (s.armed && v === y) })), ...(reset && s.last ? [{ last: null, armed: s.armed && !until, bad: s.bad }] : [])])
+      if (x !== y) asks.push([until ? '做過之後到 back 之前' : '做過之後', spec({ kind: 'absence', after: hap('pay', x), ...(until ? { until: hap('back') } : {}), never: hap('pay', y) }), nodes.some(n => n.s.bad) ? 'fails' : 'holds'])
+    }
+  }
+  if (way === 'each') { // 每個帳號各一份，合起來算一個總數
+    const accs = ['A', 'B', 'C'].slice(0, 2 + ri(2)), undo = P(0.4), c = ri(accs.length + 1), whole = P(0.5)
+    noun('acc', ENUM(...accs)); noun('did', BOO, { initial: false, per: { nounId: 'acc' } }); own('n', INT(0, 4), '0')
+    op('act', ['acc'], { did: L(true), n: o('add', N('n'), L(1)) }, all(not(N('did')), o('lt', N('n'), L(4)))); if (undo) op('und', ['acc'], { did: L(false), ...(whole ? { n: o('sub', N('n'), L(1)) } : {}) }, all(N('did'), o('gt', N('n'), L(0))))
+    const nodes = explore([{ d: {}, n: 0 }], s => accs.flatMap(a => [...(!s.d[a] && s.n < 4 ? [{ d: sortKeys({ ...s.d, [a]: true }), n: s.n + 1 }] : []), ...(undo && s.d[a] && s.n > 0 ? [{ d: Object.fromEntries(Object.entries(s.d).filter(q => q[0] !== a)), n: whole ? s.n - 1 : s.n }] : [])]))
+    both(nodes, o('gt', N('n'), L(c)), s => s.n > c); both(nodes, all(not(N('did')), o('gt', N('n'), L(c))), s => s.n > c && accs.some(a => !s.d[a]))
+  }
+  if (way === 'style') { // 樣式只裝得下幾個字：裝得下幾個就是幾個
+    const [t, ws] = pick([[{ pattern: '[ab]' }, ['a', 'b']], [{ pattern: 'a|b1' }, ['a', 'b1']], [{ pattern: '[ab]+', maxLength: 1 }, ['a', 'b']], [{ pattern: 'x[yz]?' }, ['x', 'xy', 'xz']]]), Z = { type: 'text', ...t }, m = ws.length, c = m - 1 + ri(2), T = v => lit('text', v), ban = P(0.4) ? pick(ws) : null, left = ws.filter(v => v !== ban)
+    const use = pick(['for', 'param', 'pick', 'fresh', 'born', 'key']); own('n', INT(0, 4), '0'); noun('z', use === 'for' ? ENUM(...ws) : Z) // for：存的人只會存這幾個，for 的樣式決定要問哪幾個
+    const up = { n: o('add', N('n'), L(1)) }, more = o('lt', N('n'), L(4)), free = ban ? [o('neq', N('z'), use === 'for' ? lit('enum', ban) : T(ban))] : []
+    if (['for', 'param', 'pick'].includes(use)) {
+      own('last', { ...Z, optional: true }, null)
+      if (use === 'pick') { op('set', [], { last: N('z') }, null, { choices: [{ noun: 'z' }] }); if (ban) w.cond('set', free[0], 'choice', 'ok') } else op('set', ['z'], { last: N('z') }, free[0])
+      if (use === 'for') { noun('w', Z); asks.push(['樣式 每一個都存得到', spec({ kind: 'reachability', for: ['w'], assert: all(o('isPresent', N('last')), eq(N('last'), N('w'))) }), ban ? 'fails' : 'holds']) }
+      const some = ws.slice(0, c); asks.push(['樣式 只會是這幾個', spec({ kind: 'invariant', assert: any(not(o('isPresent', N('last'))), ...some.map(v => eq(N('last'), T(v)))) }), left.every(v => some.includes(v)) ? 'holds' : 'fails'])
+    } else {
+      // 每個值只用得到一次：數得到幾次就是有幾個值
+      const has = { op: 'exists', list: 'rows', as: 'r', holds: eq(F('id'), N('z')) }, rows = { rows: { edit: { add: [{ record: { id: N('z') } }] } } }
+      if (use !== 'born') own('rows', { type: 'list', identity: 'id', fields: { id: Z } }, [])
+      if (use === 'key') op('put', ['z'], { ...rows, ...up }, all(more, not(has), ...free))
+      if (use === 'fresh') { op('put', [], { ...rows, ...up }, o('lt', N('n'), L(left.length)), { choices: [{ noun: 'z', fresh: true }] }); if (ban) w.cond('put', free[0], 'choice', 'ok') }
+      if (use === 'born') { w.b.push({ kind: 'lifecycle', data: { key: 'car', per: { nounId: 'z' }, initial: 'i', states: { i: { on: {} } } } }); op('put', ['z'], up, all(more, ...free), { creates: 'car', whenExists: 'no' }) }
+      // fresh 的值用完之後不知道（§1.5），所以只挑到剛好用完：那時每一個值都在
+      if (use === 'fresh') asks.push(['樣式 挑完之後每一個都在', spec({ kind: 'invariant', assert: any(o('lt', N('n'), L(left.length)), { op: 'exists', list: 'rows', as: 'r', holds: eq(F('id'), T(pick(left))) }) }), 'holds'])
+      else for (const k of [c, left.length - 1]) asks.push(['樣式 最多幾個', spec({ kind: 'invariant', assert: any(...(use === 'born' ? [not({ state: { lifecycleId: 'car' }, in: ['i'] })] : []), o('lte', N('n'), L(k))) }), left.length <= k ? 'holds' : 'fails'])
+    }
+  }
+  return { b: w.b, forced: askAll(`直接問 ${way}`, asks) }
+}
+const sortKeys = x => Object.fromEntries(Object.entries(x).sort((p, q) => p[0] < q[0] ? -1 : 1))
+// 永遠不會存在的主體（17 章 §2，D592）：車的名字是 enum，由一兩個操作用 fresh 或參數建立，條件、choices 的限制和存著的 other 各擋掉幾個名字。
+// 哪些名字建立過、哪些走得到 marked，全部走完就知道。建立過的每一個都走得到才是成立；一個都沒有建立過是走不到（D570 (8)）
+// 有時另外有停車場，主張說的是一對：兩個同時存在過的那幾對才問
+function genNever(seed) {
+  s0 = seed * 7919 + 13; for (let i = 0; i < 5; i++) rnd()
+  const V = ['ab', 'ij', 'xy'].slice(0, 2 + ri(2)), e = v => lit('enum', v), w = writer(), { noun, own, op, b } = w, two = maybe(seed, 1, 0.35), T = ENUM(...V), st = (k, s) => ({ state: { lifecycleId: k }, in: [s] })
+  const life = (key, nounId) => b.push({ kind: 'lifecycle', data: { key, per: { nounId }, initial: 'new', states: { new: { on: { mark: 'marked' } }, marked: { on: {} } } } })
+  noun('id', T); life('car', 'id'); own('h', BOO, false); own('other', { ...T, optional: true }, P(0.5) ? pick(V) : null)
+  // same 讓 id 和 other 在同一組（§1.1：值有限的只避開互相存入的那一組），條件永遠不通過。停車場的 tie 也是，所以車和停車場的名字也互相避開
+  op('same', ['id'], { other: N('id') }, L(false))
+  const start = b.find(x => x.data.key === 'other').data.initial, kept = pick(V), steps = []
+  if (P(0.6)) { op('store', [], { other: e(kept), h: L(true) }, not(N('h'))); steps.push(s => s.h ? [] : [{ ...s, other: kept, h: true }]) }
+  if (P(0.5)) { const late = P(0.5); op('clear', [], { other: { absent: true } }, late ? N('h') : undefined); steps.push(s => late && !s.h ? [] : [{ ...s, other: null }]) }
+  const mk = (key, kind, noun, lc) => {
+    const g = `g${key}`, fresh = P(0.6), after = P(0.5), no1 = P(0.45) ? pick(V) : null, onlyH = P(0.4), viaChoice = fresh && P(0.6), shut = no1 && (onlyH ? any(not(N('h')), o('neq', N(noun), e(no1))) : o('neq', N(noun), e(no1))), once = P(0.7)
+    if (once) own(g, BOO, false)
+    // 挑的名字只有限制擋得住，條件讀不到（§1.1），所以 fresh 的一律用限制
+    const conds = [...(once ? [not(N(g))] : []), ...(after ? [N('h')] : []), ...(!fresh && shut ? [shut] : [])]
+    op(key, fresh ? [] : [noun], once ? { [g]: L(true) } : {}, conds.length ? all(...conds) : undefined, { creates: lc, ...(fresh ? { choices: [{ noun, fresh: true }] } : { whenExists: 'no' }) })
+    if (fresh && shut) w.cond(key, shut, 'choice', 'ok')
+    // 條件通過、可是沒有名字可以挑：不知道會變成什麼（§1.5），stuck
+    const names = s => V.filter(v => !s[kind][v] && !(shut && v === no1 && (!onlyH || s.h)) && !(fresh && (s.other === v || s.car[v] || s.lot[v])))
+    steps.push(s => (once && s[g]) || (after && !s.h) ? [] : fresh && !names(s).length ? [{ ...s, stuck: true }] : names(s).map(v => ({ ...s, ...(once ? { [g]: true } : {}), [kind]: sortKeys({ ...s[kind], [v]: 'new' }) })))
+    return viaChoice
+  }
+  mk('mkA', 'car', 'id', 'car'); if (!two && P(0.4)) mk('mkB', 'car', 'id', 'car')
+  if (two) { noun('lid', T); life('lot', 'lid'); mk('mkL', 'lot', 'lid', 'lot'); op('tie', ['lid'], { other: N('lid') }, L(false)) }
+  const bad = P(0.7) ? pick(V) : null, free = P(0.5), ev = lifecycleId => ({ lifecycleId, event: 'mark', whenUnavailable: 'no' })
+  const may = (s, v) => v !== bad || (free && s.h)
+  if (!two) { op('mark', ['id'], {}, bad ? (free ? any(N('h'), o('neq', N('id'), e(bad))) : o('neq', N('id'), e(bad))) : undefined, { events: [ev('car')] }); steps.push(s => Object.keys(s.car).filter(v => s.car[v] === 'new' && may(s, v)).map(v => ({ ...s, car: sortKeys({ ...s.car, [v]: 'marked' }) }))) }
+  else { op('mark', ['id', 'lid'], {}, o('neq', N('id'), N('lid')), { events: [ev('car'), ev('lot')] }); steps.push(s => Object.keys(s.car).flatMap(x => Object.keys(s.lot).filter(y => x !== y && s.car[x] === 'new' && s.lot[y] === 'new').map(y => ({ ...s, car: sortKeys({ ...s.car, [x]: 'marked' }), lot: sortKeys({ ...s.lot, [y]: 'marked' }) })))) }
+  const g0 = Object.fromEntries(b.filter(x => x.kind === 'noun' && /^gmk/.test(x.data.key)).map(x => [x.data.key, false])), nodes = explore([{ h: false, other: start, ...g0, car: {}, lot: {} }], s => steps.flatMap(f => f(s))).map(n => n.s)
+  const groups = two ? V.flatMap(x => V.map(y => [x, y])) : V.map(x => [x]), here = (s, [x, y], m) => [s.car[x], ...(two ? [s.lot[y]] : [])].every(q => m ? q === 'marked' : q), alive = groups.filter(g => nodes.some(s => here(s, g))), good = alive.length > 0 && alive.every(g => nodes.some(s => here(s, g, true)))
+  const loose = nodes.some(s => s.stuck)
+  const aim = two ? all(st('car', 'marked'), st('lot', 'marked')) : st('car', 'marked')
+  return { b, forced: askAll(`不會存在的主體${two ? '（一對）' : ''}`, [['每一個都走得到', w.spec({ kind: 'reachability', assert: aim }), good ? 'holds' : 'fails', loose], ['永遠不會', w.spec({ kind: 'invariant', assert: not(aim) }), nodes.some(s => groups.some(g => here(s, g, true))) ? 'fails' : 'holds', loose]]) }
+}
+// 有關的單一名詞和欄位的起始值（D590）：整數還存著時才避開，都拿掉之後就挑得到；識別欄位的刪掉也不行。文字寫出來的有關的值一直避開
+function genStart(seed) {
+  s0 = seed * 7919 + 13; for (let i = 0; i < 5; i++) rnd()
+  const text = P(0.3), T = text ? { type: 'text' } : INT(1), v = text ? 'ab' : '5', lv = text ? lit('text', 'ab') : L(5), O = { ...T, optional: true }, w = writer(), { noun, own, op, spec } = w, steps = [], s1 = { last: false, used: false }
+  noun('i', T); own('last', O, null); own('hit', BOO, false); own('k', INT(0, 2), '0'); op('inc', [], { k: o('add', N('k'), L(1)) }, o('lt', N('k'), L(2)))
+  const at = ri(3), ready = s => s.k >= at; s1.k = 0; steps.push(s => s.k < 2 ? [{ ...s, k: s.k + 1 }] : [])
+  const near = [] // 都和 last 比過，才是有關的
+  if (P(0.7)) { own('m', O, P(0.3) ? v : null); s1.m = w.b.at(-1).data.initial !== null; near.push(all(o('isPresent', N('m')), eq(N('m'), N('last')))) }
+  if (P(0.75)) { own('a', O, v); s1.a = true; near.push(all(o('isPresent', N('a')), eq(N('a'), N('last')))); if (P(0.7)) { const move = 'm' in s1 && P(0.5); op('dropA', [], { ...(move ? { m: N('a') } : {}), a: { absent: true } }, all(o('gte', N('k'), L(at)), o('isPresent', N('a')))); steps.push(s => ready(s) && s.a ? [{ ...s, a: false, ...(move ? { m: true } : {}) }] : []) } }
+  if ('m' in s1 && P(0.7)) { op('dropM', [], { m: { absent: true } }); steps.push(s => [{ ...s, m: false }]) }
+  let key = false
+  if (P(0.5)) { key = P(0.3); own('box', { type: 'list', ...(key ? { identity: 'x' } : {}), fields: { x: T, y: BOO } }, [{ x: v, y: P(0.5) }]); s1.box = true; near.push({ op: 'exists', list: 'box', as: 'r', holds: eq(F('x'), N('last')) }); if (P(0.75)) { op('dropB', [], { box: { edit: { remove: { as: 'r' } } } }); steps.push(s => [{ ...s, box: false }]) } }
+  if (!near.length) { own('a', O, v); s1.a = true; near.push(all(o('isPresent', N('a')), eq(N('a'), N('last')))) }
+  op('tie', [], { hit: L(true) }, all(o('isPresent', N('last')), any(...near)))
+  op('pick', [], { last: N('i') }, not(o('isPresent', N('last'))), { choices: [{ noun: 'i', fresh: true }] })
+  const ok5 = s => !text && !key && !s.m && !s.a && !s.box; steps.push(s => s.last ? [] : [{ ...s, last: ok5(s) ? 'v' : 'x' }])
+  const hit = explore([s1], s => steps.flatMap(f => f(s))).some(n => n.s.last === 'v'), e = all(o('isPresent', N('last')), eq(N('last'), lv))
+  return { b: w.b, forced: askAll(`起始值${text ? '（文字）' : ''}`, [['永遠不是', spec({ kind: 'invariant', assert: not(e) }), hit ? 'fails' : 'holds'], ['走得到', spec({ kind: 'reachability', assert: e }), hit ? 'holds' : 'fails', !text && !hit], ['一開始之後永遠不是', spec({ kind: 'absence', after: not(o('isPresent', N('last'))), never: e }), hit ? 'fails' : 'holds']]) }
+}
 let filled = 0, unfilled = 0
-const GENS = { dec: genDec, style: genStyle, used: genUsed, later: genLater, lead: genLead, clear: genClear, twice: genTwice, born: genBorn, many: genMany, keep: genKeep, lims: genLims, tried: genTried, vals: genVals, refs: genRefs, text: genText, gen, hap: genHap, ids: genIds, nums: genNums, comp: genComp }
+const GENS = { wire: genWire, ask: genAsk, never: genNever, start: genStart, dec: genDec, style: genStyle, used: genUsed, later: genLater, lead: genLead, clear: genClear, twice: genTwice, born: genBorn, many: genMany, keep: genKeep, lims: genLims, tried: genTried, vals: genVals, refs: genRefs, text: genText, gen, hap: genHap, ids: genIds, nums: genNums, comp: genComp }
 const tally = {}, times = [], feats = process.env.FEATS ? new Tally() : null
+// FEATS=1 數寫法，FEATS=2 另外數「拿掉就變」（慢很多）。同一個種子的幾種問法是同一份規格，只算一份
+const countIt = (spec, verdict, seed, r) => feats?.add(spec, 'c', verdict, { group: seed, ...(process.env.FEATS === '2' ? { ask: z => { try { return truth(z, 'c', {}, r).verdict } catch { return 'x' } } } : {}) })
 const wants = {}, easier = {}, forcedStats = {}
 let refs = 0, bad = 0, done = 0, boolEqs = 0, swaps = 0, counted = 0, enums = 0
 const splits = {}, vals = {}, plains = {}
@@ -1115,7 +1344,7 @@ const idStats = { listed: [0, 0], not: [0, 0] }
 const rep = (seed, msg, x) => { bad++; console.log(`種子 ${seed}：${msg}`, JSON.stringify(x)?.slice(0, 700)) }
 for (let i = 0; i < count && Date.now() - t00 < budgetMs; i++) {
   const seed = S + i
-  const { b, timed, kind, ids, want, split, real, how, broken, two, loose, lims, fills, leads, bigger, forced, plainOf, r: own } = (GENS[process.env.GEN] ?? (seed % 23 === 5 ? genStyle : seed % 23 === 17 ? genDec : seed % 19 === 8 ? genUsed : seed % 19 === 14 ? genLater : seed % 17 === 7 ? genLead : seed % 17 === 4 ? genClear : seed % 13 === 6 ? genMany : seed % 13 === 9 ? genKeep : seed % 13 === 11 ? genBorn : seed % 13 === 3 ? genTwice : seed % 11 === 6 ? genLims : seed % 3 === 0 ? genHap : seed % 7 === 5 ? genIds : seed % 7 === 1 ? genNums : seed % 7 === 3 ? genComp : seed % 7 === 2 ? genText : seed % 7 === 4 ? genRefs : gen))(seed)
+  const { b, timed, kind, ids, want, split, real, how, broken, two, loose, lims, fills, leads, bigger, forced, plainOf, r: own } = (GENS[process.env.GEN] ?? (seed % 29 === 14 ? genWire : seed % 29 === 3 ? genAsk : seed % 29 === 9 ? genNever : seed % 29 === 21 ? genStart : seed % 23 === 5 ? genStyle : seed % 23 === 17 ? genDec : seed % 19 === 8 ? genUsed : seed % 19 === 14 ? genLater : seed % 17 === 7 ? genLead : seed % 17 === 4 ? genClear : seed % 13 === 6 ? genMany : seed % 13 === 9 ? genKeep : seed % 13 === 11 ? genBorn : seed % 13 === 3 ? genTwice : seed % 11 === 6 ? genLims : seed % 3 === 0 ? genHap : seed % 7 === 5 ? genIds : seed % 7 === 1 ? genNums : seed % 7 === 3 ? genComp : seed % 7 === 2 ? genText : seed % 7 === 4 ? genRefs : gen))(seed)
   const r1 = { only: 'all', subjects: 1 + (seed % 5 === 0 ? 1 : 0), max: { n: 2 }, min: { n: 0 }, size: seed % 4 === 0 ? { items: 1, log: 2 } : 1, wide: [0, 2], maxStates: 500, maxMs: 4000, maxBytes: 3e8, ...(timed && seed % 2 === 0 ? { tickSeconds: 3600 } : {}), ...own } // 沒有給一格多長的，驗算自己決定
   if (forced) { done++; forced(seed); continue }
   if (want || bigger) { const c = new internals.Shape(b).cone(b.at(-1).data.expression.claims.c); r1.only = { operations: [...c.ops], nouns: [...c.nouns] } } // 無關的數超出上限時不能擋住相關的（§6）
@@ -1127,7 +1356,7 @@ for (let i = 0; i < count && Date.now() - t00 < budgetMs; i++) {
   times.push([performance.now() - t, a.states, seed]); done++
   if (performance.now() - t > 6000) rep(seed, `時間收不住：${Math.round(performance.now() - t)}ms`)
   if (a.complete === false && !['unfinished', 'fails'].includes(a.verdict) && !(kind === 'reachability' && a.verdict === 'holds')) rep(seed, `沒有走完卻說 ${a.verdict}`)
-  feats?.add(b, 'c', a.verdict)
+  countIt(b, a.verdict, seed, { ...r1, runs: undefined, maxMs: 500 })
   tally[`${kind}:${a.verdict}`] = (tally[`${kind}:${a.verdict}`] ?? 0) + 1
   const sure = x => kind === 'reachability' ? x.verdictIfGiven === 'holds' : x.verdictIfGiven === 'fails'
   if (kind === 'reachability' ? a.verdictIfGiven === 'holds' : a.verdictIfGiven === 'fails') { const p = replay(b, 'c', {}, a.cex, { tickSeconds: a.cex.tickSeconds ?? r1.tickSeconds, only: r1.only }); if (!p.ok) rep(seed, `反例重放不過（${kind}）：${p.why}`, a.cex) }
@@ -1142,7 +1371,7 @@ for (let i = 0; i < count && Date.now() - t00 < budgetMs; i++) {
     continue
   }
   // 小的規格另外一步一步列出來（plain.mjs，不用驗算的程式）
-  if ([gen, genHap, genIds, genComp, genBorn, genStyle].some(g => g === GENS[process.env.GEN]) || (!process.env.GEN && want === undefined)) {
+  if ([gen, genHap, genIds, genComp, genWire, genBorn, genStyle].some(g => g === GENS[process.env.GEN]) || (!process.env.GEN && want === undefined)) {
     const p = plain(plainOf ?? b, { size: 1 }), mine = p.skip ? '不比' : p.fails ? 'fails' : p.holds ? 'holds' : '說不出來', k = `${mine}:${a.verdict}`
     plains[k] = (plains[k] ?? 0) + 1
     if (p.fails && p.holds) rep(seed, '列舉的程式自己矛盾')
@@ -1205,7 +1434,7 @@ for (let i = 0; i < count && Date.now() - t00 < budgetMs; i++) {
     const anti = { holds: 'fails', fails: 'holds' }[a.verdict]
     if (anti && vs.includes(anti)) rep(seed, `差一步就翻面：驗算是 ${a.verdict}，多放幾筆另外算是 ${vs}（${kind}）`, [a.reason, own])
   }
-  if (want === 'holds' && a.verdict === 'unfinished' && b.some(x => x.data.type?.type === 'text') && /只試了幾個/.test(a.reason)) { fewText++; continue } // 文字的 want 沒有算 D566，對的規格也可能被擋（§5.1）
+  if (want === 'holds' && a.verdict === 'unfinished' && b.some(x => x.data.type?.type === 'text') && /只試了幾個|值有限的.*多到試不完/.test(a.reason)) { fewText++; continue } // 文字的 want 沒有算 D566、D587 (1)，對的規格也可能被擋（§5.1）
   if (['recoverability', 'absence', 'eventually'].includes(kind) && want === 'holds' && /^碰不到門檻：when、after 一次都沒有|（(when|after|until|、)+ 的比較）/.test(a.reason)) { pre++; continue } // want 沒有算 when、after、until 的門檻，和前提一次都沒有確定成立的（D586 (2)(3)）
   if (['invariant', 'absence'].includes(kind) && want === 'holds' && /擋下來的一步做完，主張就不成立或不知道/.test(a.reason)) { past++; continue } // want 沒有看被擋的那一步做完會怎樣（D584 (1)、D587 (10)）
   if (loose && want === 'holds' && /^上限給得太小/.test(a.reason)) continue // 和另一個會變的數比，這裡沒有算最低要多少
@@ -1269,4 +1498,5 @@ if (Object.keys(easier).length) console.log('差一步就翻面的 [驗算的:�
 if (Object.keys(forcedStats).length) console.log('先用掉再挑 [種類 問法 用掉了沒有:驗算的]', JSON.stringify(forcedStats, null, 1).replace(/\n */g, ' '))
 if (Object.keys(pairs).length) console.log('同一件事兩種問法', JSON.stringify(pairs, null, 1).replace(/\n */g, ' '))
 if (idStats.listed[0] + idStats.not[0]) console.log('編號：有列限定的 [一致或沒查完, 撞號時相反]', JSON.stringify(idStats.listed), '沒有列的', JSON.stringify(idStats.not))
+if (Object.keys(aimed).length) console.log('合成的主張對準了哪一種', JSON.stringify(aimed))
 feats?.print()
