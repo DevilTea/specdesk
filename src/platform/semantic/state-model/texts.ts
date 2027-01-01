@@ -99,6 +99,9 @@ export function planTexts(formats: readonly TextFormat[], written: ReadonlySet<s
 	return { finite, partial: new Set([...open].filter(key => !limited.has(key))), endless, tried: [...tried].sort() }
 }
 
+/** 寫不出值的欄位：說明和追溯。主張讀得到的內容沒有它們（`claim-slice.ts` 的 `STATE_UNREAD_FIELDS`），讀了會讓結果靠沒有算進鍵的東西。 */
+const PROSE: ReadonlySet<string> = new Set(['title', 'definition', 'statement', 'notes', 'rank', 'derivedFrom', 'constrains', 'normalizationNotNeeded', 'decisionTableExample'])
+
 /**
  * 規格裡任何地方寫出來的字，不管和主張、和哪一個名詞有沒有關係：寫死的值、enum 的每一個值、起始值、決策表的格子和輸出。值有限、列不完的文字都要試（D564 (4)）。別的主張裡的不算。
  */
@@ -114,9 +117,9 @@ export function writtenAnywhere(world: ExpressionWorld, claim: RuleClaim, initia
 			return
 		}
 		if (value.type === 'enum' && Array.isArray(value.values)) for (const item of value.values) note(isRecord(item) ? item.value : item)
-		for (const [key, item] of Object.entries(value)) if (key !== 'claims') walk(item)
+		for (const key of Object.keys(value)) if (key !== 'claims') walk(value[key])
 	}
-	for (const { kind, deleted, data } of world.resources) if (!deleted && ['noun', 'rule', 'operation', 'lifecycle'].includes(kind)) walk(data)
+	for (const resource of world.resources) if (!resource.deleted && ['noun', 'rule', 'operation', 'lifecycle'].includes(resource.kind)) for (const field of Object.keys(resource.data)) if (!PROSE.has(field)) walk(resource.data[field])
 	walk(claim)
 	for (const { id, type, deleted } of world.nouns()) if (!deleted) eachScalar(world, type, initial(id), id, (own, value) => void (own?.type === 'text' && note(value)))
 	const outputs = worldOutputs(world)

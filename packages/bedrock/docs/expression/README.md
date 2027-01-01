@@ -135,6 +135,10 @@ evaluate({ attempts: UNKNOWN_VALUE, limit: '3' })
 
 `countExpressionPatternTexts(pattern, { maxLength?, atMost })` 數有幾段文字符合樣式、而且不超過 `maxLength` 個字元：數得出來時是 `bigint`；超過 `atMost` 時不往下數，回 `'more'`；可以一直加長、又沒有 `maxLength` 時是 `'infinite'`；樣式不收，或超過固定的步數（1,000,000）時是 `undefined`。空的文字也算一段，同一段文字有好幾種比對法時只算一次，代理對和換行字元不算。
 
+`shareExpressionTexts(formats, atMost)` 看幾種文字（`{ pattern?, maxLength? }`，`pattern` 沒寫時是一行裡的任何字元）互相重疊成哪幾塊：每一塊是剛好符合其中幾種的文字（`members`），有幾段（`count`，寫法同上），`texts()` 由短到長、不重複地列出來。一段都沒有的和每一種都不符合的不列；樣式不收，或超過固定的步數（1,000,000）時是 `undefined`。
+
+`matchesExpressionPattern(pattern, text)` 回答整段文字符不符合樣式；樣式不收時丟錯。
+
 `EXPRESSION_UNICODE_VERSION` 是 `foldCase` 的 `unicode` 用的 case folding 資料的 Unicode 版本（D500）。資料是 `packages/scripts/generate-case-folding.mjs` 從 Unicode 的 `CaseFolding.txt` 產生的 `case-folding-data.ts`，不用執行環境的 ICU，所以同一份定義在不同版本的 Node 上結果相同；升級時重跑腳本。
 
 ## 數值的正規形式
