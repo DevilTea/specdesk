@@ -67,6 +67,7 @@ export function features(batch, claimKey) {
     }
     if (x.op) {
       put(`運算 ${x.op}`, r)
+      if (CMP.includes(x.op)) { const ts = new Set(x.args.map(y => typeOf(y, al))); if (ts.has('integer') && ts.has('decimal')) put('整數和小數比', r) }
       if (CMP.includes(x.op)) put(`${['eq', 'neq'].includes(x.op) ? 'eq、neq' : 'lt、lte、gt、gte'} 比 ${x.args.map(y => typeOf(y, al)).find(Boolean)}`, r)
       if (x.op === 'add' || x.op === 'sub') put(`add、sub 算 ${[...new Set(x.args.map(y => typeOf(y, al)))].sort().join(' 和 ')}`, r)
       for (const k of ['where', 'holds']) if (x.list !== undefined && x[k]) put(`運算 ${x.op} 有 ${k}`, r)
@@ -74,6 +75,9 @@ export function features(batch, claimKey) {
     const inner = x.list !== undefined ? { ...al, [x.as]: x.list } : al
     for (const k of ['args', 'where', 'holds', 'of', 'condition', 'then', 'else', 'record']) if (x[k] !== undefined && typeof x[k] !== 'string') for (const y of k === 'record' ? Object.values(x[k]) : [x[k]]) expr(y, r, where, inner, d + 1)
   }
+
+  // 運算式（沿 Predicate）讀不讀這一份 Lifecycle 的 member
+  const reaches = (x, key, d = 0) => x !== null && typeof x === 'object' && d < 60 && ((x.state?.lifecycleId === key && x.state.member !== undefined) || (typeof x.predicate === 'string' && reaches(preds[x.predicate], key, d + 1)) || Object.values(x).some(y => reaches(y, key, d + 1)))
 
   // ── 主張 ──
   put(`主張 ${claim.kind}`, true)
@@ -147,6 +151,31 @@ export function features(batch, claimKey) {
     }
   }
 
+  // ── 合成的 Lifecycle：裡面的每一層都看 ──
+  const layers = l => l.kind === 'composition' || l.members ? [l, ...Object.values(l.defs ?? {}).flatMap(layers)] : []
+  for (const l of lcs) {
+    const r = lcOK(l.key), ls = layers(l)
+    if (ls.length > 1) put('合成 巢狀', r)
+    for (const c of ls) {
+      if (Object.values(c.events ?? {}).some(to => to.length > 1)) put('合成 公開事件送到好幾個 member', r)
+      for (const w of c.routes ?? []) for (const to of w.to) put(`合成 routes ${to.optional ? '選填' : '必要'}`, r)
+      if (c.finalMembers) put('合成 finalMembers', r)
+      if (Object.values(c.emits ?? {}).some(e => e.final)) put('合成 做完的 signal', r)
+    }
+    // 操作觸發這一份的事件，條件又讀它的 member：讀的一定是這個操作送不到的（§8.1）
+    if (ls.length) for (const q of ops) if (q.outcomes.some(u => (u.events ?? []).some(e => e.lifecycleId === l.key)) && rules.some(R => (R.anchors ?? []).some(a => a.operationId === q.key && ['condition', 'permission'].includes(a.kind) && reaches(a.predicate === undefined ? R.decisionTable?.inputs?.map(i => has(preds, i) ? { predicate: i } : {}) : { predicate: a.predicate }, l.key)))) put('合成 條件讀操作送不到的 member', r && opOK(q.key))
+  }
+
+  // ── 帶樣式的文字、小數當編號 ──
+  const styled = k => { let t = open(nouns.get(k)?.type), d = 0; while (t?.type === 'ref' && d++ < 20) { const l = open(nouns.get(t.list)?.type); t = open(l?.fields?.[l.identity]) } return t?.type === 'text' && (t.pattern !== undefined || t.maxLength !== undefined) }
+  for (const q of ops) { for (const p of q.params ?? []) if (styled(p)) put('帶樣式的文字 參數', opOK(q.key)); for (const u of q.outcomes) for (const c of u.choices ?? []) if (styled(c.noun)) put(`帶樣式的文字 挑的${c.fresh ? '（fresh）' : ''}`, opOK(q.key)) }
+  for (const k of claim.for ?? []) if (styled(k)) put('帶樣式的文字 for', true)
+  for (const l of lcs) { const k = l.per?.noun ?? l.per?.nounId; if (k !== undefined && styled(k)) put('帶樣式的文字 指出主體', lcOK(l.key)) }
+  for (const [k, n] of nouns) { const t = open(n.type), f = t?.type === 'list' ? open(t.fields?.[t.identity]) : null; if (f?.type === 'text' && (f.pattern !== undefined || f.maxLength !== undefined)) put('帶樣式的文字 識別欄位', nounOK.has(k)) }
+  // 清單之間的 ref：to 是每一份清單的欄位指到哪幾份
+  const to = new Map([...nouns].filter(([, n]) => open(n.type)?.type === 'list').map(([k, n]) => [k, Object.values(open(n.type).fields).map(open).filter(t => t?.type === 'ref').map(t => t.list)]))
+  for (const [k, ls] of to) for (const l of ls) put(l === k ? '清單 指到自己' : to.get(l)?.includes(k) ? '清單 互相指' : '清單 指到另一份', nounOK.has(k) && nounOK.has(l))
+
   // ── Lifecycle ──
   for (const l of lcs) {
     const r = lcOK(l.key)
@@ -197,7 +226,9 @@ const T7 = [...['boolean', 'integer', 'integer min', 'integer max', 'integer min
   ...['invariant', 'reachability', 'absence', 'eventually', 'recoverability', ...PARTS, 'for', 'for 兩個以上', 'for 指出主體'].map(t => `主張 ${t}`), ...['when', 'assert', 'after', 'never'].map(t => `讀狀態（主張 ${t}）`), ...['when', 'assert', 'after', 'never', 'until'].map(t => `happens（主張 ${t}）`), 'happens outcome', 'happens with',
   ...['什麼都不加', 'within', 'outcome', 'within 加 outcome'].map(t => `mustRun ${t}`), 'mustRun each 參數', 'mustRun each 主體']
 // 驗算這邊補好、還沒和引擎比過的（第 1–5 項）
-const NEW = ['eq、neq 比 boolean', '引用另一個 Predicate', '欄位 boolean', '清單 沒有識別欄位', '讀狀態（主張 until）', '讀 member 的狀態（主張 until）', '合成的 Lifecycle', ...['條件', '主張 when', '主張 assert', '主張 after', '主張 never'].map(t => `讀 member 的狀態（${t}）`), ...['pattern', 'maxLength', 'unit'].flatMap(t => [`型別的 ${t}`, `欄位的 ${t}`])]
+const NEW = ['eq、neq 比 boolean', '引用另一個 Predicate', '欄位 boolean', '清單 沒有識別欄位', '讀狀態（主張 until）', '讀 member 的狀態（主張 until）', '合成的 Lifecycle', ...['條件', '主張 when', '主張 assert', '主張 after', '主張 never'].map(t => `讀 member 的狀態（${t}）`), ...['pattern', 'maxLength', 'unit'].flatMap(t => [`型別的 ${t}`, `欄位的 ${t}`]),
+  ...['巢狀', '公開事件送到好幾個 member', 'routes 選填', 'routes 必要', 'finalMembers', '做完的 signal', '條件讀操作送不到的 member'].map(t => `合成 ${t}`), ...['參數', '挑的', '挑的（fresh）', 'for', '指出主體', '識別欄位'].map(t => `帶樣式的文字 ${t}`), ...['指到另一份', '指到自己', '互相指'].map(t => `清單 ${t}`),
+  ...['型別', '可以沒有值', 'initial', 'choices', 'outside fixed', '固定的值', '欄位', 'eq、neq 比', 'lt、lte、gt、gte 比'].map(t => `${t} decimal`), '整數和小數比']
 const BLOCK = { '照 §7 的表': new Set(T7), '加上第 1–5 項': new Set([...T7, ...NEW]) }
 // 每一條主張被哪幾種寫法擋住；only：只被這一種擋住
 export function blocked(rows) {
