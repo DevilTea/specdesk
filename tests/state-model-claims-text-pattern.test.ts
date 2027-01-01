@@ -224,6 +224,7 @@ describe('值有限、列不完：規格裡任何地方寫得出來、放得進�
 	it('一種用不完、一種列不完：重疊的那一塊也試，列成限定', async () => {
 		const space = await at([noun('p', TEXT), noun('last', FOUR, { ...SYSTEM, initial: START }), ...does('put', { last: n('p') }, { params: ['p'] })], { c: reach(not(is('last', START))), d: reach(is('last', '12345')) })
 		expect(space.ask('c')).toMatch(/^holds /u)
+		expect(space.limits('c')).toEqual(['values put.p'])
 		expect(space.ask('d')).toMatch(/^undecided /u)
 	})
 })
