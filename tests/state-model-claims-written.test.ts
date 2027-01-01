@@ -84,7 +84,7 @@ describe('同一題的每一種寫法', () => {
 	})
 
 	it('每個比較各自看過、合起來沒有試到的，一樣不說成立', async () => {
-		const far = all(cmp('gt', n('a'), int(50)), cmp('gt', n('b'), plus('a', 10)), cmp('lt', n('b'), plus('a', 12)), cmp('gt', n('b'), int(90)))
+		const far = all(cmp('gt', n('a'), int(50)), cmp('gt', n('b'), plus(cmp('mul', n('a'), n('a')), 10)), cmp('lt', n('b'), plus(cmp('mul', n('a'), n('a')), 12)), cmp('gt', n('b'), int(90)))
 		const ways: Readonly<Record<string, Written>> = {
 			直接寫: [far, []],
 			Predicate: [{ predicate: 'small' }, [predicate(far)]],

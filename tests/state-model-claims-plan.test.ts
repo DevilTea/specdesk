@@ -76,7 +76,7 @@ describe('每一組各自要碰到門檻（D570 (7)）', () => {
 
 describe('調整清單的順序，原因和位置不變（17 §5.6）', () => {
 	it('操作、結果、Rule 和參數反過來', async () => {
-		const spec = [number('a', 0), number('b', 0), flag('on'), param('p'), param('q'), ...does('inc', { a: plus('a', 2), b: plus('b', 1) }), ...does('go', { on: TRUE }, { params: ['p', 'q'], when: all(cmp('gt', n('p'), int(50)), cmp('gt', n('q'), plus('p', 10))) })]
+		const spec = [number('a', 0), number('b', 0), flag('on'), param('p'), param('q'), ...does('inc', { a: plus('a', 2), b: plus('b', 1) }), ...does('go', { on: TRUE }, { params: ['p', 'q'], when: all(cmp('gt', n('p'), int(50)), cmp('gt', n('q'), plus(cmp('mul', n('p'), n('p')), 10))) })]
 		const claims = { c: invariant(cmp('lte', n('a'), plus('b', 5))), d: invariant(not(yes(n('on')))) }
 		const reversed = spec.map(item => (item as { kind: string }).kind === 'operation' && (item as unknown as { data: Json }).data.params ? { ...item, data: { ...(item as unknown as { data: Json }).data, params: [...(item as unknown as { data: { params: unknown[] } }).data.params].reverse() } } as unknown as SemanticOperation : item)
 		const order = ['noun', 'operation', 'rule']

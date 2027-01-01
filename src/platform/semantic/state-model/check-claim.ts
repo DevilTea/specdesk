@@ -576,7 +576,10 @@ class Search {
 			const thresholds = kind === 'reachability' ? undefined : thresholdsOf(world, facts, relevant, values, evaluator, rows, bounds, this.additions, this.crowd)
 			const view = (state: State): View => ({ moment: single.momentOf(state), given: asked.given })
 			const single = this.systemFor(asked, rows, bounds, stepper, {
-				happened: what => void seen.add(whatKey(what)),
+				happened: (what, label) => {
+					seen.add(whatKey(what))
+					if (label?.kind === 'call' && label.outcome !== undefined) coverage.called(label.operation, label.outcome, new Map([...label.params, ...label.picked]))
+				},
 				capped: (key, side) => void capped.set(key, capped.has(key) && capped.get(key) !== side ? 'both' : side),
 				expanded: (state, key, moves) => {
 					thresholds?.watch(state, key, moves, view)
@@ -676,7 +679,7 @@ class Search {
 		if (counter && missed.length > 0) return ended({ answer: wrap({ rows, states: 0, status: 'undecided', reasons: missedReasons(missed) }), blocked: lists(missed.map(item => item.reason)), spent: false })
 		if (kind !== 'reachability' && !counter) {
 			this.unsure = distinctReasons(unsure)
-			const covered = coverage.missed(() => this.stop() !== undefined)
+			const covered = coverage.missed(() => this.stop() !== undefined, (operation, outcome, given) => (this.selectable(bounds, coverage, visited, new Map([[whatKey({ operation, outcome }), { code: 'threshold_not_reached', operation, outcome }]]), rows, { operation, given })?.length ?? 1) > 0)
 			const chosen = this.neverChosen(bounds, coverage, visited, seen, rows)
 			if (chosen === undefined) return spent('cpu')
 			// 只剩要放大重走的，由 {@link attempt} 決定；有別的原因時一起列。
@@ -789,7 +792,7 @@ class Search {
 
 	/** 只試了幾個值，卻一次都沒有選到、可能選得到的結果，和可能發生的環境事件（17 §5.1「還要看整個結果」〔共識：D566 (5)〕）；時間不夠時是 undefined。 */
 	private neverChosen(bounds: Bounds, coverage: Coverage, visited: ReadonlyMap<string, Readonly<{ state: State; asked: Asked }>>, seen: ReadonlySet<string>, rows: ReadonlyMap<string, number>): readonly Reason[] | undefined {
-		const { world, relevant, facts, conditions, values } = this.on
+		const { relevant, facts } = this.on
 		const wanted = new Map<string, Reason>()
 		for (const { operation, outcomes } of facts.parts) for (const { outcome } of outcomes) {
 			const matters = outcome.kind !== 'failure' || outcome.changes.length > 0 || (outcome.events ?? []).length > 0 || outcome.creates !== undefined
@@ -797,8 +800,14 @@ class Search {
 			if (matters && !seen.has(whatKey(what))) wanted.set(whatKey(what), { code: 'threshold_not_reached', ...what })
 		}
 		for (const { lifecycle, event } of relevant.environment) if (!seen.has(whatKey({ lifecycle, event }))) wanted.set(whatKey({ lifecycle, event }), { code: 'threshold_not_reached', lifecycle, event })
+		return this.selectable(bounds, coverage, visited, wanted, rows)
+	}
+
+	/** `wanted` 裡的結果和環境事件，走過的時刻裡哪幾個可能選到：只試了幾個值的都當成不知道，`known` 這個操作固定成某個值的除外。時間不夠時是 undefined。 */
+	private selectable(bounds: Bounds, coverage: Coverage, visited: ReadonlyMap<string, Readonly<{ state: State; asked: Asked }>>, wanted: ReadonlyMap<string, Reason>, rows: ReadonlyMap<string, number>, known?: Readonly<{ operation: string; given: ReadonlyMap<string, unknown> }>): readonly Reason[] | undefined {
+		const { world, relevant, facts, conditions, values } = this.on
 		if (wanted.size === 0 || visited.size === 0) return []
-		const { masked } = coverage
+		const masked = coverage.masked(known && { operation: known.operation, nouns: new Set(known.given.keys()) })
 		const parts = facts.parts.filter(({ operation, outcomes }) => outcomes.some(({ outcome }) => wanted.has(whatKey({ operation: operation.id, outcome: outcome.id }))))
 		const environment = relevant.environment.filter(item => wanted.has(whatKey(item)))
 		const narrowed: Relevant = { ...relevant, operations: new Map(parts.map(({ operation }) => [operation.id, relevant.operations.get(operation.id)!])), environment }
@@ -808,7 +817,7 @@ class Search {
 		const found = new Map<string, Reason>()
 		const systems = new Map(this.asked.map(asked => [asked, stateSystem({
 			world, relevant: narrowed, values, conditions, crowd: this.crowd, rows, bounds, asked, unread: this.unread, evaluator: masked, stepper: createStepper(world, { nouns: new Set(relevant.nouns.keys()), evaluator: masked }), maxStarts: 0,
-			given: (operation, noun) => this.partial.given({ given: new Set([noun]), operation, at: {} }, noun) ? { values: [UNKNOWN_VALUE], complete: true } : undefined,
+			given: (operation, noun) => known?.operation === operation && known.given.has(noun) ? { values: [known.given.get(noun)], complete: true } : this.partial.given({ given: new Set([noun]), operation, at: {} }, noun) ? { values: [UNKNOWN_VALUE], complete: true } : undefined,
 			observer: { happened: (what) => {
 				const reason = wanted.get(whatKey(what))
 				if (reason) found.set(whatKey(what), reason)

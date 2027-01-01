@@ -13,6 +13,7 @@ import { amountsOf, ARITHMETIC_OPS, comparedParts, exactPlace, fixedValues, give
 import { eachScalar, isDecimal, linkNames, nameKind, relatedPlaces, writtenTexts, type NameLinks } from './links'
 import { boundsOf, difference, isNumeric, largest, less, linearOf, minus, numberOf, order, over, plus, smallest, spanOf, stepOf, times, whole, wholeText, writeNumber, ZERO, type Linear, type NumericType, type Rational } from './numbers'
 import { poolsOf, type Pool } from './pools'
+import { linkedNumbers, oneOf, type Linked, type Relation } from './linked'
 import { limited, wordKind, type Relevant, type SpentKind } from './relevant'
 import { creatorsOf, identifies, ownerOf } from './subjects'
 import { nounPlace, placeKey, visit, type Item, type Place } from './terms'
@@ -108,6 +109,8 @@ export type Values = Readonly<{
 	bounds: Bounds
 	/** 這個比較左邊減右邊，讀到的地方是 `placeKey`；拆不開時是 undefined。 */
 	linear: (comparison: Pick<Comparison, 'args' | 'items' | 'context'>, substitute?: ReadonlyMap<string, Linear>) => Linear | undefined
+	/** 剛好相等的那一組換算得出來，而且都試了（{@link linkedNumbers}）：兩邊都是加減、乘上不會變的數。 */
+	derived: (comparison: Comparison) => boolean
 	/** 和不會變的數比的參數：候選值在每一段都有代表，等於全部試過。 */
 	settled: (operation: string, noun: string) => boolean
 	/** 這裡還不會走的寫法讀到的名詞：文字比先後、比樣式。 */
@@ -261,35 +264,46 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 	}
 	const chain = Math.max(0, ...[...compared.values()].map(item => item.size))
 
-	/** 名詞 → 它的值會存進去的地方的型別上下限，換算成它自己要是多少（`n := q + 5` 的上限是 100 時是 95）。 */
-	const storedEnds = (): ReadonlyMap<string, readonly Rational[]> => {
-		const found = new Map<string, Map<string, Rational>>()
-		const put = (key: string, value: Rational): boolean => {
-			const own = found.get(key) ?? new Map<string, Rational>()
-			found.set(key, own)
-			const text = `${value.top}/${value.bottom}`
-			// 會自己加減的，一直換算下去沒有完：每個地方只留幾個。
-			if (own.has(text) || own.size >= 16) return false
-			own.set(text, value)
-			return true
+	/**
+	 * 每個地方另外要試的數：和它比的數、它的值會存進去的地方的型別上下限（`n := q + 5` 的上限是 100 時是 95），和沿著條件換算過來的（{@link linkedNumbers}）。
+	 */
+	const link = (): Linked => {
+		const seeds = new Map<string, Rational[]>()
+		const seed = (key: string, ...values: readonly Rational[]) => void seeds.set(key, [...seeds.get(key) ?? [], ...values])
+		const relations: Relation[] = []
+		const plainKey = (term: string) => term.split('@')[0]!
+		for (const [key, place] of facts.places) if (isNumeric(place.type)) {
+			for (const end of Object.values(boundsOf(place.type))) if (end) seed(key, end)
+			seed(key, ...valuesAt(initial(place.noun), place.fields).flatMap(value => numberOf(value) ?? []))
 		}
-		for (const [key, place] of facts.places) if (isNumeric(place.type)) for (const end of Object.values(boundsOf(place.type))) if (end) put(key, end)
-		for (let grown = true; grown;) {
-			grown = false
-			for (const [key, sources] of facts.sources) for (const end of [...found.get(key)?.values() ?? []]) for (const source of sources) {
-				const part = storedPart(world, source)
-				for (const { place } of partParents(facts, part, source.context)) grown = put(placeKey(place), end) || grown
-				for (const { value, items } of part.written) for (const branch of branches(value)) {
-					const found = linearOf(branch, leafOf(items, source.context))
-					const [[term, by] = [], ...rest] = [...found?.terms ?? []]
-					if (!found || term === undefined || by === undefined || rest.length > 0) continue
-					grown = put(term.split('@')[0]!, over(plus(end, minus(found.constant)), by)) || grown
-				}
+		for (const comparison of facts.comparisons) for (const { found } of gaps(comparison)) {
+			const terms = [...found.terms].map(([term, by]) => [plainKey(term), by] as const)
+			for (const [key, by] of terms) if (terms.length === 1) seed(key, over(minus(found.constant), by))
+			for (const [key] of terms) if (key.startsWith(OUTPUT)) seed(key, ...outputNumbers(key.slice(OUTPUT.length)))
+			if (terms.length > 1) relations.push({ constant: found.constant, terms })
+		}
+		for (const [key, sources] of facts.sources) if (isNumeric(facts.places.get(key)!.type)) for (const source of sources) {
+			const part = storedPart(world, source)
+			for (const { place } of partParents(facts, part, source.context)) relations.push({ constant: ZERO, terms: [oneOf(key, -1), oneOf(placeKey(place))] })
+			for (const { value, items } of part.written) for (const branch of branches(value)) {
+				const found = linearOf(branch, leafOf(items, source.context))
+				if (found && found.terms.size > 0 && (found.terms.size > 1 || found.constant.top !== 0n || [...found.terms.values()].some(by => order(by, whole(1)) !== 0))) relations.push({ constant: found.constant, terms: [oneOf(key, -1), ...[...found.terms].map(([term, by]) => [plainKey(term), by] as const)] })
 			}
 		}
-		return new Map([...found].map(([key, own]) => [key, [...own.values()]]))
+		return linkedNumbers(relations, seeds, (key) => {
+			const type = (facts.places.get(key) ?? nounPlace(world, key)).type
+			return isNumeric(type) ? stepOf(type) : whole(1)
+		})
 	}
-	let ends: ReadonlyMap<string, readonly Rational[]> | undefined
+	let linkedOnce: Linked | undefined
+	const linked = (): Linked => linkedOnce ??= link()
+
+	const derived: Values['derived'] = (comparison) => {
+		const found = linear(comparison)
+		if (found) return [...found.terms.keys()].every(term => !linked().cut.has(term.split('@')[0]!))
+		const parts = comparison.args.length === 2 ? comparedParts(world, facts, comparison) : []
+		return parts.length > 0 && parts.every(own => own.every(({ places, written, computed }) => (!computed || written.length === 0) && places.every(place => !linked().cut.has(placeKey(place))) && written.every(({ value, items }) => linearOf(value, leafOf(items, comparison.context)) !== undefined)))
+	}
 
 	const numeric = (type: NumericType, noun: string): Domain => {
 		const { min, max } = boundsOf(type)
@@ -316,7 +330,7 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 		}
 		for (const base of bases) for (const shift of shifts) put(plus(base, shift))
 		// 存進去會剛好在型別裡、剛好超出的，也要試（§1.5）。
-		for (const end of [min, max, ...type.type === 'instant' ? [] : (ends ??= storedEnds()).get(noun) ?? []]) if (end) put(end)
+		for (const end of [min, max, ...linked().numbers.get(noun) ?? []]) if (end) put(end)
 		for (const [end, direction] of [[largest([...near.values()]), 1], [smallest([...near.values()]), -1]] as const) for (let by = 1; end && by <= chain; by++) add(plus(end, times(step, whole(by * direction))))
 		const values = [...near].sort(([, left], [, right]) => order(left, right)).map(([text]) => text)
 		return { values, complete: false }
@@ -770,7 +784,7 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 		return complete && !every.includes(UNKNOWN_VALUE) ? every.flatMap(value => spentKey(world.noun(noun)?.type, value) ?? []) : undefined
 	}
 	const tried: Values['tried'] = noun => group(noun) ? !partial.has(noun) : domain(noun).complete
-	return { tried, uncounted, unclear, pool, spentKey, everyKey, apart, soughtPicks, spent, sought, barred, word, clashes, related, fits, domain, group, groups, numbered, written, constant, initial, bounds, linear, settled, unsupported: [...unsupported].sort() }
+	return { derived, tried, uncounted, unclear, pool, spentKey, everyKey, apart, soughtPicks, spent, sought, barred, word, clashes, related, fits, domain, group, groups, numbered, written, constant, initial, bounds, linear, settled, unsupported: [...unsupported].sort() }
 }
 
 const isGiven = (source: Source, place: Place): boolean => source.context.given.has(place.noun) && place.fields.length === 0

@@ -157,7 +157,7 @@ describe('主體從來沒有建立（D570 (8)）', () => {
 		const LOG = noun('log', { type: 'list', fields: [field('x', NUMBER)] }, { initial: [], ...SYSTEM })
 		const spec = [lamp('car'), LOG, flag('moving', false, CAR), make('addCar', {}, [failure('few')]), predicated('condition', 'tmp:many', 'addCar', 'few', cmp('gte', { op: 'count', list: 'log', as: 'r' }, int(100))), ...does('write', { log: { edit: { add: [{ record: { x: int(1) } }] } } }), ...does('move', { moving: TRUE })]
 		expect((await at(spec, { c: never(yes(n('moving'))) })).ask()).toMatch(/^undecided threshold_not_reached\(write done log\)/u)
-		const odd = [lamp('car'), flag('moving', false, CAR), noun('q', NUMBER), noun('p', NUMBER), make('addCar', {}, [failure('no')], ['q', 'p']), predicated('condition', 'tmp:odd', 'addCar', 'no', all(cmp('gt', n('q'), int(50)), cmp('gt', n('p'), plus('q', 10)))), ...does('move', { moving: TRUE })]
+		const odd = [lamp('car'), flag('moving', false, CAR), noun('q', NUMBER), noun('p', NUMBER), make('addCar', {}, [failure('no')], ['q', 'p']), predicated('condition', 'tmp:odd', 'addCar', 'no', all(cmp('gt', n('q'), int(50)), cmp('gt', n('p'), plus(cmp('mul', n('q'), n('q')), 10)))), ...does('move', { moving: TRUE })]
 		expect((await at(odd, { c: never(yes(n('moving'))) })).ask()).toBe('undecided threshold_not_reached(addCar done)')
 	})
 })

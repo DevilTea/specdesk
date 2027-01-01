@@ -93,7 +93,9 @@ describe('沒有試到關鍵的值：沒有查完，說得出是哪個結果', (
 	})
 
 	it('每個比較各自看過，合起來沒有試到', async () => {
-		expect(await ask(go(all(cmp('gt', n('a'), int(50)), cmp('gt', n('b'), plus('a', 10))), ['a', 'b']), off)).toBe('undecided threshold_not_reached(go done)')
+		// 換算得出來的試得到（`state-model-claims-param-gap.test.ts`）；相乘的換算不出來。
+		expect(await ask(go(all(cmp('gt', n('a'), int(50)), cmp('gt', n('b'), plus('a', 10))), ['a', 'b']), off)).toBe('fails go(a=51 b=62):done')
+		expect(await ask(go(all(cmp('gt', n('a'), int(50)), cmp('gt', n('b'), plus(cmp('mul', n('a'), n('a')), 10))), ['a', 'b']), off)).toBe('undecided threshold_not_reached(go done)')
 		expect(await ask(go(all(cmp('gt', n('a'), int(2)), cmp('gt', n('b'), plus('a', 1)), cmp('gt', n('c'), plus('b', 1))), ['a', 'b', 'c']), off)).toMatch(/^fails go|^undecided threshold_not_reached\(go done\)$/u)
 		const closing = [flag('on'), flag('closed'), number('k', 0), param('q'), ...does('close', { k: int(100), closed: TRUE }), ...does('go', { on: TRUE }, { params: ['q'], when: all(yes(n('closed')), cmp('gt', n('q'), plus('k', 10))) })]
 		expect(await ask(closing, off)).toMatch(/^fails close:done go|^undecided threshold_not_reached\(go done\)$/u)
@@ -166,7 +168,7 @@ describe('寫在決策表裡的比較', () => {
 	})
 
 	it('合起來要的那一組沒有試到：指出那個操作的結果', async () => {
-		const spec = [...gate('gap', { gt: '10' }, cmp('sub', n('b'), n('a'))), ...go(all(cmp('gt', n('a'), int(50)), open), ['a', 'b'])]
+		const spec = [...gate('gap', { gt: '10' }, cmp('sub', n('b'), cmp('mul', n('a'), n('a')))), ...go(all(cmp('gt', n('a'), int(50)), open), ['a', 'b'])]
 		expect(await ask(spec, off)).toBe('undecided threshold_not_reached(go done)')
 	})
 

@@ -114,7 +114,8 @@ describe('環境事件', () => {
 
 	it('條件成立才會發生；試過的值沒有一組成立時，說得出是哪個事件', async () => {
 		expect((await at(GUARDED(cmp('gt', n('a'), int(50))), on)).ask()).toBe('fails turnOn')
-		expect((await at(GUARDED(all(cmp('gt', n('a'), int(50)), cmp('gt', n('b'), plus('a', 10)))), on)).ask()).toBe('undecided threshold_not_reached(job turnOn)')
+		expect((await at(GUARDED(all(cmp('gt', n('a'), int(50)), cmp('gt', n('b'), plus('a', 10)))), on)).ask()).toBe('fails turnOn')
+		expect((await at(GUARDED(all(cmp('gt', n('a'), int(50)), cmp('gt', n('b'), plus(cmp('mul', n('a'), n('a')), 10)))), on)).ask()).toBe('undecided threshold_not_reached(job turnOn)')
 	})
 })
 

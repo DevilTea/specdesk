@@ -69,7 +69,8 @@ export type Observer = Readonly<{
 	expanded?: (state: State, key: string, moves: Readonly<{ to: readonly string[]; /** 確定做得到的那幾步。 */ sure: readonly string[]; made: readonly Taken[]; blocked: readonly Blocked[] }>) => void
 	/** 有一步因為這個數（`placeKey`）太大或太小被擋下來。 */
 	capped?: (key: string, side: 'min' | 'max') => void
-	happened?: (what: What) => void
+	/** `label` 是那一次給和挑了什麼；環境事件沒有。 */
+	happened?: (what: What, label?: Label) => void
 }>
 
 /** 一組要問的：主張說的主體叫什麼，和 `for` 的值。 */
@@ -799,11 +800,11 @@ export function stateSystem({ world, relevant, values, stepper, evaluator, condi
 		}
 		for (const parts of operations) for (const { step, to, label, beyond: over } of call(state, parts)) {
 			if (step.kind === 'lost') {
-				if (first && step.outcome !== undefined) observer?.happened?.({ operation: parts.operation.id, outcome: step.outcome })
+				if (first && step.outcome !== undefined) observer?.happened?.({ operation: parts.operation.id, outcome: step.outcome }, label)
 				steps.push({ label, lost: true, doubts: reasonsOf(distinctReasons([...step.doubts, ...step.reasons])) })
 				continue
 			}
-			if (first) observer?.happened?.({ operation: parts.operation.id, outcome: step.outcome })
+			if (first) observer?.happened?.({ operation: parts.operation.id, outcome: step.outcome }, label)
 			if (stops({ operation: parts.operation.id, outcome: step.outcome }, over, to, step.doubts)) continue
 			if (first) done.push({ operation: parts.operation.id, outcome: step.outcome, key: keyOf(to), sure: step.doubts.length === 0 })
 			steps.push(step.doubts.length > 0 ? { label, to, doubts: reasonsOf(step.doubts) } : { label, to })
