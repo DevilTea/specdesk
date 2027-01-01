@@ -118,9 +118,9 @@ export function makeWrong(seed) {
 
 /**
  * 放回去的錯（mutants.mjs）原來的題目抓不到的，補的骨架：重複建立、同一份依序兩個事件、建立時就觸發事件、剛做的事是別人做的、外面決定的值、環境事件的條件。
- * 每一種都推得出確定的答案，做錯時結論會相反。數字、名稱、多餘的操作和主張的寫法隨機。
+ * 除了最後一種（做錯時會把沒有查完說成成立，只看得到「只有引擎有結論」），都推得出確定的答案，做錯時結論會相反。數字、名稱、多餘的操作和主張的寫法隨機。
  */
-export const MISSED = ['重複建立', '依序兩個事件', '建立時觸發事件', '別人做的事', '外面決定的值', '環境事件的條件']
+export const MISSED = ['重複建立', '依序兩個事件', '建立時觸發事件', '別人做的事', '外面決定的值', '環境事件的條件', '值會用完']
 export function makeMissed(seed) {
 	const family = Math.floor(seed / 8) % MISSED.length, r = rng(seed * 23 + 5), one = a => a[r(a.length)], p = x => r(100) < x, w = builder(r), tags = ['補的骨架', MISSED[family]]
 	const int = v => ({ literal: { type: 'integer', value: String(v) } }), F0 = { literal: { type: 'boolean', value: false } }, at = (l, ...s) => ({ state: { lifecycleId: l }, in: s }), did = (operationId, outcome) => ({ happens: { operationId, ...(outcome ? { outcome } : {}) } }), on = yes(n('on')), acc = { per: { noun: 'acc' } }
@@ -161,6 +161,14 @@ export function makeMissed(seed) {
 		w.N('on', B, { initial: false, ...sys }); w.O('enter', [], { cond: isOpen, set: { on: T } })
 		if (p(40)) w.O('leave', [], { cond: not(isOpen), set: { on: F0 } })
 		return say(op('all', on, op('eq', n('cnt'), int(3))), one([on, op('all', on, not(isOpen))]))
+	}
+	if (family === 6) {
+		/* 房間比兩筆多：要放到房間都用過，才看得到挑不到 */
+		const rooms = ['R1', 'R2', 'R3', 'R4', 'R5'].slice(0, 2 + r(4)), R = { type: 'enum', values: rooms }
+		w.N('room', R); w.N('on', B, { initial: false, ...sys }); w.N('rows', { type: 'list', identity: 'id', fields: { id: { noun: 'room' } } }, { initial: [], ...sys })
+		w.O('take', [], { ...(p(40) ? { cond: op('lt', { op: 'count', list: 'rows', as: 'c' }, int(rooms.length - r(2))) } : {}), pick: ['room', true], set: { rows: { edit: { add: [{ record: { id: n('room') } }] } }, ...(p(50) ? { on: T } : {}) } })
+		if (p(40)) w.O('off', [], { set: { on: F0 } })
+		return say(op('all', on, not(on)), one([not(on), op('any', on, not(on))]))
 	}
 	life('car', { s0: { fire: 's1' }, s1: p(50) ? { fire: 's1' } : {} }); w.N('on', B, { initial: false, ...sys })
 	const top = 1 + r(3), ready = one([on, op('gte', n('cnt'), int(top))])
