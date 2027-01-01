@@ -6,7 +6,7 @@ import { loadPlatformConfig, setPlatformConfig } from '../src/platform/config'
 import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
 import { claimInSlice, claimWorld } from '../src/platform/semantic/claim-job'
 import { setClaimExecutor } from '../src/platform/semantic/claim-runner'
-import { answerStateClaim, askedClaim } from '../src/platform/semantic/state-claim'
+import { answerStateClaim, askedClaim, stoppedStateClaim } from '../src/platform/semantic/state-claim'
 import { constructsUsed } from '../src/platform/semantic/state-model/constructs'
 import { relevantTo } from '../src/platform/semantic/state-model/relevant'
 import { getAccountService, resetAccountService } from '../src/server/platform-accounts'
@@ -26,11 +26,14 @@ import { writeCurrentWorkspace } from './support/workspace-layout'
 // 狀態模型的主張走一次真的服務（17 §5.4、§9，計畫 4a (3)）：同一個行程的 HTTP 和 MCP，開放主張的開關只有這裡打開。驗收：
 // (V1) Agent 透過 MCP 寫主張，`validate` 帶 `wait` 看到反例和走法，merge 被擋；改好之後 merge 得了。
 // (V2) 走得到的不合型別是這次造成的、既有的那一筆不是時，merge 只擋前者（D594 (4)）；人在節點的清單裡選得到它，豁免之後 merge 得了。
-// (V3) `recheck`、讀取和交接在 HTTP 和 MCP 給同一份；交接列出受影響的主張。
+// (V3) 讀取和交接在 HTTP 和 MCP 給同一份；交接列出受影響的主張。
+// (V4) 用完 CPU 時間的主張，`recheck` 經 HTTP 和 MCP 都真的再算一次；只帶 `wait` 最多自動再算一次。
 
 vi.mock('../src/platform/semantic/claims-open', () => ({ CLAIMS_OPEN: true }))
 
-const FLOW_MS = 180_000
+const FLOW_MS = 300_000
+/** 寫了這個數的主張一律用完 CPU 時間。 */
+const SLOW = 987_654
 
 describe('claims through the real services (17 §9)', { timeout: FLOW_MS }, () => {
 	let database: TestDatabaseTarget
@@ -40,6 +43,7 @@ describe('claims through the real services (17 §9)', { timeout: FLOW_MS }, () =
 	let agent: Awaited<ReturnType<typeof connectMcp>>
 	let pm: string
 	let base: string
+	let slowRuns = 0
 
 	beforeAll(async () => {
 		database = await createTestDatabase('sqlite')
@@ -52,6 +56,10 @@ describe('claims through the real services (17 §9)', { timeout: FLOW_MS }, () =
 		// 沒有對照過的寫法在產品裡一律沒有查完；這裡全部當成對照過。
 		setClaimExecutor(async (job) => {
 			if (job.subject.kind !== 'stateClaim') return structuredClone(await claimInSlice(structuredClone(job)))
+			if (JSON.stringify(job.subject.content).includes(String(SLOW))) {
+				slowRuns++
+				return stoppedStateClaim('cpu')
+			}
 			const world = claimWorld(structuredClone(job))
 			const claim = askedClaim(job.subject)
 			return structuredClone(answerStateClaim(world, job.subject, { maxTime: 20_000, compared: new Set(constructsUsed(world, relevantTo(world, claim), claim, job.subject.rule).keys()) }))
@@ -156,6 +164,12 @@ describe('claims through the real services (17 §9)', { timeout: FLOW_MS }, () =
 		}
 		await approve(second)
 		expect(await refused(second)).toEqual(['merge.new_contradiction', 'claim.out_of_range_reached'])
+		// 豁免既有的那一筆（在現在的內容上，綁定有效）不會連走得到的那一筆一起豁免。
+		await waive(second, ids['tmp:sell']!, 'effect.result_out_of_range')
+		const waived = ((await ok('GET', `handoff?changeSetId=${second}&scope=${ids['tmp:f']}`)).readiness.advisory as Json[]).filter(item => item.waiver)
+		expect(waived.map(item => item.finding.code)).toEqual(['effect.result_out_of_range'])
+		expect(await refused(second)).toEqual(['merge.new_contradiction', 'claim.out_of_range_reached'])
+		expect(blocking(await ok('GET', `change-sets/${second}/validation?wait=true`))).toEqual([['claim.out_of_range_reached', 3]])
 		expect((await waive(second, ids['tmp:sell']!, 'claim.out_of_range_reached')).reached).toHaveLength(1)
 		expect(blocking(await ok('GET', `change-sets/${second}/validation?wait=true`))).toEqual([])
 		expect(await ok('POST', `change-sets/${second}/merge`, {})).toMatchObject({ changeSet: { state: 'merged' } })
@@ -167,5 +181,23 @@ describe('claims through the real services (17 §9)', { timeout: FLOW_MS }, () =
 		expect(entries.filter(item => item.finding.node === ids['tmp:sell'] && item.kind === 'knownContradiction').map(item => [item.finding.code, item.reached?.path.steps.length])).toEqual([['effect.result_out_of_range', 3]])
 		const materials = await call('get_spec_materials', { at: { branch: 'main' }, scope: ids['tmp:f'] })
 		expect([materials.affectedClaims, materials.readiness]).toEqual([handoff.affectedClaims, handoff.readiness])
+		// 範圍只有主張、沒有賣出這個操作時，準備度不列；主張自己的結果照樣帶走法（D596 (2)）。
+		const alone = await call('get_spec_materials', { at: { branch: 'main' }, scope: ids['tmp:few'], detail: 'full' })
+		expect([...alone.readiness.blocking, ...alone.readiness.advisory].filter((item: Json) => item.finding.node === ids['tmp:sell'])).toEqual([])
+		expect((alone.items as Json[])[0]!.content.claims[0].result.outOfRange.map((item: Json) => [item.operation.key, item.path.steps.length])).toEqual([['sell', 3]])
+
+		// ---- (V4) 用完 CPU 時間的主張
+		const third = (await ok('POST', 'change-sets', { title: '再算一次' })).changeSet.id as string
+		await call('write_semantic_nodes', { changeSetId: third, operations: [{ op: 'create', kind: 'rule', alias: 'tmp:slow', data: { parent: ids['tmp:f'], statement: '要算很久。', expression: claimOf(SLOW) } }] })
+		const waiting = `change-sets/${third}/validation?wait=true`
+		for (let at = 0; at < 2; at++) expect((await ok('GET', waiting)).checks.complete).toBe(true)
+		expect(slowRuns).toBe(2)
+		await ok('GET', waiting)
+		await call('validate_change_set', { changeSetId: third, wait: true })
+		expect(slowRuns).toBe(2)
+		await ok('GET', `${waiting}&recheck=true`)
+		expect(slowRuns).toBe(3)
+		await call('validate_change_set', { changeSetId: third, wait: true, recheck: true })
+		expect(slowRuns).toBe(4)
 	})
 })

@@ -6,9 +6,9 @@ A claim says something about every sequence of operations: "stock is never negat
 
 ## 1. Read in this order
 
-1. **Is there a result?** `checked: false` is not a pass and not a failure. `state` says `queued`, `running` or `unavailable`: call `validate_change_set` with `wait: true` and read again. No `state`, or the reason `over_claim_limit`: this version does not check it.
+1. **Is there a result?** `checked: false` is not a pass and not a failure. `state` says `queued`, `running` or `unavailable`: call `validate_change_set` with `wait: true` and read again. The reason `over_claim_limit`: it is beyond the limit and is not checked. No `state`: this version does not check it, or, in `affectedClaims`, the claim is outside the scope and nobody is checking it. Read its Rule, or call `validate_change_set` with `wait: true`.
 2. **Is it about the right thing?** `about` lists the subjects; `owned` says whose each piece of data is. A wrong `per` gives a wrong answer that looks fine.
-3. **Did it check anything?** With `vacuous` (`subject`, `premise` or `unsure`) the answer proves nothing, even when `level` is `proved`. Find out why the subject is never created, or the condition never happens.
+3. **Did it check anything?** `holds` with `vacuous` (`subject`, `premise` or `unsure`) proves nothing, even when `level` is `proved`. `fails` with `vacuous` is still a real failure, and it can stop the merge: what the claim needs is never created. Find out why the subject is never created, or the condition never happens.
 4. **`outOfRange`**: calls that certainly give a noun a value its type does not allow, each with its path. Any conclusion can carry it. Fix these first, because the claim cannot be settled past such a call.
 5. **`conclusion`**, with the table below.
 
