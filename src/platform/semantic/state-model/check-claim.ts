@@ -102,6 +102,8 @@ const ALONE = 0.3
 const MAX_STARTS = 50_000
 /** `recoverability` 放大找反例，最多多走幾個狀態（D585 (3)）。真實的主張量到的，C2 是 162 個、C3 是 22 個；A4 和 F3 被兩組限定擋住、不會走到這裡，全部一起放大時是 1,874 和 3,580 個。 */
 const MAX_BACK_STATES = 5_000
+/** 要問好幾組時，先每一組走多少個狀態找反例（{@link Search.shallow}）。 */
+const SHALLOW = 200
 /** 加筆數再試最多幾次。 */
 const MAX_TRIES = 40
 
@@ -477,6 +479,36 @@ class Search {
 		return own?.up && own.down ? { rows, bounds: new Map([...bounds, [key, { ...own, min: smallest([...reached, plus(own.min, negated(own.down))])!, max: largest([...reached, plus(own.max, own.up)])! }]]) } : undefined
 	}
 
+	private systemFor(asked: Asked, rows: ReadonlyMap<string, number>, bounds: Bounds, stepper: ReturnType<typeof createStepper>, observer?: Parameters<typeof stateSystem>[0]['observer']): System {
+		const { world, relevant, evaluator, conditions, values } = this.on
+		return stateSystem({
+			world, relevant, values, stepper, evaluator, conditions, crowd: this.crowd, rows, bounds, asked, unread: this.unread, maxStarts: MAX_STARTS,
+			...(claimConditions(this.on.claim.claim).includes('assume') ? { assume: (moment) => {
+				const at = { moment, given: asked.given }
+				const truth = conditions.truth('assume', at, undefined)
+				return truth === 'unknown' ? conditions.reasons('assume', at, undefined) : truth
+			} } : {}),
+			...(observer ? { observer } : {}),
+		})
+	}
+
+	/**
+	 * 先淺後深：每一組都先走一點，有一組找得到反例就不用再查。規格裡寫出來的值很多時，`for` 有很多組、每一組都有很多個「挑過哪幾個」；一組一組走到底，會在輪到有反例的那一組之前就用完預算。
+	 */
+	private shallow(rows: ReadonlyMap<string, number>, bounds: Bounds, stepper: ReturnType<typeof createStepper>): ClaimAnswer | undefined {
+		const { kind } = this.on
+		if (this.asked.length < 2 || (kind !== 'invariant' && kind !== 'absence')) return undefined
+		for (const asked of this.asked) {
+			const single = this.systemFor(asked, rows, bounds, stepper)
+			if (single.starts === 0) continue
+			const result = checkTransitions(createTransitionGraph(single.system, { maxStates: Math.max(1, Math.min(SHALLOW, this.until.states - this.states)), stop: this.stop }), claimFor(this.on, single, asked), { limits: this.bounds.map(reasonText) })
+			if (result.status !== 'fails') continue
+			this.states += result.states
+			return this.settled(single, asked, result)
+		}
+		return undefined
+	}
+
 	/** 走一次。`counter` 是放大之後只找反例：碰不碰得到門檻、值試得夠不夠，前一次已經看過；只再看那幾個比較會不會還是翻不過去。 */
 	private walk(rows: ReadonlyMap<string, number>, bounds: Bounds, counter?: Counter): Walk {
 		const { world, relevant, facts, evaluator, conditions, values, kind } = this.on
@@ -502,43 +534,36 @@ class Search {
 		}).map(([key]) => key).sort()
 		const ended = (attempt: Attempt, again: readonly Missed[] = []): Walk => ({ ...attempt, short: short(), again, stopped: [...stopped.values()] })
 		const spent = (detail: string): Walk => ended({ answer: wrap({ rows, states: 0, status: 'undecided', reasons: [{ code: 'budget', detail }] }), blocked: [], spent: true })
-		const asks = claimConditions(this.on.claim.claim)
 		// 沒有操作建立的一開始就全部都在：除非值全部放進來了，永遠還有沒放進來的。
 		const endless = this.crowd.placed ? this.others.filter(kind => creatorsOf(world, kind).length === 0 && !(this.namesOf(kind)?.complete === true && this.namesOf(kind)!.values.length <= rows.get(kind)!)) : []
 		const unsure: Reason[] = []
 		let assumed = false
+		const quick = counter ? undefined : this.shallow(rows, bounds, stepper)
+		if (quick) return ended({ answer: wrap(quick), blocked: [], spent: false })
 		for (const asked of this.asked) {
 			const spentAll = kind === 'reachability' || counter ? undefined : exhaustionOf(world, facts, relevant, values, rows, this.crowd, endless, (state, noun) => single.exhausted(state, noun))
 			const thresholds = kind === 'reachability' ? undefined : thresholdsOf(world, facts, relevant, values, evaluator, rows, bounds, this.additions, this.crowd)
 			const view = (state: State): View => ({ moment: single.momentOf(state), given: asked.given })
-			const single = stateSystem({
-				world, relevant, values, stepper, evaluator, conditions, crowd: this.crowd, rows, bounds, asked, unread: this.unread, maxStarts: MAX_STARTS,
-				...(asks.includes('assume') ? { assume: (moment) => {
-					const at = { moment, given: asked.given }
-					const truth = conditions.truth('assume', at, undefined)
-					return truth === 'unknown' ? conditions.reasons('assume', at, undefined) : truth
-				} } : {}),
-				observer: {
-					happened: what => void seen.add(whatKey(what)),
-					capped: (key, side) => void capped.set(key, capped.has(key) && capped.get(key) !== side ? 'both' : side),
-					expanded: (state, key, moves) => {
-						thresholds?.watch(state, key, moves, view)
-						spentAll?.watch(state, key, moves)
-						beyond.watch(state, key, moves)
-						premises.watch(state, key, moves)
-						stops ||= mayStop(state) || moves.blocked.some(({ after }) => mayStop(after))
-						if (kind === 'recoverability' && !counter) for (const { reached } of moves.blocked) {
-							const by = JSON.stringify([...reached.keys()].sort())
-							const known = stopped.get(by)
-							stopped.set(by, new Map([...reached].map(([key, found]) => {
-								const all = [...known?.get(key) ?? [], ...found]
-								return [key, all.length === 0 ? [] : [smallest(all)!, largest(all)!]]
-							})))
-						}
-						if (kind === 'reachability' || counter) return
-						for (const moment of single.moments(state)) coverage.watch({ moment, given: asked.given })
-						visited.set(`${this.asked.indexOf(asked)}/${key}`, { state, asked })
-					},
+			const single = this.systemFor(asked, rows, bounds, stepper, {
+				happened: what => void seen.add(whatKey(what)),
+				capped: (key, side) => void capped.set(key, capped.has(key) && capped.get(key) !== side ? 'both' : side),
+				expanded: (state, key, moves) => {
+					thresholds?.watch(state, key, moves, view)
+					spentAll?.watch(state, key, moves)
+					beyond.watch(state, key, moves)
+					premises.watch(state, key, moves)
+					stops ||= mayStop(state) || moves.blocked.some(({ after }) => mayStop(after))
+					if (kind === 'recoverability' && !counter) for (const { reached } of moves.blocked) {
+						const by = JSON.stringify([...reached.keys()].sort())
+						const known = stopped.get(by)
+						stopped.set(by, new Map([...reached].map(([key, found]) => {
+							const all = [...known?.get(key) ?? [], ...found]
+							return [key, all.length === 0 ? [] : [smallest(all)!, largest(all)!]]
+						})))
+					}
+					if (kind === 'reachability' || counter) return
+					for (const moment of single.moments(state)) coverage.watch({ moment, given: asked.given })
+					visited.set(`${this.asked.indexOf(asked)}/${key}`, { state, asked })
 				},
 			})
 			if (single.starts === 0) continue

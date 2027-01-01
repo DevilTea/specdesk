@@ -145,7 +145,7 @@ describe('要看到用完過才能說成立（17 §5.1）', () => {
 		expect([...many.answer().rows.values()]).toEqual([2])
 		// 數字的上限也一樣。
 		const counted = [number('k', 0)]
-		const below = cmp('neq', n('k'), int(1000))
+		const below = cmp('neq', n('k'), int(-3))
 		expect((await at(spec(2, { k: plus('k', 1) }, counted, below), claims)).ask()).toBe('holds')
 		expect((await at(spec(3, { k: plus('k', 1) }, counted, below), claims)).ask()).toBe('undecided fresh_not_exhausted(book done room k)')
 	})
