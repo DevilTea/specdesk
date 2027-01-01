@@ -17,7 +17,7 @@
 // 三值邏輯：true / false / UNK。UNK 也是「不知道」的值。
 
 import { flatten, memberPath, reached, statesIn } from './lifecycle.mjs'
-import { isOdd, oddClaim, oddInitial, oddNoun, oddSpec, oddType, readable } from './known.mjs'
+import { SET_OF, isOdd, kindOf, oddClaim, oddInitial, oddNoun, oddSpec, oddType, readable } from './known.mjs'
 import { HUGE, classes, fits, howMany as countWords, sigOf, textType, words } from './text.mjs'
 
 export const UNK = Object.freeze({ unknown: true })
@@ -917,8 +917,23 @@ class Shape {
       if (x.field !== undefined) return al[x.of] === undefined ? null : one(this.nounType(al[x.of])?.fields?.[x.field])
       return null
     }
+    // 和寫死的集合比的那一邊可能是哪幾種：if 的兩支、公式、加減都往裡面看。沒有值和哪一種都合
+    const kinds = (x, al, d = 0) => {
+      if (d > 50 || x === null || typeof x !== 'object' || x.absent) return []
+      const one = t => { t = this.base(t); return t === undefined ? [] : [t.sig !== undefined ? 'text' : kindOf(t)] }
+      if (x.literal) return [kindOf(x.literal)]
+      if (x.op === 'if') return [x.then, x.else].flatMap(y => kinds(y, al, d + 1))
+      if (x.op === 'add' || x.op === 'sub') return x.args.flatMap(y => kinds(y, al, d + 1))
+      if (x.op === 'count') return ['integer']
+      if (x.op === 'sum') return kinds(x.of, { ...al, [x.as]: x.list }, d + 1)
+      if (x.formula !== undefined) return kinds(this.forms.get(x.formula), {}, d + 1)
+      if (x.noun !== undefined) return one(this.nounType(x.noun))
+      if (x.field !== undefined) return al[x.of] === undefined ? [] : one(this.nounType(al[x.of])?.fields?.[x.field])
+      return x.op || x.predicate !== undefined || x.state || x.happens ? ['boolean'] : []
+    }
+    const fits = (y, al) => { const k = kinds(y.args[0].args[0], al).find(k => y[SET_OF].some(s => s !== k)); if (k !== undefined) why ??= `沒有做的運算：${k} 和 ${y[SET_OF].join('、')} 的集合比` }
     const order = t => { if (NAME[t]) why ??= `${NAME[t]}拿來比先後，還沒有對照過` }
-    const see = (x, al, hide) => this.visit(x, al, (y, a) => { if (isOdd(y)) why ??= y.why; else if (ORDER.includes(y.op)) y.args.forEach(z => order(type(z, a))) }, hide)
+    const see = (x, al, hide) => this.visit(x, al, (y, a) => { if (isOdd(y)) why ??= y.why; else if (y[SET_OF]) fits(y, a); else if (ORDER.includes(y.op)) y.args.forEach(z => order(type(z, a))) }, hide)
     for (const k of CLAIM_PARTS) if (claim[k]) see(claim[k], {})
     for (const k of c.ops) for (const e of this.info.get(k)?.exprs ?? []) if (e.set === undefined || c.nouns.has(e.set)) {
       see(e.x, e.al, e.hide)

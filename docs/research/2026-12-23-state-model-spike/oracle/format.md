@@ -64,7 +64,7 @@
 - `{ state: { lifecycleId, member? }, in: [狀態...] }`。合成的一定要寫 `member`：從根往下到那張狀態圖的路徑，寫成 `"outer.inner"` 或 `["outer", "inner"]`。
 - `{ happens: { operationId, outcome?, with?: { <名詞>: <運算式> } } }`。
 - `{ op, args: [...] }`：`all`、`any`、`not`、`eq`、`neq`、`lt`、`lte`、`gt`、`gte`、`add`、`sub`、`isPresent`。
-- 寫死的集合：`{ op: 'contains', args: [{ literal: { type: 'set', of?: 'text' | 'integer', values: [...] } }, x] }`（沒寫 `of` 是 enum，可以是空的），`{ op: 'in', args: [x, [<固定的值>...]] }`（整數、enum，至少一個；不收文字，11 章 D484）。讀進來時換成一個一個比。`x` 沒有值時求不出值，空的集合也是。
+- 寫死的集合：`{ op: 'contains', args: [{ literal: { type: 'set', of?: 'text' | 'integer', values: [...] } }, x] }`（沒寫 `of` 是 enum，可以是空的），`{ op: 'in', args: [x, [<固定的值>...]] }`（整數、enum，至少一個；不收文字，11 章 D484）。讀進來時換成一個一個比。`x` 沒有值時求不出值，空的集合也是。`x` 和集合的值型別或單位不合（例如文字配整數的集合）是型別錯誤的規格，回沒有查完。
 - `{ op: "if", condition: <運算式>, then: <運算式>, else: <運算式> }`。
 - 對清單逐筆：`{ op: "exists" | "forall" | "count" | "sum", list: "<清單名詞>", as: "<代號>", where?, holds?, of? }`。`exists`、`forall` 用 `holds`（`exists` 省略 `holds` 是有沒有任何一筆），`sum` 用 `of`。
 - 沒有值拿去比較或計算是求不出值；`isPresent` 可以問。期間最大單位是天（`P1D` 是 24 小時）。
