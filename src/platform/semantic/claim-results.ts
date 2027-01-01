@@ -16,7 +16,7 @@ import { stateSubject } from './state-claim-findings'
  *
  * - `checked: true` 一定帶 {@link ClaimResultView}。
  * - `checked: false` 是沒有檢查過。`state` 是還沒有結果：`running`、`queued` 在背景算，`unavailable` 是算過、檢查的程式中途停掉。超過主張數量上限的帶 `result`，結論是沒有查完，原因是
- *   `over_claim_limit`（D593）。兩個都沒有是這個版本還沒有開放檢查主張（17 §9.1）。
+ *   `over_claim_limit`（D593）。兩個都沒有是這個版本還沒有開放檢查主張（17 §9.1），或沒有人在算（交接範圍外的主張，D595 (4)）。
  */
 export type ClaimCheckView =
 	| Readonly<{ checked: true; result: ClaimResultView }>
@@ -60,7 +60,7 @@ export async function claimTargets(index: DerivedIndex, ruleId: string, gate: Cl
 	})
 }
 
-/** 會被這幾個操作影響的主張（17 §6「哪些算相關」），不論寫在哪一條 Rule；沒有開放時是空的。`inScope` 以外的 Rule 的不等（D499：範圍外的主張有沒有結果都不擋交接），現在沒有結果的照實寫。 */
+/** 會被這幾個操作影響的主張（17 §6「哪些算相關」），不論寫在哪一條 Rule；沒有開放時是空的。`inScope` 以外的 Rule 的不等（D499：範圍外的主張有沒有結果都不擋交接），現在沒有結果的照實寫：真的在算的才有 `state`（D595 (4)）。 */
 export async function claimsAffectedBy(index: DerivedIndex, operations: ReadonlySet<string>, gate: ClaimGate, inScope: ReadonlySet<string>): Promise<readonly AffectedClaim[]> {
 	const world = indexWorld(index)
 	const found: AffectedClaim[] = []
@@ -105,7 +105,9 @@ export async function ruleClaimResults(index: DerivedIndex, ruleId: string, gate
 		if (look === 'skipped') return { checked: false, result: { conclusion: 'undecided', reasons: [{ code: 'over_claim_limit', limit: activeClaimLimit() }] } }
 		if (withoutResult(look)) {
 			const status = claimStatus(world, subject)?.status.state
-			return { checked: false, ...(status === 'running' || status === 'queued' || status === 'unavailable' ? { state: status } : { state: 'queued' }) }
+			if (status === 'running' || status === 'queued' || status === 'unavailable') return { checked: false, state: status }
+			// 閘門記下來的會有人去算；範圍外的沒有人算，不能寫成在排隊。
+			return look === 'outside' ? NOT_CHECKED : { checked: false, state: 'queued' }
 		}
 		return { checked: true, result: claimResultView(world, claim, readStateClaim(await runClaim(world, subject)), errors.of(ruleId, claim.id)) }
 	}

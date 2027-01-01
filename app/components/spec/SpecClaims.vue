@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import type { RouteLocationRaw } from 'vue-router'
 import SpecClaimPath from './SpecClaimPath.vue'
+import SpecReached from './SpecReached.vue'
 import { computed, useI18n } from '#imports'
 import type { SemanticNodeSourceView } from '../../../src/server/projects/semantic-views'
 import { claimText } from '../../utils/spec-claims'
 
 /**
- * Rule 的主張（17 §2、§9.4〔共識：D563〕）：每一條用句子寫出說的是什麼，條件是由結構產生的文字（和公式、性質相同）。每一條接著寫檢查的結論、說的是誰和每一份資料屬於誰、每一項限定、沒有查完的原因，和一步一步的走法
+ * Rule 的主張（17 §2、§9.4〔共識：D563〕）：每一條用句子寫出說的是什麼，條件是由結構產生的文字（和公式、性質相同）。每一條接著寫檢查的結論、說的是誰和每一份資料屬於誰、每一項限定、沒有查完的原因，一步一步的走法，和檢查時走到的不合規定的值
  * （`utils/spec-claims.ts`）。閱讀模式不顯示檢查結果（D435 (4)）。
  */
 const props = defineProps<{
@@ -133,6 +134,7 @@ const conditionText = (kind: string, field: string): string => {
           :path="text.path"
           :open="text.tone === 'error'"
         />
+        <SpecReached :items="claim.result.outOfRange" />
       </div>
     </li>
   </ul>

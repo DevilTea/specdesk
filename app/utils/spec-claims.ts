@@ -1,9 +1,10 @@
+import type { OutOfRangeView } from '../../src/platform/semantic/claim-evidence'
 import type { SemanticNodeSourceView } from '../../src/server/projects/semantic-views'
 import { transportValueText } from './spec-structured'
 
 /**
  * 狀態模型的主張怎麼用句子寫出來（17 §5.3、§5.6、§9.4〔共識：D563〕）：結論、說的是誰、每一項限定、沒有查完的原因，和一步一步的走法。伺服器給代碼、名稱和值
- * （`src/platform/semantic/claim-evidence.ts`），這裡只照介面語言寫成不寫程式的人看得懂的句子，不判斷。認不得的代碼照寫，不漏掉。
+ * （`src/platform/semantic/claim-evidence.ts`），這裡只照介面語言寫成不寫程式的人看得懂的句子，不判斷。認不得的代碼和細節照寫，不漏掉。
  */
 export type Claim = NonNullable<SemanticNodeSourceView['claims']>[number]
 type Result = NonNullable<Extract<Claim, { checked: false }>['result']>
@@ -32,10 +33,14 @@ export type ClaimText = Readonly<{
 	path?: ClaimPathText
 	/** 走法上面的標題。 */
 	pathTitle?: string
+	/** 檢查時走到的不合規定的值，和怎麼走到。 */
+	reached: readonly ReachedText[]
 }>
+/** 一筆走到的不合規定的值；診斷上附的也用它。沒有給走法時沒有 `path`。 */
+export type ReachedText = Readonly<{ title: string; path?: ClaimPathText }>
 
-export function claimText(claim: Claim, copy: ClaimCopy): ClaimText {
-	const { t, has } = copy
+/** 名稱、值、原因和走法怎麼寫。 */
+function wording({ t, has }: ClaimCopy) {
 	const say = (key: string, named?: Readonly<Record<string, unknown>>) => t(`spec.claims.${key}`, named)
 	const join = (items: readonly string[]) => items.join(say('separator'))
 	const quoted = (name: string) => say('quoted', { name })
@@ -57,10 +62,19 @@ export function claimText(claim: Claim, copy: ClaimCopy): ClaimText {
 
 	const limit = (item: Limit): string => {
 		const kind = item.kind === 'values' && item.operation ? 'valuesIn' : item.kind
-		const known = has(`spec.claims.limit.${kind}`)
-		return say(`limit.${known ? kind : 'other'}`, {
-			kind: item.kind,
-			noun: names([...item.noun ? [item.noun] : [], ...item.nouns ?? []]),
+		const nouns = [...item.noun ? [item.noun] : [], ...item.nouns ?? []]
+		if (!has(`spec.claims.limit.${kind}`)) {
+			return say('limit.other', {
+				kind: item.kind,
+				details: join([
+					...[...nouns, ...item.subject ? [item.subject] : [], ...item.operation ? [item.operation] : []].map(one => quoted(label(one))),
+					...item.most === undefined ? [] : [say('extra.most', { most: item.most })],
+					...item.value === undefined ? [] : [say('extra.value', { value: value({ value: item.value }) })],
+				]),
+			}).trim()
+		}
+		return say(`limit.${kind}`, {
+			noun: names(nouns),
 			subject: item.subject ? quoted(label(item.subject)) : '',
 			operation: item.operation ? quoted(label(item.operation)) : '',
 			most: item.most ?? '',
@@ -74,10 +88,19 @@ export function claimText(claim: Claim, copy: ClaimCopy): ClaimText {
 		...[...item.nouns ?? [], ...item.lifecycles ?? [], ...item.event ? [item.event] : [], ...item.node ? [item.node] : [], ...item.predicate ? [item.predicate] : []].map(one => quoted(label(one))),
 		...item.errors ?? [],
 	])
+	/** 句子裡沒有寫到的細節附在後面，兩筆不同的原因才分得開。 */
 	const reason = (item: Reason): string => {
-		const detailed = item.detail === undefined ? undefined : `reason.${item.code}__${item.detail}`
-		const key = detailed && has(`spec.claims.${detailed}`) ? detailed : has(`spec.claims.reason.${item.code}`) ? `reason.${item.code}` : 'reason.other'
-		const text = say(key, { code: item.code, limit: item.limit ?? '' })
+		const detailed = item.detail !== undefined && has(`spec.claims.reason.${item.code}__${item.detail}`)
+		const key = detailed ? `reason.${item.code}__${item.detail}` : has(`spec.claims.reason.${item.code}`) ? `reason.${item.code}` : 'reason.other'
+		const details = [
+			...item.detail === undefined || detailed ? [] : [item.detail],
+			...item.comparison === undefined ? [] : [say('extra.comparison', { comparison: item.comparison })],
+			...item.rule === undefined ? [] : [say('extra.rule', { rule: item.rule })],
+			...item.table ? [say('extra.table', { table: item.table.key })] : [],
+			...item.effects?.length ? [say('extra.effects', { effects: join(item.effects) })] : [],
+		]
+		const sentence = say(key, { code: item.code, limit: item.limit ?? '' })
+		const text = details.length > 0 ? say('reasonDetail', { reason: sentence, details: join(details) }) : sentence
 		const at = where(item)
 		return at === '' ? text : say('reasonAt', { reason: text, where: at })
 	}
@@ -117,9 +140,25 @@ export function claimText(claim: Claim, copy: ClaimCopy): ClaimText {
 		steps: found.steps.map((item, index) => step(item, index, found.watchedFrom)),
 		end,
 	})
+	const reached = (item: OutOfRangeView): ReachedText => {
+		const noun = quoted(label(item.noun))
+		return { title: say('outOfRange.title', { operation: label(item.operation), outcome: label(item.outcome), noun }), ...(item.path ? { path: path(item.path, say('outOfRange.end', { noun })) } : {}) }
+	}
+	return { say, quoted, label, names, pairs, limit, reason, path, reached }
+}
 
+/** 診斷附的走到的不合規定的值（17 §9.2），和主張上的同一種句子。 */
+export function reachedText(items: readonly OutOfRangeView[], copy: ClaimCopy): readonly ReachedText[] {
+	return items.map(wording(copy).reached)
+}
+
+/** 一筆診斷附的走法；大部分的診斷沒有。 */
+export const reachedOf = (finding: object): readonly OutOfRangeView[] => 'reached' in finding && finding.reached ? [finding.reached as OutOfRangeView] : []
+
+export function claimText(claim: Claim, copy: ClaimCopy): ClaimText {
+	const { say, quoted, label, names, pairs, limit, reason, path, reached } = wording(copy)
 	const { result } = claim
-	if (!result) return { conclusion: 'state' in claim && claim.state !== undefined ? say(`state.${claim.state}`) : say('unchecked'), tone: 'neutral', scope: [], notes: [], limits: [], reasons: [] }
+	if (!result) return { conclusion: 'state' in claim && claim.state !== undefined ? say(`state.${claim.state}`) : say('unchecked'), tone: 'neutral', scope: [], notes: [], limits: [], reasons: [], reached: [] }
 	const shown = result.path ?? result.possiblePath
 	const scope = result.about === undefined
 		? []
@@ -127,7 +166,7 @@ export function claimText(claim: Claim, copy: ClaimCopy): ClaimText {
 				result.about.length === 0 ? say('about.system') : say('about.each', { subjects: names(result.about) }),
 				...(result.owned ?? []).map(item => item.subject ? say('owned.each', { subject: quoted(label(item.subject)), nouns: names(item.nouns) }) : say('owned.system', { nouns: names(item.nouns) })),
 			]
-	const verdict = claim.checked ? result.conclusion === 'holds' ? result.vacuous ? 'empty' : result.level ?? 'bounded' : result.conclusion : 'overLimit'
+	const verdict = claim.checked ? result.conclusion === 'holds' ? result.vacuous ? result.vacuous === 'unsure' ? 'unsure' : 'empty' : result.level ?? 'bounded' : result.conclusion : 'overLimit'
 	return {
 		conclusion: say(`conclusion.${verdict}`),
 		tone: verdict === 'proved' || verdict === 'bounded' ? 'success' : verdict === 'fails' ? 'error' : 'warning',
@@ -135,9 +174,11 @@ export function claimText(claim: Claim, copy: ClaimCopy): ClaimText {
 		notes: [
 			...result.vacuous ? [say(`vacuous.${result.vacuous}`)] : [],
 			...result.excluded?.length ? [say('excluded', { values: result.excluded.map(pairs).join(say('group')) })] : [],
+			...result.outOfRange?.length ? [say('outOfRange.note')] : [],
 		],
 		limits: (result.limits ?? []).map(limit),
 		reasons: (result.reasons ?? []).map(reason),
+		reached: (result.outOfRange ?? []).map(reached),
 		...(shown
 			? {
 					path: path(shown, say(result.conclusion === 'holds' ? 'path.reached' : result.conclusion === 'fails' ? 'path.broken' : 'path.maybe')),

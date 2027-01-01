@@ -30,7 +30,7 @@ import { claimsWorkspace, cmp, effect, failure, FEATURE, int, type Json, lamp, n
 // (E1) 成立分得出證明和限定大小，列出每一項限定；說的是誰、每一份資料屬於誰照 `per` 寫出來。
 // (E2) 反例一步一步寫：誰做的、帶入什麼、結果、哪些值和狀態從什麼變成什麼、建立了什麼；名稱和傳輸值，不露出 ID 衍生的名稱。
 // (E3) 沒有查完的每一個原因都有代碼和名稱；沒有結果的、超過上限的、還沒有開放的分得出來，都不是 `checked: true`。
-// (E4) 走狀態的那一邊之後多給的欄位和限定，認不得也不會漏掉。
+// (E4) 走狀態的那一邊之後多給的欄位和限定，認不得也不會漏掉；格式不對的丟錯。
 
 vi.setConfig({ testTimeout: 60_000 })
 const cleanup: string[] = []
@@ -176,11 +176,31 @@ it('認不得的限定照樣列出來，不問的主體寫出名字（E4）', as
 	const index = await stateIndex(space)
 	const world = indexWorld(index)
 	const [claim] = ruleClaims(world.rule(space.ids['tmp:claims']!)!.data.expression)
-	const answer = { rows: new Map(), states: 1, status: 'holds', limits: [{ kind: 'later', noun: space.ids['tmp:a'] }, { kind: 'names_apart', nouns: [space.ids['tmp:a'], space.ids['tmp:acc']] }], excluded: [new Map([[space.ids['tmp:acc'], 'ab']])] } as unknown as StateClaimAnswer
+	const answer = { rows: new Map(), states: 1, status: 'holds', limits: [{ kind: 'later', noun: space.ids['tmp:a'], subject: space.ids['tmp:acc'], operation: space.ids['tmp:register'], most: 3, value: '2' }, { kind: 'later', place: space.ids['tmp:x'] }, { kind: 'names_apart', nouns: [space.ids['tmp:a'], space.ids['tmp:acc']] }], excluded: [new Map([[space.ids['tmp:acc'], 'ab']])] } as unknown as StateClaimAnswer
 	const found = claimResultView(world, claim!, answer, new Map())
-	expect([found.level, found.limits?.map(item => [item.kind, item.noun?.key, keys(item.nouns)]), found.excluded?.map(given)]).toEqual(['bounded', [['later', 'a', undefined], ['names_apart', undefined, ['a', 'acc']]], ['acc="ab"']])
+	expect([found.level, found.limits?.map(item => [item.kind, item.noun?.key, keys(item.nouns), item.subject?.key, item.operation?.key, item.most, item.value]), found.excluded?.map(given)]).toEqual(['bounded', [['later', 'a', undefined, 'acc', 'register', 3, '2'], ['later', 'x', undefined, undefined, undefined, undefined, undefined], ['names_apart', undefined, ['a', 'acc'], undefined, undefined, undefined, undefined]], ['acc="ab"']])
+	// 沒有的是還沒有給；格式不對的不能當成沒有。
+	expect(claimResultView(world, claim!, { ...answer, excluded: undefined } as unknown as StateClaimAnswer, new Map())).not.toHaveProperty('excluded')
+	for (const excluded of ['ab', [{ [space.ids['tmp:acc']!]: 'ab' }], { 0: new Map() }]) expect(() => claimResultView(world, claim!, { ...answer, excluded } as unknown as StateClaimAnswer, new Map())).toThrow(TypeError)
 	const unsure = claimResultView(world, claim!, { rows: new Map(), states: 0, status: 'undecided', reasons: [{ code: 'budget', detail: 'cpu' }], possible: { start: { exists: new Map(), nouns: new Map([[space.ids['tmp:a']!, UNKNOWN_VALUE]]), lifecycles: new Map(), others: new Map(), picked: [], happened: undefined }, steps: [], asked: { names: new Map(), given: new Map() } } }, new Map())
 	expect([unsure.reasons, lines(unsure.possiblePath!)]).toEqual([[{ code: 'budget', detail: 'cpu' }], ['start a=null?']])
+})
+
+it('確定走得到的不合型別帶走法，不論結論是哪一種（E7）', async () => {
+	const space = await workspace([number('a', 0), ...does('add', { a: plus('a', 1) })], { c: atMost('a', 2) })
+	const world = indexWorld(await stateIndex(space))
+	const [claim] = ruleClaims(world.rule(space.ids['tmp:claims']!)!.data.expression)
+	const [add, a] = [space.ids['tmp:add']!, space.ids['tmp:a']!]
+	const done = world.operation(add)!.outcomes[0]!.id
+	const asked = { names: new Map(), given: new Map() }
+	const start = { exists: new Map(), nouns: new Map([[a, '0']]), lifecycles: new Map(), others: new Map(), picked: [], happened: undefined }
+	const trace = { start, steps: [{ label: { kind: 'call', operation: add, outcome: done, params: new Map(), picked: new Map() } }], asked }
+	for (const answer of [{ status: 'holds', limits: [] }, { status: 'fails' }, { status: 'undecided', reasons: [{ code: 'value_out_of_type' }] }]) {
+		const read = (outOfRange?: unknown) => claimResultView(world, claim!, { rows: new Map(), states: 1, ...answer, ...(outOfRange ? { outOfRange } : {}) } as unknown as StateClaimAnswer, new Map())
+		expect(read([{ operation: add, outcome: done, noun: a, trace }]).outOfRange?.map(item => [item.operation.key, item.outcome.key, item.noun.key, lines(item.path!)])).toEqual([['add', 'done', 'a', ['start a="0"', 'add():done']]])
+		expect(read([{ operation: add, outcome: done, noun: a }]).outOfRange?.map(item => Object.keys(item))).toEqual([['operation', 'outcome', 'noun']])
+		expect(read()).not.toHaveProperty('outOfRange')
+	}
 })
 
 describe('覆蓋和交接', () => {
@@ -219,10 +239,17 @@ describe('覆蓋和交接', () => {
 		const context = await buildHandoffContext({ index, policy: PRODUCT_IMPACT_POLICY, source: { branch: 'main' }, scope: space.ids['tmp:addEffect']!, gitCommit: 'c', threads: async () => [] })
 		expect(context.affectedClaims?.map(item => [item.key, item.rule, item.operations, item.conclusion]).sort()).toEqual(['empty', 'fails', 'proved'].map(key => [key, space.ids['tmp:claims'], [space.ids['tmp:add']], key === 'fails' ? 'fails' : 'holds']))
 		expect(context.affectedClaims!.every(item => !('path' in item))).toBe(true)
-		// 範圍外的主張還沒有結果時不擋交接（D499），照實寫。
+		// 範圍外的主張還沒有結果時不擋交接（D499）；沒有人在算，不寫在排隊（D595 (4)）。
 		const fresh = await openedWith()
 		const gate = claimGate('now')
 		const early = await buildHandoffContext({ index: fresh.index, gate, policy: PRODUCT_IMPACT_POLICY, source: { branch: 'main' }, scope: fresh.space.ids['tmp:addEffect']!, gitCommit: 'c', threads: async () => [] })
-		expect([early.affectedClaims?.map(item => [item.checked, item.state]), gate.open.filter(item => item.subject.kind === 'stateClaim').length]).toEqual([[1, 2, 3].map(() => [false, 'queued']), 0])
+		expect([early.affectedClaims?.map(item => [item.checked, item.state]), gate.open.filter(item => item.subject.kind === 'stateClaim').length]).toEqual([[1, 2, 3].map(() => [false, undefined]), 0])
+		// 別的地方正在算的才寫算到哪裡。
+		setClaimExecutor(() => new Promise(() => {}))
+		const asked = claimGate('now')
+		await ruleClaimResults(fresh.index, fresh.space.ids['tmp:claims']!, asked)
+		await requestClaims('elsewhere', asked.open)
+		const busy = await buildHandoffContext({ index: fresh.index, gate: claimGate('now'), policy: PRODUCT_IMPACT_POLICY, source: { branch: 'main' }, scope: fresh.space.ids['tmp:addEffect']!, gitCommit: 'c', threads: async () => [] })
+		expect(busy.affectedClaims?.map(item => [item.checked, item.state === 'running' || item.state === 'queued'])).toEqual([1, 2, 3].map(() => [false, true]))
 	})
 })

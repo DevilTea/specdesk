@@ -2328,7 +2328,8 @@
           "whereAnchor": "An anchor of the Rule",
           "whereNode": "The whole node",
           "wherePath": "At {path}",
-          "count": "{n} finding at this place | {n} findings at this place"
+          "count": "{n} finding at this place | {n} findings at this place",
+          "reached": "The check really reached it"
         },
         "refusal": {
           "title": "The Decision was not recorded",
@@ -2851,6 +2852,7 @@
         "proved": "Holds (proved)",
         "bounded": "Holds, only within the limits below",
         "empty": "Checks nothing",
+        "unsure": "May check nothing",
         "fails": "Does not hold",
         "undecided": "Not finished",
         "overLimit": "Not checked"
@@ -2885,12 +2887,21 @@
         "setting": "With the current setting: {noun} is {value}",
         "start": "The first value of {noun} is not written, and only some were tried",
         "names_apart": "IDs of different kinds are taken to never be equal: {noun}",
-        "other": "Another limit ({kind}) {noun}"
+        "other": "Another limit ({kind}) {details}"
+      },
+      "extra": {
+        "most": "at most {most}",
+        "value": "value {value}",
+        "comparison": "comparison {comparison}",
+        "rule": "Rule {rule}",
+        "table": "decision table {table}",
+        "effects": "effects in Rule {effects}"
       },
       "where": {
         "outcome": "the outcome “{outcome}” of “{operation}”"
       },
       "reasonAt": "{reason}: {where}",
+      "reasonDetail": "{reason} ({details})",
       "reason": {
         "spec_invalid": "The Spec it depends on has errors; fix them first",
         "construct_not_compared": "It uses something this version does not check yet",
@@ -2946,6 +2957,11 @@
         "changed": "{name}: {before} → {after}",
         "member": "{lifecycle} ({member})",
         "other": "For another one, {change}"
+      },
+      "outOfRange": {
+        "note": "The check reached a value that is not allowed.",
+        "title": "The outcome “{outcome}” of “{operation}” gives {noun} a value that is not allowed",
+        "end": "After this step, the value of {noun} is not allowed"
       }
     },
     "effects": {

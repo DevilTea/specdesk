@@ -241,6 +241,7 @@ describe('Impact 和 digest', () => {
 			operation('add', [failure('full'), outcome('done', { changes: ['a'] })]), effect('tmp:set', 'add', 'done', { a: cmp('add', { noun: 'a' }, int(1)) }),
 			rule('tmp:check', { expression: { predicates: { room: { predicate: cmp('lt', { noun: 'a' }, { noun: 'limit' }) } } }, anchors: [{ operationId: 'add', kind: 'condition', outcome: 'full', predicate: 'room' }] }),
 			operation('bump', [outcome('done', { changes: ['b'] })]), effect('tmp:setB', 'bump', 'done', { b: int(0) }),
+			operation('reset', [outcome('done', { changes: ['a'] })]),
 			rule('tmp:c', { expression: { claims: { c: { kind: 'invariant', assert: cmp('lte', { noun: 'a' }, int(2)) } } } }),
 		])
 		const claimAfter = async (kind: string, alias: string, change: (before: Json) => Json) => {
@@ -259,6 +260,8 @@ describe('Impact 和 digest', () => {
 		expect(await claimAfter('rule', 'tmp:set', before => ({ ...before, expression: { effects: [{ ...(before.expression as { effects: Json[] }).effects[0], set: { a: cmp('add', { noun: 'a' }, int(2)) } }] } }))).toEqual(indirect)
 		expect(await claimAfter('rule', 'tmp:set', before => ({ ...before, statement: '別的說明' }))).toBeUndefined()
 		expect(await claimAfter('operation', 'tmp:bump', before => ({ ...before, outcomes: [...before.outcomes as Json[], failure('other')] }))).toBeUndefined()
+		// 改完之後和主張無關的，改之前有關也算：拿掉會改它的操作。
+		expect(await claimAfter('operation', 'tmp:reset', before => ({ ...before, outcomes: (before.outcomes as Json[]).map(item => ({ ...item, changes: [] })) }))).toEqual(indirect)
 		expect((await claimAfter('noun', 'tmp:a', before => ({ ...before, initial: '1' })))?.[0]).toBe(false)
 	})
 

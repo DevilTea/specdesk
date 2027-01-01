@@ -48,4 +48,11 @@ describe('the known contradictions a waiver can name on a node (Issue #264; 11 ย
 		const found = [diagnostic({ code: 'decision_table.contradiction', path: '/decisionTable/rules/2', message: 'one' }), diagnostic({ code: 'decision_table.contradiction', path: '/decisionTable/rules/2', message: 'two' })]
 		expect(nodeContradictions(found, 's1', stable)).toEqual([{ code: 'decision_table.contradiction', path: '/decisionTable/rules/2', message: 'one', count: 2 }])
 	})
+
+	it('keeps every way the check reached a value that is not allowed, so whoever waives it sees that it is reachable (17 ยง9.2)', () => {
+		const at = { code: 'effect.result_out_of_range', path: '/outcomes/0' }
+		const reached = (key: string) => ({ operation: { id: 'o', key: 'sell' }, outcome: { id: 'd', key: 'done' }, noun: { id: key, key } })
+		const found = [{ ...diagnostic(at), reached: reached('stock') }, diagnostic(at), { ...diagnostic(at), reached: reached('held') }]
+		expect(nodeContradictions(found, 's1', stable)).toEqual([{ ...at, message: 'first', count: 3, reached: [reached('stock'), reached('held')] }])
+	})
 })

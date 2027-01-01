@@ -9,7 +9,7 @@ import { valueBack } from './expression-compile'
 import type { ExpressionWorld } from './expression-world'
 import { INITIAL_FIELD } from './noun-state'
 import { fieldValueType, type StoredFieldType, type StoredNounType } from './noun-type'
-import type { StateClaimAnswer } from './state-claim'
+import type { OutOfRange, StateClaimAnswer } from './state-claim'
 import type { Limit, Trace } from './state-model/check-claim'
 import { reachOf } from './state-model/moment'
 import type { Reason } from './state-model/reasons'
@@ -23,7 +23,7 @@ import type { Label, State } from './state-model/system'
  *
  * - **說的是誰、靠哪些宣告**（§5.3）：{@link ClaimResultView.about} 和 {@link ClaimResultView.owned}。寫錯屬於誰時結論也會錯，從這裡看得出來。
  * - **層級**只有成立才有：`proved` 是證明，`bounded` 是限定大小，和覆蓋的層級同名（`coverage.ts`）。
- * - 走狀態的那一邊之後多給的限定，這裡認不得種類時照樣列出種類和名詞，不會漏掉一項、讓人以為沒有限定。
+ * - 走狀態的那一邊之後多給的限定，這裡認不得種類時照樣列出種類和它帶的名稱、數字，不會漏掉一項、讓人以為沒有限定。
  */
 
 /** 一個名稱。 */
@@ -53,7 +53,7 @@ export type ClaimReasonView = Readonly<{
 	/** 條件或 `choices` 的限制在哪一條 Rule（ID），用哪個 Predicate 或決策表。 */
 	rule?: string
 	predicate?: Named
-	table?: string
+	table?: Readonly<{ id: string; key: string }>
 	/** 對不上的那幾條 `effect` 在哪幾條 Rule（ID）。 */
 	effects?: readonly string[]
 	errors?: readonly string[]
@@ -73,6 +73,9 @@ export type ClaimLimitView = Readonly<{
 	/** `setting`：現在設定的值。 */
 	value?: unknown
 }>
+
+/** 檢查時確定走到的不合型別（17 §5.4、§9.2）：哪個操作的哪個結果讓哪個名詞超出，和怎麼走到；走法的最後一步就是它。沒有列不代表沒有。 */
+export type OutOfRangeView = Readonly<{ operation: Named; outcome: Named; noun: NamedPlace; path?: ClaimPath }>
 
 /** 一份 Lifecycle 在哪個狀態；合成的每個成員一筆，`member` 是成員的路徑。沒有 `state` 是不知道。 */
 export type ShownState = Readonly<{ lifecycle: Named; member?: string; state?: Named }>
@@ -111,7 +114,7 @@ export type ClaimPath = Readonly<{
 export type ClaimResultView = Readonly<{
 	conclusion: 'holds' | 'fails' | 'undecided'
 	level?: 'proved' | 'bounded'
-	/** 主張什麼都沒有檢查到（17 §2）：主體從來沒有建立、前提碰不到，或不確定碰不碰得到。 */
+	/** 主張什麼都沒有檢查到（17 §2）：主體從來沒有建立、前提碰不到；`unsure` 是不確定有沒有檢查到。有這個欄位時，`level` 是 `proved` 也不能當成證明。 */
 	vacuous?: 'subject' | 'premise' | 'unsure'
 	/** 說的是哪幾種主體的每一個；空的是整個系統。規格錯到看不出來時沒有。 */
 	about?: readonly NamedSubject[]
@@ -125,6 +128,8 @@ export type ClaimResultView = Readonly<{
 	path?: ClaimPath
 	/** 沒有查完，但是有一條可能的走法會讓主張不成立。 */
 	possiblePath?: ClaimPath
+	/** 檢查時走到的不合型別；成立的主張也可能有（它沒有讀到那個名詞）。 */
+	outOfRange?: readonly OutOfRangeView[]
 }>
 
 /** `spec_invalid` 換成錯在哪裡和錯誤碼；其他照原樣。 */
@@ -137,7 +142,7 @@ export function claimReason(reason: Reason, errors: ReadonlyMap<string, readonly
 
 export function claimResultView(world: ExpressionWorld, claim: RuleClaim, answer: StateClaimAnswer, errors: ReadonlyMap<string, readonly ValidationDiagnostic[]>): ClaimResultView {
 	const names = claimNames(world)
-	const common = { conclusion: answer.status, ...names.scope(claim) }
+	const common = { conclusion: answer.status, ...names.scope(claim), ...some('outOfRange', (answer.outOfRange ?? []).map(names.outOfRange)) }
 	switch (answer.status) {
 		case 'holds': {
 			const { limits, vacuous, trace } = answer
@@ -155,10 +160,12 @@ export function claimResultView(world: ExpressionWorld, claim: RuleClaim, answer
 	}
 }
 
-/** 走狀態的那一邊還沒有給時是空的。 */
+/** 走狀態的那一邊還沒有給時是空的。格式對不上時丟錯：略過的話，會把沒有問的主體說成問過了。 */
 function excludedOf(answer: StateClaimAnswer): readonly ReadonlyMap<string, unknown>[] {
 	const { excluded } = answer as Readonly<{ excluded?: unknown }>
-	return Array.isArray(excluded) ? excluded.filter((item): item is ReadonlyMap<string, unknown> => item instanceof Map) : []
+	if (excluded === undefined) return []
+	if (!Array.isArray(excluded) || !excluded.every((item): item is ReadonlyMap<string, unknown> => item instanceof Map)) throw new TypeError('The excluded subjects of a claim answer are not in a known format.')
+	return excluded
 }
 
 const same = (left: unknown, right: unknown): boolean => JSON.stringify(left) === JSON.stringify(right)
@@ -281,7 +288,7 @@ export function claimNames(world: ExpressionWorld) {
 			...(node === undefined ? {} : { node: world.noun(node) ? noun(node) : world.operation(node) ? operation(node) : world.lifecycle(node) ? lifecycle(node) : named(node, world.keyOf(node), undefined) }),
 			...(rule === undefined ? {} : { rule }),
 			...(predicate === undefined ? {} : { predicate: named(predicate, definition?.key, definition?.title) }),
-			...(table === undefined ? {} : { table }),
+			...(table === undefined ? {} : { table: { id: table, key: world.decisionTable(table)?.key ?? table } }),
 			...some('effects', effects ?? []),
 			...some('errors', errors ?? []),
 			...(detail === undefined ? {} : { detail }),
@@ -300,8 +307,9 @@ export function claimNames(world: ExpressionWorld) {
 			case 'start': return { kind: item.kind, noun: place(item.noun) }
 			case 'names_apart': return { kind: item.kind, nouns: item.nouns.map(place) }
 			default: {
-				const { kind, noun: own, nouns } = item as Readonly<{ kind: string; noun?: string; nouns?: readonly string[] }>
-				return { kind, ...(own === undefined ? {} : { noun: place(own) }), ...some('nouns', (nouns ?? []).map(place)) }
+				const { kind, noun: own, place: at, nouns, subject: of, operation: by, most, value } = item as Readonly<{ kind: string; noun?: string; place?: string; nouns?: readonly string[]; subject?: string; operation?: string; most?: number; value?: unknown }>
+				const noun = own ?? at
+				return { kind, ...(noun === undefined ? {} : { noun: place(noun) }), ...some('nouns', (nouns ?? []).map(place)), ...(of === undefined ? {} : { subject: subject(of) }), ...(by === undefined ? {} : { operation: operation(by) }), ...(most === undefined ? {} : { most }), ...(value === undefined ? {} : { value }) }
 			}
 		}
 	}
@@ -312,6 +320,8 @@ export function claimNames(world: ExpressionWorld) {
 		steps: steps.map((item, index) => step(index === 0 ? start : steps[index - 1]!.state, item)),
 		...(watchedFrom === undefined ? {} : { watchedFrom }),
 	})
+
+	const outOfRange = ({ operation: by, outcome: result, noun: own, trace }: OutOfRange): OutOfRangeView => ({ operation: operation(by), outcome: outcome(by, result), noun: place(own), ...(trace ? { path: path(trace) } : {}) })
 
 	const scope = (claim: RuleClaim): Pick<ClaimResultView, 'about' | 'owned'> => {
 		try {
@@ -330,5 +340,5 @@ export function claimNames(world: ExpressionWorld) {
 			return {}
 		}
 	}
-	return { noun, lifecycle, subject, operation, limit, values, reason, path, scope }
+	return { noun, lifecycle, subject, operation, limit, values, reason, path, outOfRange, scope }
 }

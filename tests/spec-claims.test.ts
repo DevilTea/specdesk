@@ -2,15 +2,17 @@ import { describe, expect, it } from 'vitest'
 
 import enUS from '../app/i18n/locales/en-US.json'
 import zhTW from '../app/i18n/locales/zh-TW.json'
-import { claimText, type Claim, type ClaimCopy } from '../app/utils/spec-claims'
-import type { ClaimResultView, Named } from '../src/platform/semantic/claim-evidence'
+import { claimText, reachedText, type Claim, type ClaimCopy } from '../app/utils/spec-claims'
+import type { ClaimResultView, Named, OutOfRangeView } from '../src/platform/semantic/claim-evidence'
 import type { Limit } from '../src/platform/semantic/state-model/check-claim'
 import type { ReasonCode } from '../src/platform/semantic/state-model/reasons'
 
 // 主張的結果在 Workbench 寫成的句子（17 §5.3、§5.6、§9.4，計畫 4a (3)）。驗收：
 // (S1) 伺服器會給的每一個代碼，兩種語言都有自己的句子。
-// (S2) 結論、說的是誰、限定、原因寫成看得懂的句子；沒有檢查的和檢查過的分得出來，什麼都沒有檢查到的不寫成成立。
+// (S2) 結論、說的是誰、限定、原因寫成看得懂的句子；沒有檢查的和檢查過的分得出來，什麼都沒有檢查到的不寫成成立，不確定有沒有檢查到的另外寫。
 // (S3) 走法一步一格：做了什麼、哪些值從什麼變成什麼；不知道、沒有值和空的寫得不一樣。
+// (S4) 兩筆不同的原因、限定寫出來也不同：沒有自己那一句的細節附在後面。
+// (S5) 檢查時走到不合規定的值時，主張上有提示，走法列得出來。
 
 const sentence = (catalog: unknown, key: string): unknown => key.split('.').reduce<unknown>((at, part) => typeof at === 'object' && at !== null ? (at as Record<string, unknown>)[part] : undefined, catalog)
 const copyOf = (catalog: unknown): ClaimCopy => ({
@@ -59,6 +61,14 @@ describe('句子（S2）', () => {
 		expect(conclusions.at(-1)!.reasons).toEqual(['主張的數量超過上限 500，這一條沒有檢查'])
 	})
 
+	it('不確定有沒有檢查到的不寫成什麼都沒有檢查到，也不寫成成立', () => {
+		for (const level of ['proved', 'bounded'] as const) expect([done({ conclusion: 'holds', level, vacuous: 'unsure' })].map(item => [item.conclusion, item.tone])).toEqual([['不確定有沒有檢查到東西', 'warning']])
+	})
+
+	it('沒有寫層級時不當成證明', () => {
+		expect(done({ conclusion: 'holds' }).conclusion).toBe('成立，只在下面列的範圍裡')
+	})
+
 	it('說的是誰、每一份屬於誰', () => {
 		const change = { kind: 'noun', ...named('cs', '變更集') } as const
 		expect(done({ conclusion: 'holds', level: 'proved', about: [change], owned: [{ subject: change, nouns: [named('n', '核准數'), named('d', '有沒有改動')] }, { nouns: [named('o', '開過幾個')] }] }).scope)
@@ -70,7 +80,19 @@ describe('句子（S2）', () => {
 		expect(done({ conclusion: 'holds', level: 'bounded', limits: [{ kind: 'setting', noun: named('most', '最多試幾次'), value: '3' }, { kind: 'names_apart', nouns: [named('a', '訂單編號'), named('b', '票號')] }, { kind: 'rows', noun: { ...named('l', '清單'), fields: [named('f', '欄位')] }, most: 3 }, { kind: 'later', noun: named('x') }], excluded: [[{ noun: named('a', '訂單編號'), value: 'ab' }]] }))
 			.toMatchObject({ limits: ['照現在的設定：「最多試幾次」是 3', '不同的編號之間當成不會重複：「訂單編號」、「票號」', '「清單 的 欄位」最多看到 3 筆', '其他限定（later）「x」'], notes: ['沒有問永遠不會存在的：訂單編號 是 ab。'] })
 		expect(done({ conclusion: 'undecided', reasons: [{ code: 'effect_missing', operation: named('add', '加一'), outcome: named('done', '完成'), nouns: [named('a', '數量')] }, { code: 'budget', detail: 'cpu' }, { code: 'budget', detail: 'later' }, { code: 'newer' }, { code: 'spec_invalid', node: named('add', '加一'), errors: ['effect.missing'] }] }).reasons)
-			.toEqual(['寫了會改，但沒有寫改成什麼：「加一」的結果「完成」、「數量」', '檢查的時間用完了', '檢查的上限用完了', '其他原因（newer）', '和它有關的 Spec 有錯，改好才能往下查：「加一」、effect.missing'])
+			.toEqual(['寫了會改，但沒有寫改成什麼：「加一」的結果「完成」、「數量」', '檢查的時間用完了', '檢查的上限用完了（later）', '其他原因（newer）', '和它有關的 Spec 有錯，改好才能往下查：「加一」、effect.missing'])
+	})
+
+	it('只差在細節的原因和限定寫出來也不同（S4）', () => {
+		const reasons = (code: string, ...items: readonly object[]) => done({ conclusion: 'undecided', reasons: items.map(item => ({ code, ...item })) }).reasons
+		expect(reasons('construct_not_compared', { detail: 'choices.fresh' }, { detail: 'for' })).toEqual(['用到這個版本還不檢查的寫法（choices.fresh）', '用到這個版本還不檢查的寫法（for）'])
+		expect(reasons('value_unknown', { detail: 'assert' }, { comparison: 'assert:1' }, { comparison: 'assert:2', nouns: [named('a', '數量')] })).toEqual(['值不知道（assert）', '值不知道（比較 assert:1）', '值不知道（比較 assert:2）：「數量」'])
+		expect(reasons('outcome_undecided', { rule: 'r1' }, { rule: 'r2' }, { table: { id: 't1', key: 'gate' } }, { table: { id: 't2', key: 'price' }, rule: 'r1' })).toEqual(['看不出會不會發生，或會是哪個結果（規則 r1）', '看不出會不會發生，或會是哪個結果（規則 r2）', '看不出會不會發生，或會是哪個結果（決策表 gate）', '看不出會不會發生，或會是哪個結果（規則 r1、決策表 price）'])
+		expect(reasons('effect_conflict', { effects: ['e1', 'e2'] }, { effects: ['e1', 'e3'] })).toEqual(['同一個結果有好幾個效果，改成什麼對不起來（效果在規則 e1、e2）', '同一個結果有好幾個效果，改成什麼對不起來（效果在規則 e1、e3）'])
+		// 有自己那一句的不重複寫細節。
+		expect(reasons('budget', { detail: 'cpu' })).toEqual(['檢查的時間用完了'])
+		const limits = done({ conclusion: 'holds', level: 'bounded', limits: [{ kind: 'later', subject: { kind: 'lifecycle', ...named('job', '工作') }, operation: named('add', '加一'), most: 3, value: '7' }, { kind: 'later' }] }).limits
+		expect(limits).toEqual(['其他限定（later）「工作」、「加一」、最多 3、值是 7', '其他限定（later）'])
 	})
 })
 
@@ -102,5 +124,24 @@ describe('走法（S3）', () => {
 		const text = done({ conclusion: 'fails', path: { start: { values: [{ noun: named('l', '清單'), value: [{ a: null }], unknown: ['/0/a'] }] }, steps: [] } })
 		expect(text.path!.start[0]).toContain('不知道')
 		expect(text.path!.end).toBe('到這裡，主張不成立')
+	})
+})
+
+describe('走到不合規定的值（S5）', () => {
+	const sold: OutOfRangeView = { operation: named('sell', '賣出'), outcome: named('done', '完成'), noun: named('stock', '庫存'), path: { start: { values: [{ noun: named('stock', '庫存'), value: '0' }] }, steps: [{ kind: 'call', operation: named('sell', '賣出'), outcome: named('done', '完成') }] } }
+
+	it.each(['holds', 'fails', 'undecided'] as const)('主張上有提示，走法另外列：%s', (conclusion) => {
+		const text = done({ conclusion, outOfRange: [sold] })
+		expect(text.notes).toEqual(['檢查時走到了不合規定的值。'])
+		expect(text.reached).toEqual([{
+			title: '「賣出」的結果「完成」讓「庫存」變成不合規定的值',
+			path: { start: ['庫存 是 0'], startWatched: false, steps: [{ title: '賣出：完成', details: [], doubts: [], watched: false }], end: '做完這一步，「庫存」的值不合規定' },
+		}])
+		expect(done({ conclusion }).reached).toEqual([])
+	})
+
+	it('診斷上的用同一份句子；沒有給走法時只寫哪裡', () => {
+		const bare: OutOfRangeView = { operation: sold.operation, outcome: sold.outcome, noun: sold.noun }
+		expect(reachedText([sold, bare], copyOf(enUS)).map(item => [item.title, item.path?.steps.length])).toEqual([1, undefined].map(steps => ['The outcome “完成” of “賣出” gives “庫存” a value that is not allowed', steps]))
 	})
 })

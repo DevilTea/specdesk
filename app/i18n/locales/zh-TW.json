@@ -2328,7 +2328,8 @@
           "whereAnchor": "規則的錨點",
           "whereNode": "整個節點",
           "wherePath": "位置 {path}",
-          "count": "這個位置有 {n} 筆 | 這個位置有 {n} 筆"
+          "count": "這個位置有 {n} 筆 | 這個位置有 {n} 筆",
+          "reached": "檢查時真的走到了"
         },
         "refusal": {
           "title": "沒有記錄這個 Decision",
@@ -2851,6 +2852,7 @@
         "proved": "成立（證明）",
         "bounded": "成立，只在下面列的範圍裡",
         "empty": "什麼都沒有檢查到",
+        "unsure": "不確定有沒有檢查到東西",
         "fails": "不成立",
         "undecided": "沒有查完",
         "overLimit": "沒有檢查"
@@ -2885,12 +2887,21 @@
         "setting": "照現在的設定：{noun}是 {value}",
         "start": "{noun}一開始的值沒有寫，只試了幾種可能",
         "names_apart": "不同的編號之間當成不會重複：{noun}",
-        "other": "其他限定（{kind}）{noun}"
+        "other": "其他限定（{kind}）{details}"
+      },
+      "extra": {
+        "most": "最多 {most}",
+        "value": "值是 {value}",
+        "comparison": "比較 {comparison}",
+        "rule": "規則 {rule}",
+        "table": "決策表 {table}",
+        "effects": "效果在規則 {effects}"
       },
       "where": {
         "outcome": "「{operation}」的結果「{outcome}」"
       },
       "reasonAt": "{reason}：{where}",
+      "reasonDetail": "{reason}（{details}）",
       "reason": {
         "spec_invalid": "和它有關的 Spec 有錯，改好才能往下查",
         "construct_not_compared": "用到這個版本還不檢查的寫法",
@@ -2946,6 +2957,11 @@
         "changed": "{name}：{before} → {after}",
         "member": "{lifecycle}（{member}）",
         "other": "別的那一個，{change}"
+      },
+      "outOfRange": {
+        "note": "檢查時走到了不合規定的值。",
+        "title": "「{operation}」的結果「{outcome}」讓{noun}變成不合規定的值",
+        "end": "做完這一步，{noun}的值不合規定"
       }
     },
     "effects": {

@@ -8,6 +8,7 @@ import type { SemanticOutlineView } from '../../../src/server/projects/semantic-
 import WbLoadError from '../workbench/WbLoadError.vue'
 import WbErrorDescription from '../workbench/WbErrorDescription.vue'
 import SpecFindings from '../spec/SpecFindings.vue'
+import SpecReached from '../spec/SpecReached.vue'
 import ImpactNodeLabel from './ImpactNodeLabel.vue'
 import ReadingMore from './ReadingMore.vue'
 import SectionHelp from './SectionHelp.vue'
@@ -36,6 +37,7 @@ import {
 	type ReadinessSummary,
 } from '../../utils/readiness-view'
 import type { ReadinessEntry } from '../../../src/platform/handoff/readiness'
+import { reachedOf } from '../../utils/spec-claims'
 import { outlineNames } from '../../utils/spec-view'
 
 /**
@@ -557,6 +559,7 @@ const kindLabel = (scope: ReadinessScope) => t(`spec.kind.${scope.kind}`)
                           >{{ entry.thread }}</bdi>
                         </template>
                       </div>
+                      <SpecReached :items="reachedOf(entry.finding)" />
                     </template>
                   </SpecFindings>
                 </div>

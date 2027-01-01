@@ -1,7 +1,7 @@
 import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import type { DerivedIndex, ValidationContext, ValidationDiagnostic } from '../derived-index/index'
 import { breather } from './breather'
-import { claimReason, type ClaimReason } from './claim-evidence'
+import { claimNames, claimReason, type ClaimReason, type OutOfRangeView } from './claim-evidence'
 import type { RuleClaim } from './claim-format'
 import { specErrors, type SpecErrors } from './claim-errors'
 import { activeClaimLimit } from './check-limits'
@@ -77,6 +77,8 @@ async function collect(index: DerivedIndex, context: ValidationContext): Promise
 			const key = JSON.stringify([item.code, item.node, item.path, item.target])
 			const merged = reminders.get(key) ?? { item, claims: [] }
 			merged.claims.push({ rule: rule.id, claim })
+			// 先看到的那一條主張沒有給走法時，用後面的。
+			if (!merged.item.reached?.path && item.reached?.path) merged.item = item
 			reminders.set(key, merged)
 		}
 	}
@@ -122,7 +124,7 @@ function reasonText(world: ExpressionWorld, { code, operation, outcome, noun, no
 
 type Asked = Readonly<{ rule: string; claim: RuleClaim }>
 /** 主張以外的地方的一筆；`about` 是訊息的前半，後面接牽連到的主張。 */
-type Reminder = Readonly<{ kind: DiagnosticKind; code: string; node: string; path: string; target?: string; about: string }>
+type Reminder = Readonly<{ kind: DiagnosticKind; code: string; node: string; path: string; target?: string; about: string; reached?: OutOfRangeView }>
 
 /** 一條主張牽連到的提醒。 */
 function remindersOf(world: ExpressionWorld, answer: StateClaimAnswer): readonly Reminder[] {
@@ -145,9 +147,10 @@ function remindersOf(world: ExpressionWorld, answer: StateClaimAnswer): readonly
 			const at = operation === undefined || outcome === undefined ? undefined : outcomeAt(operation, outcome)
 			return at ? [{ kind: 'unfinished', code: 'operation.exists_unhandled', node: operation!, path: `${at.path}/creates`, about: `The subject that ${at.outcome.key} creates may already exist, and the outcome does not say what happens then. Add whenExists with the failure outcome to return (17 §1.2).` }] : []
 		}),
-		...(answer.outOfRange ?? []).flatMap(({ operation, outcome, noun }): Reminder[] => {
+		...(answer.outOfRange ?? []).flatMap((item): Reminder[] => {
+			const { operation, outcome, noun } = item
 			const at = outcomeAt(operation, outcome)
-			return at ? [{ kind: 'knownContradiction', code: CLAIM_OUT_OF_RANGE, node: operation, path: at.path, target: noun, about: `From the start, the specification can reach a call where ${at.outcome.key} gives ${name(noun)} a value that its type does not allow. Check the effect and the conditions of the operation first (17 §5.4).` }] : []
+			return at ? [{ kind: 'knownContradiction', code: CLAIM_OUT_OF_RANGE, node: operation, path: at.path, target: noun, about: `From the start, the specification can reach a call where ${at.outcome.key} gives ${name(noun)} a value that its type does not allow. Check the effect and the conditions of the operation first (17 §5.4).`, reached: claimNames(world).outOfRange(item) }] : []
 		}),
 	]
 }
@@ -159,14 +162,15 @@ function shownClaims(claims: readonly Asked[]): string {
 	return `the claim${claims.length === 1 ? '' : 's'} ${names.join(', ')}${claims.length > MAX_SHOWN ? ` and ${claims.length - MAX_SHOWN} more` : ''}`
 }
 
-/** 沒有列出來的 {@link CLAIM_OUT_OF_RANGE}，和說過同一件事的既有的診斷。 */
+/** 沒有列出來的 {@link CLAIM_OUT_OF_RANGE}，和說過同一件事的既有的診斷（已經附上走法的那一份）。 */
 export type CoveredRange = Readonly<{ item: ValidationDiagnostic; by: readonly ValidationDiagnostic[] }>
 
 /**
  * 拿掉已經有既有的診斷說過的 {@link CLAIM_OUT_OF_RANGE}（17 §9.2）：同一個結果和名詞已經有 `effect.result_out_of_range` 或 `example.effect_out_of_range`。例子列的診斷不寫是哪一個結果，只有一個結果用
  * `effect` 改那個名詞時才認得出來；認不出來就兩筆都留。
+ * 走法附在留下來的那幾筆上：`replaced` 是原本的那一筆換成哪一筆，在 `content` 裡的要呼叫端自己換。
  */
-export function withoutRepeatedRange(index: DerivedIndex, claims: readonly ValidationDiagnostic[], content: readonly ValidationDiagnostic[]): Readonly<{ kept: readonly ValidationDiagnostic[]; repeated: readonly CoveredRange[] }> {
+export function withoutRepeatedRange(index: DerivedIndex, claims: readonly ValidationDiagnostic[], content: readonly ValidationDiagnostic[]): Readonly<{ kept: readonly ValidationDiagnostic[]; repeated: readonly CoveredRange[]; replaced: ReadonlyMap<ValidationDiagnostic, ValidationDiagnostic> }> {
 	const world = indexWorld(index)
 	const place = (node: string | undefined, path: string, noun: string | undefined) => JSON.stringify([node, path, noun])
 	const said = new Map<string, ValidationDiagnostic[]>()
@@ -181,10 +185,13 @@ export function withoutRepeatedRange(index: DerivedIndex, claims: readonly Valid
 		const changing = (world.operation(example.operation)?.outcomes ?? []).flatMap((outcome, at) => outcome.changes?.includes(target) ? [at] : [])
 		if (changing.length === 1) say(place(example.operation, `/outcomes/${changing[0]}`, target), item)
 	}
+	const replaced = new Map<ValidationDiagnostic, ValidationDiagnostic>()
 	const repeated = claims.flatMap((item): CoveredRange[] => {
 		const by = item.code === CLAIM_OUT_OF_RANGE ? said.get(place(item.node, item.path, item.target)) : undefined
-		return by ? [{ item, by }] : []
+		if (!by) return []
+		for (const one of by) if (item.reached && !replaced.has(one)) replaced.set(one, { ...one, reached: item.reached })
+		return [{ item, by: by.map(one => replaced.get(one) ?? one) }]
 	})
 	const dropped = new Set(repeated.map(({ item }) => item))
-	return { kept: claims.filter(item => !dropped.has(item)), repeated }
+	return { kept: claims.filter(item => !dropped.has(item)).map(item => replaced.get(item) ?? item), repeated, replaced }
 }

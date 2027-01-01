@@ -4,7 +4,7 @@ import { isRecord, type JsonObject } from '../../domain/validation'
 import { happensWith, mapHappens, ruleClaims, type RuleClaim, type StoredClaim } from './claim-format'
 import type { ExpressionWorld, WorldResource } from './expression-world'
 import { initialUnknown } from './noun-start'
-import { checkClaim, type ClaimAnswer, type ClaimCheckOptions } from './state-model/check-claim'
+import { checkClaim, type ClaimAnswer, type ClaimCheckOptions, type Trace } from './state-model/check-claim'
 import { relevantTo } from './state-model/relevant'
 import { operationTouches } from './state-model/subjects'
 
@@ -43,11 +43,11 @@ export type ClaimGaps = Readonly<{
 }>
 
 /**
- * 背景算出來的。`gaps` 在規格錯到看不出牽連到什麼、或被停掉時沒有。`outOfRange` 是確定走得到的不合型別（§5.4）：哪個操作的哪個結果讓哪個名詞超出。走狀態的那一邊還不會給，
+ * 背景算出來的。`gaps` 在規格錯到看不出牽連到什麼、或被停掉時沒有。`outOfRange` 是確定走得到的不合型別（§5.4）：哪個操作的哪個結果讓哪個名詞超出，和怎麼走到（最後一步之後沒有狀態）；任何結論都可能帶。走狀態的那一邊還不會給，
  * 沒有就是不知道，不是沒有發生。
  */
 export type StateClaimAnswer = ClaimAnswer & Readonly<{ gaps?: ClaimGaps; outOfRange?: readonly OutOfRange[] }>
-export type OutOfRange = Readonly<{ operation: string; outcome: string; noun: string }>
+export type OutOfRange = Readonly<{ operation: string; outcome: string; noun: string; trace?: Trace }>
 
 const open = new WeakSet<object>()
 /** 這個資源是用開放主張的設定擷取的。 */
