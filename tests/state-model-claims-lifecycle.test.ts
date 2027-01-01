@@ -75,8 +75,8 @@ function atoms(config: Config, label = (name: string) => name): readonly Atom[] 
 	})
 }
 
-/** 每一條都比，回傳比了幾條。 */
-async function compare({ name, config, operation, label }: Model): Promise<number> {
+/** 一份模型的每一條主張，和 `bedrock/lifecycle` 的答案；模型不合法時沒有。 */
+function expectedOf({ config, label }: Pick<Model, 'config' | 'label'>): Readonly<{ claims: Readonly<Record<string, Json>>; expected: Readonly<Record<string, string>> }> | undefined {
 	const claims: Record<string, Json> = {}
 	const assertions: Record<string, Json> = {}
 	const add = (kind: string, assert: Atom, when?: Atom) => {
@@ -91,12 +91,40 @@ async function compare({ name, config, operation, label }: Model): Promise<numbe
 		for (const other of all) if (other !== atom) add('recoverability', other, atom)
 	}
 	const definition = defineLifecycle({ ...config, assertions } as never)
-	if (!definition.valid) throw new Error(`${name}: ${JSON.stringify(definition.diagnostics.slice(0, 2))}`)
+	if (!definition.valid) return undefined
 	const expected = Object.fromEntries((verifyLifecycleAssertions(definition as never).results as readonly { path: readonly unknown[]; status: string }[]).map(({ path, status }) => [String(path.at(-1)), status === 'pass' ? 'holds' : status === 'fail' ? 'fails' : status]))
+	return { claims, expected }
+}
+
+/** 每一條都比，回傳比了幾條。 */
+async function compare(model: Model): Promise<number> {
+	const { name, operation } = model
+	const question = expectedOf(model)
+	if (!question) throw new Error(`${name}：模型不合法`)
+	const { claims, expected } = question
 	const space = await claimSpace(cleanup, [operation], claims)
 	expect([name, Object.fromEntries(Object.keys(claims).map(key => [key, space.ask(key).split(' ')[0]]))]).toEqual([name, Object.fromEntries(Object.keys(claims).map(key => [key, expected[key]]))])
 	return Object.keys(claims).length
 }
+
+/** 手寫的合成：`routes` 必要、選填、一個送到兩個，和 `finalMembers`。 */
+const WRITTEN: readonly Model[] = (() => {
+	const task = { kind: 'fsm', id: 'task', initial: 'idle', states: { idle: { on: { run: 'busy' } }, busy: { on: { finish: 'done' } }, done: { type: 'final' } }, emits: { completed: { target: 'done' } } }
+	const toggle = { kind: 'fsm', id: 'toggle', initial: 'off', states: { off: { on: { flip: 'on' } }, on: { on: { flip: 'off' } } } }
+	const to = (member: string, event: string) => ({ member, event })
+	const route = (...targets: readonly Json[]) => [{ from: { member: 'first', signal: 'completed' }, to: targets }]
+	const steps = { start: [to('first', 'run')], end: [to('first', 'finish')], close: [to('second', 'finish')] }
+	const composed = (name: string, config: Json): Model => {
+		const whole = { kind: 'composition', id: 'job', defs: { task, toggle }, ...config } as unknown as Composition
+		return { name, config: whole, operation: lifecycle('life', whole as unknown as Json, SYSTEM) }
+	}
+	return [
+		composed('必要的 route', { members: { first: 'task', second: 'task' }, events: steps, routes: route(to('second', 'run')) }),
+		composed('選填的 route', { members: { first: 'task', second: 'task' }, events: { ...steps, early: [to('second', 'run')] }, routes: route({ ...to('second', 'run'), optional: true }) }),
+		composed('一個 signal 送到兩個', { members: { first: 'task', second: 'task', light: 'toggle' }, events: steps, routes: route(to('second', 'run'), to('light', 'flip')) }),
+		composed('都結束之後不再動', { members: { first: 'task', light: 'toggle' }, events: { start: [to('first', 'run')], end: [to('first', 'finish')], flip: [to('light', 'flip')] }, finalMembers: ['first'] }),
+	]
+})()
 
 describe('不讀資料的主張和 `bedrock/lifecycle` 相同', () => {
 	it('真實的兩份、退款的例子和 40 份隨機的單一狀態圖', async () => {
@@ -106,16 +134,31 @@ describe('不讀資料的主張和 `bedrock/lifecycle` 相同', () => {
 		else expect(count).toBeGreaterThan(200)
 	})
 
+	/** 拿掉根的 `routes` 或 `finalMembers`（連同靠它的完成 signal）之後，有一條的答案會變。產品漏看它時，這一份一定會紅。 */
+	function dependsOn({ config, label }: Model, field: 'routes' | 'finalMembers'): boolean {
+		if (!(field in config)) return false
+		const emits = Object.fromEntries(Object.entries((config as unknown as { emits?: Json }).emits ?? {}).filter(([, item]) => field !== 'finalMembers' || !(item as Json).final))
+		const rest = Object.fromEntries(Object.entries(config).filter(([key]) => key !== field && key !== 'emits'))
+		const before = expectedOf({ config, label })!
+		const after = expectedOf({ config: { ...rest, ...Object.keys(emits).length > 0 ? { emits } : {} } as unknown as Config, label })
+		return after !== undefined && Object.entries(before.expected).some(([key, answer]) => after.expected[key] !== answer)
+	}
+
 	it('隨機的合成 Lifecycle', async () => {
-		const found = fc.sample(legacyLifecycleArbitrary, { numRuns: 1000, seed: 20270101 }).flatMap(({ model }, index) => {
-			const strip = (item: Json): Json => Object.fromEntries(Object.entries(item).filter(([key]) => key !== 'assertions' && key !== 'observables').map(([key, value]) => [key, key === 'defs' ? Object.fromEntries(Object.entries(value as Json).map(([name, own]) => [name, strip(own as Json)])) : value]))
+		const strip = (item: Json): Json => Object.fromEntries(Object.entries(item).filter(([key]) => key !== 'assertions' && key !== 'observables').map(([key, value]) => [key, key === 'defs' ? Object.fromEntries(Object.entries(value as Json).map(([name, own]) => [name, strip(own as Json)])) : value]))
+		const found = fc.sample(legacyLifecycleArbitrary, { numRuns: 2000, seed: 20270101 }).flatMap(({ model }, index): readonly Model[] => {
 			const config = strip(model as unknown as Json) as unknown as Config
 			if (config.kind !== 'composition' || !defineLifecycle(config as never).valid || atoms(config).length < 2 || atoms(config).length > 12) return []
 			return [{ name: `隨機 ${index}`, config, operation: lifecycle('life', config as unknown as Json, SYSTEM) }]
-		}).slice(0, 120)
-		// 抽到的要夠多，也要有 `routes` 和 `finalMembers`。
-		expect(found.length).toBe(120)
-		for (const field of ['routes', 'finalMembers']) expect(found.filter(({ config }) => field in config).length).toBeGreaterThan(5)
-		for (const model of found.filter((_, index) => index % STEP === 0)) await compare(model)
+		})
+		const routed = found.filter(model => dependsOn(model, 'routes'))
+		const gated = found.filter(model => dependsOn(model, 'finalMembers'))
+		// 抽樣時也一定跑到夠多份答案真的靠 `routes`、`finalMembers` 的；抽不夠的用手寫的補。
+		const first = new Set(STEP === 1 ? [...routed, ...gated] : [...routed.slice(0, 4), ...gated.slice(0, 5)])
+		const others = found.filter(model => !routed.includes(model) && !gated.includes(model)).slice(0, 60)
+		const run = [...WRITTEN, ...first, ...others.filter((_, index) => index % STEP === 0)]
+		expect(run.filter(model => dependsOn(model, 'routes')).length).toBeGreaterThanOrEqual(5)
+		expect(run.filter(model => dependsOn(model, 'finalMembers')).length).toBeGreaterThanOrEqual(5)
+		for (const model of run) await compare(model)
 	})
 })
