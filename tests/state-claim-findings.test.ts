@@ -30,8 +30,13 @@ vi.setConfig({ testTimeout: 60_000 })
 
 const cleanup: string[] = []
 /** 沒有對照過的寫法在產品裡一律沒有查完；這裡全部當成對照過。 */
-beforeEach(() => setClaimExecutor(async job => structuredClone(job.subject.kind === 'stateClaim' ? answered(claimWorld(structuredClone(job)), job.subject) : await claimInSlice(structuredClone(job)))))
+let broken = false
+beforeEach(() => setClaimExecutor(async (job) => {
+	if (broken) throw new Error('壞了')
+	return structuredClone(job.subject.kind === 'stateClaim' ? answered(claimWorld(structuredClone(job)), job.subject) : await claimInSlice(structuredClone(job)))
+}))
 afterEach(async () => {
+	broken = false
 	useSlicedClaims()
 	setCheckLimits(undefined)
 	await Promise.all(cleanup.splice(0).map(path => rm(path, { recursive: true, force: true })))
@@ -182,13 +187,17 @@ describe('新造成的（F3）', () => {
 		}
 	}
 	/** 從 `before` 改成 `after` 的 merge：擋的矛盾，和要等幾條。`ready` 是先算完哪一邊。 */
-	async function merged(before: (space: StateSpace) => Promise<void>, after: (space: StateSpace) => Promise<void>, ready: 'both' | 'result' = 'both') {
+	async function merged(before: (space: StateSpace) => Promise<void>, after: (space: StateSpace) => Promise<void>, ready: 'both' | 'result' | 'failed' = 'both') {
 		const space = await workspace([...capped, flag('x')], { c: atMost('a', 2) })
 		await before(space)
 		const base = await stateIndex(space)
 		await after(space)
 		const result = await stateIndex(space)
 		await settle(result, ...(ready === 'both' ? [base] : []))
+		if (ready === 'failed') {
+			broken = true
+			await settle(base)
+		}
 		const [own, there] = [await checkedNow(result), await checkedNow(base)]
 		const merge = await compareForMerge(own, there)
 		const marked = await preExistingIn(there, { index: result, diagnostics: merge.diagnostics }, claimGate('now'))
@@ -211,6 +220,7 @@ describe('新造成的（F3）', () => {
 	it('目標分支也不成立：本來就有的', async () => expect(await merged(start('5'), start('6'))).toEqual({ blocks: [], open: 0, before: [true] }))
 	it('目標分支沒有查完：不算新造成的，列出來', async () => expect(await merged(edit({ per: null }), edit({ per: 'system', initial: '5' }))).toEqual({ blocks: [], open: 0, before: [false] }))
 	it('目標分支的還沒有結果：要等它', async () => expect(await merged(nothing, start('5'), 'result')).toEqual({ blocks: [], open: 1, before: [false] }))
+	it('目標分支的算過沒有結果：照新造成的擋', async () => expect(await merged(nothing, start('5'), 'failed')).toMatchObject({ blocks: ['claim.counterexample'], open: 0 }))
 	it('沒有查完的不擋', async () => expect(await merged(nothing, edit({ per: null }))).toEqual({ blocks: [], open: 0, before: [] }))
 })
 
