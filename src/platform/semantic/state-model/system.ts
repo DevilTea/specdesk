@@ -83,6 +83,8 @@ export type System = Readonly<{
 	here: (state: State) => boolean
 	/** 一步做完、還沒有換名字的樣子；重放用。 */
 	apply: (state: State, label: Label) => readonly Readonly<{ step: Step | undefined; to: State; names: Renaming }>[]
+	/** 這一步確定會讓某個名詞不合型別（17 §5.4）；`label` 裡的名字要是真的名字。 */
+	outside: (state: State, label: Label) => boolean
 	/** 用 `fresh` 挑這個名詞時，它那一組的值（型別的每一個）是不是全部確定用過了（17 §5.1）。 */
 	exhausted: (state: State, noun: string) => boolean
 	/** 不知道的名詞為什麼不知道。 */
@@ -818,11 +820,13 @@ export function stateSystem({ world, relevant, values, stepper, evaluator, condi
 	}
 	begin()
 
+	/** 照走法裡的那一次再呼叫一次，結果和挑的值都一樣的。 */
+	const again = (state: State, label: Extract<Label, { kind: 'call' }>) => [...made(state, operationParts(world, label.operation)!, label.params, { picked: label.picked.size > 0 ? label.picked : undefined, who: label.who ?? EMPTY })].filter(({ label: own }) => own.kind === 'call' && own.outcome === label.outcome && textOf([...own.picked]) === textOf([...label.picked]))
+	const isOutside: System['outside'] = (state, label) => label.kind === 'call' && again(state, label).some(({ step }) => step.kind === 'lost' && step.doubts.length === 0 && step.reasons.every(reason => reason.code === 'value_out_of_type'))
 	const apply: System['apply'] = (state, label) => {
 		switch (label.kind) {
 			case 'call': {
-				const parts = operationParts(world, label.operation)!
-				return [...made(state, parts, label.params, { picked: label.picked.size > 0 ? label.picked : undefined, who: label.who ?? EMPTY })].filter(({ step, label: own }) => step.kind === 'done' && own.kind === 'call' && own.outcome === label.outcome && textOf([...own.picked]) === textOf([...label.picked])).map(({ step, to, names }) => ({ step, to, names }))
+				return again(state, label).filter(({ step }) => step.kind === 'done').map(({ step, to, names }) => ({ step, to, names }))
 			}
 			case 'event': {
 				const item = relevant.environment.find(own => own.lifecycle === label.lifecycle && own.event === label.event)!
@@ -832,7 +836,7 @@ export function stateSystem({ world, relevant, values, stepper, evaluator, condi
 			default: return [{ step: undefined, to: { ...state, happened: undefined }, names: EMPTY }]
 		}
 	}
-	return { system: { starts, next, key: keyOf }, momentOf, moments, here, apply, exhausted, origins, starts: starts.length, overflow }
+	return { system: { starts, next, key: keyOf }, momentOf, moments, here, apply, outside: isOutside, exhausted, origins, starts: starts.length, overflow }
 }
 
 /** 照數字處理的 `fresh`，用過的值最多有幾種。 */

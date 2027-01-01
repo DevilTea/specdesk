@@ -67,7 +67,11 @@ type Walked = Readonly<{
 }>
 /** 主張說的主體叫這幾個名字時，每一種走法上都不會都有，所以不問（17 §2〔共識：D588、D592〕）；只列決定得了的那幾種。 */
 export type Excluded = ReadonlyMap<string, unknown>
-export type ClaimAnswer = Walked & (
+/**
+ * 確定走得到的不合型別（17 §5.4）：哪個操作的哪個結果讓哪個名詞超出，和怎麼走到；最後一步就是它，做完之後沒有狀態。整條走法都確定才列，所以沒有列不代表沒有：可能只是還沒看到、或看不出來。
+ */
+export type OutOfRange = Readonly<{ operation: string; outcome: string; noun: string; trace: Trace }>
+export type ClaimAnswer = Walked & Readonly<{ outOfRange?: readonly OutOfRange[] }> & (
 	| Readonly<{ status: 'holds'; limits: readonly Limit[]; /** 沒有問的主體。 */ excluded?: readonly Excluded[]; vacuous?: 'subject' | 'premise' | 'unsure' | undefined; trace?: Trace | undefined }>
 	| Readonly<{ status: 'fails'; vacuous?: 'subject' | undefined; trace?: Trace | undefined }>
 	| Readonly<{ status: 'undecided'; reasons: readonly Reason[]; possible?: Trace | undefined }>
@@ -126,7 +130,10 @@ export function checkClaim(world: ExpressionWorld, claim: RuleClaim, rule: strin
 	if (early.length > 0) return undecided(early)
 	const values = valuesOf(world, facts, relevant, claim)
 	if (values.unsupported.length > 0) return undecided(values.unsupported.map(noun => ({ code: 'values_not_covered', noun })))
-	return new Search({ world, claim, kind, relevant, facts, evaluator, conditions: conditions!, values }, options).answer()
+	const search = new Search({ world, claim, kind, relevant, facts, evaluator, conditions: conditions!, values }, options)
+	const answer = search.answer()
+	const outOfRange = [...search.outOfRange.values()]
+	return outOfRange.length > 0 ? { ...answer, outOfRange } : answer
 }
 
 type Undecided = Extract<TransitionResult<State, Label>, { status: 'undecided' }>
@@ -334,6 +341,8 @@ class Search {
 
 	/** 只放一個時，前提只有不知道、而範圍擋下過操作的那幾組的原因。加筆數多半沒有用，先真的放好幾個，看碰不碰得到。 */
 	private unsure: readonly Reason[] = []
+	/** 每一種只留第一次看到的。 */
+	readonly outOfRange = new Map<string, OutOfRange>()
 
 	/**
 	 * 只放一個時已經查出成立，不確定的只有前提碰不碰得到。真的放好幾個那一次只回答前提：
@@ -580,6 +589,7 @@ class Search {
 			const apart = this.bounds.filter(reason => kind === 'reachability' && reason.detail === 'names_apart')
 			let result = checkTransitions(graph, own, { limits: [...this.bounds.filter(reason => !apart.includes(reason)), ...endless.map((kind): Reason => ({ code: 'not_found_in_range', detail: 'subjects', nouns: [kind] }))].map(reasonText) })
 			this.states += result.states
+			this.noteOutside(single, asked, result)
 			if (result.status === 'fails' && kind === 'reachability' && !single.overflow) {
 				const open = undecidedFrom(result, apart)
 				if (result.vacuous === 'subject') {
@@ -681,8 +691,19 @@ class Search {
 		return result.status === 'fails' ? { ...base, status: 'fails', trace, vacuous: result.vacuous } : { ...base, status: 'holds', limits: [], trace }
 	}
 
-	/** 每一步用真的名字再呼叫一次：名字不互換、清單不排，消失過的名字換成全新的。 */
-	private replay(single: System, asked: Asked, trace: TransitionTrace<State, Label>): Trace | undefined {
+	/** 記下確定走得到的不合型別（17 §5.4）：附得出走法、重放對得上才算。 */
+	private noteOutside(single: System, asked: Asked, { losses }: TransitionResult<State, Label>): void {
+		for (const { doubts, reached, trace } of losses) {
+			const reasons = doubts.map(reasonOf)
+			if (reached !== 'certainly' || reasons.some(reason => reason.code !== 'value_out_of_type')) continue
+			const found = reasons.flatMap(({ operation, outcome, noun }) => operation === undefined || outcome === undefined || noun === undefined ? [] : [{ operation, outcome, noun }]).filter(item => !this.outOfRange.has(textOf([item.operation, item.outcome, item.noun])))
+			const shownTrace = found.length > 0 ? this.replay(single, asked, trace, true) : undefined
+			if (shownTrace) for (const item of found) this.outOfRange.set(textOf([item.operation, item.outcome, item.noun]), { ...item, trace: shownTrace })
+		}
+	}
+
+	/** 每一步用真的名字再呼叫一次：名字不互換、清單不排，消失過的名字換成全新的。`outside` 是最後一步要確定不合型別的，不是主張的答案。 */
+	private replay(single: System, asked: Asked, trace: TransitionTrace<State, Label>, outside = false): Trace | undefined {
 		const { world, relevant, evaluator, conditions, values, kind } = this.on
 		const plain = stateSystem({ world, relevant, values, evaluator, conditions, crowd: this.crowd, asked, unread: this.unread, rows: new Map(), bounds: new Map(), stepper: createStepper(world, { nouns: new Set(relevant.nouns.keys()) }), plain: true, maxStarts: 0 })
 		const key = (state: State) => {
@@ -707,13 +728,14 @@ class Search {
 		let from: State = start
 		// 起點的名字照舊；之後新出現的才換。
 		names = namesIn(values, start)
-		const steps: { label: Label; state: State }[] = []
+		const steps: { label: Label; state?: State }[] = []
 		const moments: State[] = [start]
 		for (const step of trace.steps) {
-			if (step.lost || step.doubts) return undefined
+			if (step.lost ? !outside : step.doubts) return undefined
 			const { label } = step
 			const who = 'who' in label && label.who ? { who: mapValues(label.who, real) } : {}
 			const own: Label = label.kind === 'call' ? { ...label, ...who, params: mapValues(label.params, real), picked: mapValues(label.picked, real) } : label.kind === 'free' ? { ...label, value: real(label.noun, label.value) } : { ...label, ...who }
+			if (step.lost) return plain.outside(state, own) ? { start, steps: [...steps, { label: own }], asked } : undefined
 			const wanted = single.system.key(step.state)
 			const found = plain.apply(state, own).filter(item => (item.step === undefined || item.step.doubts.length === 0) && key(item.to) === wanted)
 			// 這一步的名字怎麼換的，照走的時候再做一次；兩個一樣的主體做同一件事時，要對到同一個。
@@ -733,6 +755,7 @@ class Search {
 			steps.push({ label: own, state })
 			moments.push(state)
 		}
+		if (outside) return undefined
 		const truth = (field: ClaimCondition, at: number, happened = true) => conditions.truth(field, { moment: plain.momentOf(moments[at]!), given: asked.given }, happened ? moments[at]!.happened : undefined)
 		const last = moments.length - 1
 		const since = trace.watchedFrom ?? last
