@@ -252,8 +252,31 @@ function leaves(x, out = []) {
   }
   return out
 }
+// ── 寫死的集合 ──
+// contains、in 的集合每個值都寫死時，換成一個一個比（any 加 eq），後面只看得到比較。別的集合（存下來的、清單的集合欄位、聯集、交集）不做，是看不懂的運算。
+// 沒有值拿來比是求不出值（11 章 D498 (1)）：any 照順序短路，第一個 eq 就求不出，和一個一個比相同；空的集合沒有東西可以比，先拿自己比一次，再當成不在裡面。
+// in 不收文字（11 章 D467 (1)、D484）：那是型別錯誤的規格，不算答案
+const SET = { contains: ['enum', 'text', 'integer'], in: ['enum', 'integer'] }
+function fromSet(x) {
+  const no = s => `沒有做的運算：${x.op} ${s}`, two = Array.isArray(x.args) && x.args.length === 2
+  if (!two || extra('集合', x, ['op', 'args'])) return no('的寫法看不懂')
+  const [v, s] = x.op === 'in' ? x.args : [x.args[1], x.args[0]]
+  let vs
+  if (x.op === 'in') {
+    if (!Array.isArray(s) || !s.length || !s.every(y => isMap(y?.literal))) return no('的選項不是寫死的值')
+    vs = s.map(y => y.literal)
+  } else {
+    if (s?.literal?.type !== 'set' || extra('集合', s, ['literal']) || extra('集合', s.literal, ['type', 'of', 'values']) || !Array.isArray(s.literal.values)) return no('的集合不是寫死的')
+    vs = s.literal.values.map(value => ({ type: s.literal.of ?? 'enum', value }))
+  }
+  if (!isMap(v)) return no('的寫法看不懂')
+  if (vs.some(l => !SET[x.op].includes(l.type) || l.type !== vs[0].type || l.scale !== undefined || l.value == null)) return no(`的值不是${x.op === 'in' ? '' : '文字、'}整數、enum`)
+  return vs.length ? { op: 'any', args: vs.map(literal => ({ op: 'eq', args: [v, { literal }] })) } : { op: 'all', args: [{ op: 'eq', args: [v, v] }, { literal: { type: 'boolean', value: false } }] }
+}
 function cleanExpr(x) {
-  const why = oddNode(x)
+  const flat = isMap(x) && has(SET, x.op) ? fromSet(x) : null
+  if (isMap(flat)) return cleanExpr(flat)
+  const why = flat ?? oddNode(x)
   if (why) return { op: 'odd', args: leaves(x), why }
   const out = { ...x }
   let changed = false

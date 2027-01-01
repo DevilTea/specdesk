@@ -4879,6 +4879,115 @@ const free = { size: undefined, only: undefined, subjects: undefined, wide: unde
   }
 }
 
+// ═══ 寫死的集合裡的值要試到 ═══
+// 集合 {1000, 2000, 9000}；last 一開始是 1000，use(code) 存進去。要試到 2000 或 9000 才知道 last 會變。整數另外看一直加一、要加到 40 才碰到 {12, 40} 的。
+// 同一個意思寫成一個一個比（any 加 eq）、contains、in、決策表格子的陣列，答案都一樣。in 不收文字（11 章 D484），是沒有查完；不是寫死的集合也是
+{
+  const sys = { per: 'system' }, free = { size: undefined, only: undefined, subjects: undefined, wide: undefined }, no1 = { key: 'no', kind: 'failure', changes: [] }, boo = { type: 'boolean' }, own = (k, t, initial) => noun(k, t, { initial, ...sys })
+  const P = (k, ps, set, c) => [op(k, ps, ok(Object.keys(set)), ...(c ? [no1] : [])), ...(c ? [cond(k, c)] : []), eff(k, set)], V = ['1000', '2000', '9000'], inv = (assert, x = {}) => claim({ kind: 'invariant', ...x, assert })
+  const If = (condition, a, b) => ({ op: 'if', condition, then: a, else: b }), form = expression => rule({ expression: { formulas: { fx: { expression } } } })
+  const table = (key, input, cells) => [rule({ anchors: [{ operationId: key, kind: 'condition' }], decisionTable: { key: 'tb', inputs: [input], rules: [{ when: { [input]: cells }, then: { result: 'ok' } }] } })] // 別的值沒有列會中，做了什麼不知道；集合裡的值是確定的
+  for (const [w, type, t] of [['文字', { type: 'text', pattern: '[0-9]{4}' }, 'text'], ['整數', int(0, 9999), 'integer'], ['enum', E('0001', ...V), 'enum']]) {
+    const lv = v => ({ literal: { type: t, value: v } }), last = N('last'), code = N('code'), was = eq(last, lv('1000')), base = [noun('code', type), own('last', type, '1000')], set = { literal: { type: 'set', ...(t === 'enum' ? {} : { of: t }), values: V } }, none1 = t === 'enum' ? 'fails' : 'unfinished'
+    for (const [how, isIn] of [['一個一個比', x => any(...V.map(v => eq(x, lv(v))))], ['contains', x => o('contains', set, x)], ['in', x => ({ op: 'in', args: [x, V.map(lv)] })]]) {
+      const use = P('use', ['code'], { last: code }), asks = {
+        條件: [...P('use', ['code'], { last: code }, isIn(code)), inv(was)],
+        invariant: [...use, inv(not(all(isIn(last), not(was))))],
+        absence: [...use, claim({ kind: 'absence', after: was, never: all(isIn(last), not(was)) })],
+        公式: [form(If(isIn(code), L(1), L(0))), ...P('use', ['code'], { last: code }, eq({ formula: 'fx' }, L(1))), inv(was)],
+        for: [...use, noun('w', type), inv(not(all(isIn(N('w')), eq(last, N('w')), not(was))), { for: ['w'] })],
+        effect: [...P('use', ['code'], { last: If(isIn(code), code, lv('1000')) }), inv(was)],
+        ...(how === '一個一個比' ? { 決策表: [...P('use', ['code'], { last: code }).map(x => x.kind === 'operation' ? op('use', ['code'], ok(['last']), no1) : x), ...table('use', 'code', V), inv(was)] } : {}),
+        決策表讀Predicate: [...P('use', ['code'], { last: code }).map(x => x.kind === 'operation' ? op('use', ['code'], ok(['last']), no1) : x), rule({ expression: { predicates: { pp: { predicate: isIn(code) } } }, anchors: [{ operationId: 'use', kind: 'condition' }], decisionTable: { key: 'tb', inputs: ['pp'], rules: [{ when: { pp: true }, then: { result: 'ok' } }, { when: { pp: false }, then: { result: 'no' } }] } }), inv(was)],
+      }
+      const bad = how === 'in' && t === 'text', ask = (k, x, want) => { const nm = `寫死的集合 ${w}，${how}，${k}`, a = tn(nm, x, bad ? 'unfinished' : want, free); if (a && bad) check(`${nm}：原因`, a.reason.includes('沒有做的運算：in 的值不是'), a.reason) }
+      for (const [k, x] of Object.entries(asks)) ask(k, [...base, ...x], 'fails')
+      // 不在集合裡的：只收 0001，它不在集合裡。code 會存下來，不算「只和不會變的數比」，文字和整數走不到的只能說沒有查完
+      const only = P('use', ['code'], { last: code }, eq(code, lv('0001')))
+      ask('碰不到集合裡的', [noun('code', type), own('last', type, '0001'), ...only, inv(not(isIn(last)))], 'holds')
+      ask('碰不到集合裡的，走得到', [noun('code', type), own('last', type, '0001'), ...only, claim({ kind: 'reachability', assert: isIn(last) })], none1)
+      ask('只收集合裡的', [...base, ...P('use', ['code'], { last: code }, isIn(code)), inv(isIn(last))], 'holds')
+      // 沒有值（11 章 D498 (1)）：直接拿來問是求不出值，不是「不在裡面」；先用 isPresent 問過就求得出。z 一直沒有值，p 是選填的參數
+      const z = N('z'), pr = x => o('isPresent', x), none = [own('z', opt(type), null), own('hit', boo, false)], hit = (c) => P('use', ['p'], { hit: L(true) }, c)
+      ask('沒有值，不在裡面', [...none, inv(not(isIn(z)))], 'unfinished')
+      ask('沒有值，走得到', [...none, claim({ kind: 'reachability', assert: isIn(z) })], 'unfinished')
+      ask('沒有值，不會反過來', [...none, inv(isIn(z))], 'unfinished')
+      ask('沒有值，先問有沒有', [...none, inv(not(all(pr(z), isIn(z))))], 'holds')
+      ask('沒有值，先問有沒有，或', [...none, inv(any(not(pr(z)), isIn(z)))], 'holds')
+      ask('選填的參數，給了集合裡的', [...none, noun('p', opt(type)), ...hit(isIn(N('p'))), inv(not(N('hit')))], 'fails')
+      ask('選填的參數，沒給的時候', [...none, noun('p', opt(type)), ...hit(all(not(pr(N('p'))), isIn(N('p')))), inv(not(N('hit')))], 'unfinished')
+      ask('選填的參數，沒給的時候，先問有沒有', [...none, noun('p', opt(type)), ...hit(all(not(pr(N('p'))), pr(N('p')), isIn(N('p')))), inv(not(N('hit')))], 'holds')
+    }
+    // 空的集合：有值就不在裡面；沒有值照舊求不出
+    {
+      const isIn = x => o('contains', { literal: { ...set.literal, values: [] } }, x), use = P('use', ['code'], { last: code })
+      tn(`空的集合 ${w}，有值`, [...base, ...use, inv(not(isIn(last)))], 'holds', free)
+      tn(`空的集合 ${w}，走得到`, [...base, ...use, claim({ kind: 'reachability', assert: isIn(last) })], none1, free)
+      tn(`空的集合 ${w}，沒有值`, [own('z', opt(type), null), inv(not(isIn(N('z'))))], 'unfinished', free)
+      tn(`空的集合 ${w}，先問有沒有`, [own('z', opt(type), null), inv(not(all(o('isPresent', N('z')), isIn(N('z')))))], 'holds', free)
+    }
+    // 不是寫死的集合照舊沒有查完；和主張無關的不影響
+    const st = { type: 'set', of: type.type === 'enum' ? E(...V) : { type: t } }, half = vs => ({ literal: { ...set.literal, values: vs } })
+    for (const [k, xs, e] of [
+      ['存下來的', [own('ok3', st, V)], o('contains', N('ok3'), last)],
+      ['聯集', [], o('contains', o('union', half(V.slice(0, 1)), half(V.slice(1))), last)],
+      ['交集', [], o('contains', o('intersect', set, half(V.slice(1))), last)],
+      ['in 的選項有名詞', [own('v', type, '2000')], { op: 'in', args: [last, [lv('1000'), N('v')]] }],
+      ['in 沒有選項', [], { op: 'in', args: [last, []] }],
+    ]) {
+      const nm = `不是寫死的集合 ${w}，${k}`, a = tn(nm, [...base, ...xs, ...P('use', ['code'], { last: code }), inv(not(all(e, not(was))))], 'unfinished', free)
+      if (a) check(`${nm}：原因`, /沒有做的(運算：(contains|in) |型別：ok3)/.test(a.reason), a.reason)
+      tn(`${nm}：和主張無關`, [...base, ...xs, own('hit', boo, false), own('far', boo, false), ...P('other', [], { far: L(true) }, e), inv(not(N('hit')))], 'holds', free)
+    }
+  }
+  { // n 從 0 一直加一。最前面碰到的是 12；要走到 40 才不成立
+    for (const [how, isIn] of [['一個一個比', x => any(eq(x, L(12)), eq(x, L(40)))], ['contains', x => o('contains', { literal: { type: 'set', of: 'integer', values: ['12', '40'] } }, x)], ['in', x => ({ op: 'in', args: [x, [L(12), L(40)]] })]]) {
+    const n = N('n'), late = x => all(isIn(x), o('gt', x, L(12))), base = [own('n', int(0), '0'), ...P('inc', [], { n: o('add', n, L(1)) })], hit = own('hit', boo, false), last = own('last', int(0), '0'), low = inv(o('lte', N('last'), L(12)))
+    for (const [k, x] of Object.entries({
+      條件: [hit, ...P('use', [], { hit: L(true) }, late(n)), inv(not(N('hit')))],
+      invariant: [inv(not(late(n)))],
+      absence: [claim({ kind: 'absence', after: eq(n, L(0)), never: late(n) })],
+      公式: [hit, form(If(isIn(n), n, L(0))), ...P('use', [], { hit: L(true) }, o('gt', { formula: 'fx' }, L(12))), inv(not(N('hit')))],
+      for: [noun('w', int(0)), inv(not(all(isIn(N('w')), eq(n, N('w')), o('gt', n, L(12)))), { for: ['w'] })],
+      effect: [last, ...P('use', [], { last: If(isIn(n), n, L(0)) }), low],
+      ...(how === '一個一個比' ? { 決策表: [last, op('use', [], ok(['last']), no1), eff('use', { last: n }), ...table('use', 'n', ['12', '40']), low] } : {}),
+    })) tn(`寫死的集合 加到 40，${how}，${k}`, [...base, ...x], 'fails', { ...free, maxMs: 20000 })
+  } }
+}
+
+// ═══ 拿去算、比大小，或和小數、算出來的數比的整數，也是要剛好某一個數（§6 第 8 點，D587 (13)）═══
+// pick 用 fresh 挑 i 存進 last，只挑一次。e 只有 last 是 1 才會對。other 一直是 1（只有 tie 比過它）：1 被占住，挑不到，不能給反例；other 是 7 就挑得到
+{
+  const sys = { per: 'system' }, one = int(1), none = { size: undefined, only: undefined, subjects: undefined, wide: undefined, maxMs: 8000 }, no1 = { key: 'no', kind: 'failure', changes: [] }, boo = { type: 'boolean' }, last = N('last'), pr = o('isPresent', last)
+  const P = (k, ps, set, c, x = {}) => [op(k, ps, ok(Object.keys(set), x), ...(c ? [no1] : [])), ...(c ? [cond(k, c)] : []), eff(k, set)], own = (k, t, initial) => noun(k, t, { initial, ...sys })
+  const m2 = [own('m', one, '2'), ...P('sm', [], { m: L(2) })]
+  const ways = {
+    等於清單筆數: [[own('rows', list(undefined, { k: boo }), []), ...P('put', [], { rows: add({ k: L(true) }) }, o('lt', count('rows'), L(1)))], eq(last, count('rows'))],
+    每筆都算它的加總: [[own('rows', list(undefined, { k: boo }), [{ k: true }])], eq({ op: 'sum', list: 'rows', as: 'r', of: last }, L(1))],
+    存進清單再加總: [[own('rows', list(undefined, { k: one }), []), ...P('put', [], { rows: add({ k: last }) }, all(pr, o('lt', count('rows'), L(1))))], eq({ op: 'sum', list: 'rows', as: 'r', of: { field: 'k', of: 'r' } }, L(1))],
+    加一等於2: [[], eq(o('add', last, L(1)), L(2))],
+    減一等於0: [[], eq(o('sub', last, L(1)), L(0))],
+    自己加自己: [[], eq(o('add', last, last), L(2))],
+    加起來等於存著的: [m2, eq(o('add', last, L(1)), N('m'))],
+    公式: [[rule({ expression: { formulas: { fx: { expression: o('add', last, L(1)) } } } })], eq({ formula: 'fx' }, L(2))],
+    小於2: [[], o('lt', last, L(2))],
+    反過來大於: [[], o('gt', L(2), last)],
+    小於存著的: [m2, o('lt', last, N('m'))],
+    小於存著的小數: [[own('d', { type: 'decimal', scale: 1 }, '1.5'), ...P('sd', [], { d: { literal: { type: 'decimal', value: '1.5' } } })], o('lt', last, N('d'))],
+    選出來的: [[own('b', boo, false), ...P('fb', [], { b: L(true) })], eq(last, { op: 'if', condition: N('b'), then: L(1), else: L(0) })],
+  }
+  for (const [w, [x, e]] of Object.entries(ways)) for (const [k, ask] of Object.entries({
+    invariant: [claim({ kind: 'invariant', assert: not(all(pr, e)) })],
+    absence: [claim({ kind: 'absence', after: not(pr), never: all(pr, e) })],
+    條件裡: [own('hit', boo, false), ...P('fire', [], { hit: L(true) }, all(pr, e)), claim({ kind: 'invariant', assert: not(N('hit')) })],
+  })) {
+    const b = v => [noun('i', one), own('last', opt(one), null), own('other', one, v), own('tt', boo, false), ...P('tie', [], { tt: L(true) }, all(pr, eq(last, N('other')))), ...P('pick', [], { last: N('i') }, not(pr), { choices: [{ noun: 'i', fresh: true }] }), ...x, ...ask]
+    const nm = `D587 (13) 剛好某一個數，${w}，${k}`
+    if (!skip(nm)) { const a = truth(b('1'), 'c', {}, { ...range, ...none }); check(`${nm}：1 被占住`, ['holds', 'unfinished'].includes(a.verdict), { got: a.verdict, reason: a.reason, cex: a.cex }) }
+    tn(`${nm}：沒有占住`, b('7'), 'fails', none)
+  }
+}
+
 // ═══ 名字多準備 2 個有沒有差（和多準備 0、1 個比）═══
 if (!only) {
   let diff = 0

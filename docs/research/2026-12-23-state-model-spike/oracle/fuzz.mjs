@@ -1267,6 +1267,33 @@ function genAsk(seed) {
   }
   return { b: w.b, forced: askAll(`直接問 ${way}`, asks) }
 }
+// 寫死的集合：contains（enum、整數、文字）和 in（enum、整數）。code 存進 last，條件、公式、存進去的值、四種主張、for 都問在不在集合裡，集合每次隨便挑幾個值。
+// 另外算的答案把集合以外的文字、整數合成一個「別的」。last 一開始可能沒有值，直接問是求不出值，所以先用 isPresent 問
+function genSets(seed) {
+  s0 = seed * 7919 + 13; for (let i = 0; i < 5; i++) rnd()
+  const w = writer(), { noun, own, op, spec } = w, asks = [], t = pick(['enum', 'integer', 'text']), V = t === 'integer' ? ['12', '40', '700', '9000'] : ['ab', 'ij', 'xy', 'zz'], type = t === 'enum' ? ENUM(...V) : t === 'integer' ? INT(0) : { type: 'text' }, e = v => lit(t, v), loose = t !== 'enum', A = loose ? [...V, null] : V
+  const some = lo => { let s; do s = V.filter(() => P(0.45)); while (s.length < lo); return s }, isIn = (x, s) => t !== 'text' && s.length && P(0.5) ? { op: 'in', args: [x, s.map(e)] } : o('contains', { literal: { type: 'set', ...(t === 'enum' ? {} : { of: t }), values: s } }, x)
+  const opt = P(0.4), from = opt ? 'none' : pick(V), last = N('last'), code = N('code'), pr = x => opt ? all(o('isPresent', last), x) : x
+  const s1 = some(0), s4 = some(1), how = pick(['條件', '反過來', '公式', '存進去']), lock = P(0.6), back = pick(V), yes = v => how === '反過來' ? !s1.includes(v) : how === '存進去' ? true : s1.includes(v)
+  noun('code', type); own('last', opt ? { ...type, optional: true } : type, opt ? null : from); own('locked', BOO, false)
+  const inS1 = isIn(code, s1)
+  if (how === '公式') w.rule(null, { expression: { formulas: { fx: { expression: { op: 'if', condition: inS1, then: L(1), else: L(0) } } } } })
+  op('use', ['code'], { last: how === '存進去' ? { op: 'if', condition: inS1, then: code, else: e(back) } : code }, all(not(N('locked')), ...(how === '條件' ? [inS1] : how === '反過來' ? [not(inS1)] : how === '公式' ? [eq({ formula: 'fx' }, L(1))] : [])))
+  if (lock) op('lock', [], { locked: L(true) }, pr(isIn(last, s4)))
+  const next = s => [...(s.locked ? [] : A.filter(yes).map(v => ({ ...s, last: how === '存進去' && !s1.includes(v) ? back : v }))), ...(lock && s4.includes(s.last) ? [{ ...s, locked: true }] : [])], nodes = explore([{ last: from, locked: false }], next)
+  const reach = s => explore([s], next).map(n => n.s), [s2, s3, s5] = [some(0), some(0), some(1)], on = (s, x) => s.includes(x.last), at = new Set(nodes.map(n => n.s.last)), ask = (name, c, ok) => asks.push([name, spec(c), ok ? 'holds' : 'fails', loose])
+  ask('invariant', { kind: 'invariant', assert: not(pr(isIn(last, s2))) }, !nodes.some(n => on(s2, n.s)))
+  ask('invariant 都在裡面', { kind: 'invariant', assert: opt ? any(not(o('isPresent', last)), isIn(last, s5)) : isIn(last, s5) }, nodes.every(n => n.s.last === 'none' || on(s5, n.s)))
+  ask('reachability', { kind: 'reachability', assert: pr(isIn(last, s3)) }, nodes.some(n => on(s3, n.s)))
+  // after 和 never 不會在同一刻
+  const mid = s => !on(s2, s) && on(s3, s)
+  ask('absence', { kind: 'absence', after: pr(isIn(last, s2)), never: pr(all(not(isIn(last, s2)), isIn(last, s3))) }, !nodes.some(n => on(s2, n.s) && reach(n.s).some(mid)))
+  if (nodes.some(n => on(s2, n.s))) ask('recoverability', { kind: 'recoverability', when: pr(isIn(last, s2)), assert: pr(isIn(last, s3)) }, nodes.every(n => !on(s2, n.s) || reach(n.s).some(s => on(s3, s))))
+  noun('w', type)
+  ask('for', { kind: 'reachability', for: ['w'], assume: isIn(N('w'), s5), assert: pr(eq(last, N('w'))) }, s5.every(v => at.has(v)))
+  ask('for invariant', { kind: 'invariant', for: ['w'], assert: not(pr(all(isIn(N('w'), s5), eq(last, N('w'))))) }, !s5.some(v => at.has(v)))
+  return { b: w.b, forced: askAll(`寫死的集合 ${t} ${how}`, asks) }
+}
 const sortKeys = x => Object.fromEntries(Object.entries(x).sort((p, q) => p[0] < q[0] ? -1 : 1))
 // 永遠不會存在的主體（17 章 §2，D592）：車的名字是 enum，由一兩個操作用 fresh 或參數建立，條件、choices 的限制和存著的 other 各擋掉幾個名字。
 // 哪些名字建立過、哪些走得到 marked，全部走完就知道。建立過的每一個都走得到才是成立；一個都沒有建立過是走不到（D570 (8)）
@@ -1325,7 +1352,7 @@ function genStart(seed) {
   return { b: w.b, forced: askAll(`起始值${text ? '（文字）' : ''}`, [['永遠不是', spec({ kind: 'invariant', assert: not(e) }), hit ? 'fails' : 'holds'], ['走得到', spec({ kind: 'reachability', assert: e }), hit ? 'holds' : 'fails', !text && !hit], ['一開始之後永遠不是', spec({ kind: 'absence', after: not(o('isPresent', N('last'))), never: e }), hit ? 'fails' : 'holds']]) }
 }
 let filled = 0, unfilled = 0
-const GENS = { wire: genWire, ask: genAsk, never: genNever, start: genStart, dec: genDec, style: genStyle, used: genUsed, later: genLater, lead: genLead, clear: genClear, twice: genTwice, born: genBorn, many: genMany, keep: genKeep, lims: genLims, tried: genTried, vals: genVals, refs: genRefs, text: genText, gen, hap: genHap, ids: genIds, nums: genNums, comp: genComp }
+const GENS = { wire: genWire, ask: genAsk, sets: genSets, never: genNever, start: genStart, dec: genDec, style: genStyle, used: genUsed, later: genLater, lead: genLead, clear: genClear, twice: genTwice, born: genBorn, many: genMany, keep: genKeep, lims: genLims, tried: genTried, vals: genVals, refs: genRefs, text: genText, gen, hap: genHap, ids: genIds, nums: genNums, comp: genComp }
 const tally = {}, times = [], feats = process.env.FEATS ? new Tally() : null
 // FEATS=1 數寫法，FEATS=2 另外數「拿掉就變」（慢很多）。同一個種子的幾種問法是同一份規格，只算一份
 const countIt = (spec, verdict, seed, r) => feats?.add(spec, 'c', verdict, { group: seed, ...(process.env.FEATS === '2' ? { ask: z => { try { return truth(z, 'c', {}, r).verdict } catch { return 'x' } } } : {}) })
@@ -1344,7 +1371,7 @@ const idStats = { listed: [0, 0], not: [0, 0] }
 const rep = (seed, msg, x) => { bad++; console.log(`種子 ${seed}：${msg}`, JSON.stringify(x)?.slice(0, 700)) }
 for (let i = 0; i < count && Date.now() - t00 < budgetMs; i++) {
   const seed = S + i
-  const { b, timed, kind, ids, want, split, real, how, broken, two, loose, lims, fills, leads, bigger, forced, plainOf, r: own } = (GENS[process.env.GEN] ?? (seed % 29 === 14 ? genWire : seed % 29 === 3 ? genAsk : seed % 29 === 9 ? genNever : seed % 29 === 21 ? genStart : seed % 23 === 5 ? genStyle : seed % 23 === 17 ? genDec : seed % 19 === 8 ? genUsed : seed % 19 === 14 ? genLater : seed % 17 === 7 ? genLead : seed % 17 === 4 ? genClear : seed % 13 === 6 ? genMany : seed % 13 === 9 ? genKeep : seed % 13 === 11 ? genBorn : seed % 13 === 3 ? genTwice : seed % 11 === 6 ? genLims : seed % 3 === 0 ? genHap : seed % 7 === 5 ? genIds : seed % 7 === 1 ? genNums : seed % 7 === 3 ? genComp : seed % 7 === 2 ? genText : seed % 7 === 4 ? genRefs : gen))(seed)
+  const { b, timed, kind, ids, want, split, real, how, broken, two, loose, lims, fills, leads, bigger, forced, plainOf, r: own } = (GENS[process.env.GEN] ?? (seed % 29 === 14 ? genWire : seed % 29 === 3 ? genAsk : seed % 29 === 9 ? genNever : seed % 29 === 17 ? genSets : seed % 29 === 21 ? genStart : seed % 23 === 5 ? genStyle : seed % 23 === 17 ? genDec : seed % 19 === 8 ? genUsed : seed % 19 === 14 ? genLater : seed % 17 === 7 ? genLead : seed % 17 === 4 ? genClear : seed % 13 === 6 ? genMany : seed % 13 === 9 ? genKeep : seed % 13 === 11 ? genBorn : seed % 13 === 3 ? genTwice : seed % 11 === 6 ? genLims : seed % 3 === 0 ? genHap : seed % 7 === 5 ? genIds : seed % 7 === 1 ? genNums : seed % 7 === 3 ? genComp : seed % 7 === 2 ? genText : seed % 7 === 4 ? genRefs : gen))(seed)
   const r1 = { only: 'all', subjects: 1 + (seed % 5 === 0 ? 1 : 0), max: { n: 2 }, min: { n: 0 }, size: seed % 4 === 0 ? { items: 1, log: 2 } : 1, wide: [0, 2], maxStates: 500, maxMs: 4000, maxBytes: 3e8, ...(timed && seed % 2 === 0 ? { tickSeconds: 3600 } : {}), ...own } // 沒有給一格多長的，驗算自己決定
   if (forced) { done++; forced(seed); continue }
   if (want || bigger) { const c = new internals.Shape(b).cone(b.at(-1).data.expression.claims.c); r1.only = { operations: [...c.ops], nouns: [...c.nouns] } } // 無關的數超出上限時不能擋住相關的（§6）
