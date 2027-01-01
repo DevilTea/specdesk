@@ -2,7 +2,7 @@ import { UNKNOWN_VALUE, type ExpressionUnknown } from 'bedrock/expression'
 
 import { isRecord } from '../../../domain/validation'
 import type { ExpressionWorld } from '../expression-world'
-import type { NameGroup, NamePlaces, Values } from './values'
+import type { NameGroup, NameKind, NamePlaces, Values } from './values'
 
 /**
  * 名字可以互換（17 §6〔共識：D555〕）：換個名字算同一個狀態。規格裡寫出來的、`for` 的值和主張說的那一個主體不換。
@@ -35,20 +35,27 @@ export type One = Readonly<{ name: unknown; nouns: ReadonlyMap<string, unknown>;
 /** 一個狀態裡會放名字的部分。 */
 export type Named = Readonly<{ /** 主體的名詞 → 有沒有、是哪一個。 */ exists: ReadonlyMap<string, unknown>; nouns: ReadonlyMap<string, unknown>; picked: readonly string[]; others: ReadonlyMap<string, readonly One[]> }>
 
-type Found = Readonly<{ group: NameGroup; index: number }> | undefined
+type Found = Readonly<{ group: NameGroup; kind: NameKind; index: number }> | undefined
+const foundIn = (group: NameGroup, value: string): Found => {
+	for (const kind of group.kinds) {
+		const index = kind.indexOf(value)
+		if (index !== undefined) return { group, kind, index }
+	}
+	return undefined
+}
 /** 每一步都要問同樣的幾個文字，記著。 */
 const known = new WeakMap<readonly NameGroup[], Map<string, Found>>()
 /** 這個字串是不是一個名字；`group` 是這個地方放哪一組整數的編號，不放的是 undefined。 */
 export const nameIn = (groups: readonly NameGroup[], value: string, group: NameGroup | undefined): Found => {
 	if (group) {
-		const index = group.indexOf(value)
-		return index === undefined ? undefined : { group, index }
+		return foundIn(group, value)
 	}
 	let own = known.get(groups)
 	if (!own) known.set(groups, own = new Map())
 	if (!own.has(value)) {
-		const found = groups.find(item => !item.integers && item.indexOf(value) !== undefined)
-		own.set(value, found && { group: found, index: found.indexOf(value)! })
+		let found: Found
+		for (const item of groups) if (!item.integers) found ??= foundIn(item, value)
+		own.set(value, found)
 	}
 	return own.get(value)
 }
@@ -87,7 +94,7 @@ const byText = <T>(items: readonly T[]): readonly T[] => items.length < 2 ? item
  */
 export function normalise(world: ExpressionWorld, { groups, numbered: placesOf }: Names, { exists, nouns, picked, others }: Named): Named & Readonly<{ names: Renaming }> {
 	const names = new Map<string, string>()
-	const next = new Map<NameGroup, number>()
+	const next = new Map<NameKind, number>()
 	const take = (item: unknown, group: NameGroup | undefined): unknown => {
 		if (typeof item !== 'string') return item
 		const found = loose(groups, item, group)
@@ -95,9 +102,9 @@ export function normalise(world: ExpressionWorld, { groups, numbered: placesOf }
 		const key = nameKey(found.group, item)
 		const known = names.get(key)
 		if (known !== undefined) return known
-		const index = next.get(found.group) ?? 0
-		next.set(found.group, index + 1)
-		const name = found.group.generic(index)
+		const index = next.get(found.kind) ?? 0
+		next.set(found.kind, index + 1)
+		const name = found.kind.generic(index)
 		names.set(key, name)
 		return name
 	}
@@ -143,7 +150,8 @@ export function normalise(world: ExpressionWorld, { groups, numbered: placesOf }
 	const placed = new Map([...others].map(([subject, all]) => [subject, inOrder(all, one => oneText(subject, one), one => ({ ...one, name: take(one.name, placesOf(subject)?.group), nouns: numbered(one.nouns) }))]))
 	return { exists: existing, nouns: resorted(changed), others: new Map([...placed].map(([subject, all]) => [subject, byText(all.map(one => ({ ...one, nouns: resorted(one.nouns) })))])), picked: [...new Set(picked.flatMap((key) => {
 		const name = names.get(key)
-		const index = groups.find(group => nameKey(group, nameOf(key)) === key)?.indexOf(nameOf(key))
+		const own = groups.find(group => nameKey(group, nameOf(key)) === key)
+		const index = own && foundIn(own, nameOf(key))?.index
 		return name !== undefined ? [sameGroup(key, name)] : index !== undefined && index < FIXED_FROM ? [] : [key]
 	}))].sort(), names }
 }

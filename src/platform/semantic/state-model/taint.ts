@@ -23,7 +23,7 @@ export type PartialValues = Readonly<{
 }>
 
 export function partialValues(world: ExpressionWorld, facts: Facts, values: Values, unread: (operation: string, noun: string) => boolean): PartialValues {
-	const unfinished = (noun: string): boolean => !values.group(noun) && !values.domain(noun).complete
+	const unfinished = (noun: string): boolean => !values.tried(noun)
 	const given: PartialValues['given'] = ({ operation }, noun) => unfinished(noun) && (operation === undefined || (!unread(operation, noun) && !values.settled(operation, noun)))
 	const stored = new Set<string>()
 	const changes = nounUses(world).changes

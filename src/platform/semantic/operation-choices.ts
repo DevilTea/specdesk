@@ -166,7 +166,7 @@ const FRESH_KINDS: ReadonlySet<string> = new Set(['text', 'integer', 'enum', 'bo
 const canBeFresh = (type: StoredNounType | undefined): boolean => type !== undefined && FRESH_KINDS.has(type.type) && !type.optional
 
 /** 有限、但是至少有這麼多個值的，當成用不完（D564 (4)、D579 (11)；`choice-terms.ts` 的 `INEXHAUSTIBLE` 也是）。 */
-const ENDLESS = 2n ** 63n
+export const ENDLESS = 2n ** 63n
 /** 沒有寫樣式的文字：一行裡的任何字元。 */
 const ANY_TEXT = '.*'
 

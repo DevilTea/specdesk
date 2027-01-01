@@ -167,7 +167,7 @@ export function coverageOf(world: ExpressionWorld, facts: Facts, values: Values,
 		const tried = new Map<string, readonly unknown[]>()
 		const given = (noun: string): readonly unknown[] => {
 			const group = values.group(noun)
-			return group ? [...group.reserved, group.generic(0), group.generic(1)] : values.domain(noun).values
+			return group ? [...group.reserved.filter(value => values.fits(noun, value)), ...group.newAt(noun, 0), ...group.newAt(noun, 1)] : values.domain(noun).values
 		}
 		/** 一個存下來的地方試過的值：走過的，和存進去之前試過的（被條件擋掉的也算）。 */
 		const attempts = (place: Place): readonly unknown[] => {
