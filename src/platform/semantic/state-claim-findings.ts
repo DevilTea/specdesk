@@ -97,7 +97,10 @@ type Found = Readonly<{ kind: DiagnosticKind; code: string; message: string; rea
 
 /** 主張自己的那幾筆。 */
 function ownFindings(world: ExpressionWorld, answer: StateClaimAnswer, errors: ReadonlyMap<string, readonly ValidationDiagnostic[]>): readonly Found[] {
-	if (answer.status === 'fails') return [{ kind: 'knownContradiction', code: CLAIM_COUNTEREXAMPLE, message: answer.vacuous === 'subject' ? 'This claim does not hold: what it is about is never created, so it is never reached (17 §2, §5.4).' : 'This claim does not hold: the specification lets it be broken from the start (17 §5.4).' }]
+	if (answer.status === 'fails') {
+		const why = answer.vacuous === 'subject' ? 'what it is about is never created, so it is never reached (17 §2, §5.4)' : answer.asked ? `no sequence reaches it for ${givenText(world, answer.asked)} (17 §5.4)` : 'the specification lets it be broken from the start (17 §5.4)'
+		return [{ kind: 'knownContradiction', code: CLAIM_COUNTEREXAMPLE, message: `This claim does not hold: ${why}.${answer.asked ? `${answer.vacuous === 'subject' ? ` This is for ${givenText(world, answer.asked)}.` : ''} Other values may be unreachable too.` : ''}` }]
+	}
 	if (answer.status === 'undecided') {
 		const reasons = answer.reasons.map(reason => claimReason(reason, errors))
 		return [{ kind: 'checkIncomplete', code: CLAIM_CHECK_INCOMPLETE, message: `Checking this claim did not finish: ${reasons.map(reason => reasonText(world, reason)).join('; ')} (17 §5.6).`, reasons }]
@@ -109,6 +112,9 @@ function ownFindings(world: ExpressionWorld, answer: StateClaimAnswer, errors: R
 		case 'unsure': return [{ kind: 'checkIncomplete', code: 'claim.vacuous', message: 'This claim may check nothing: whether its condition is ever met is not certain (17 §2).' }]
 	}
 }
+
+/** 主張說的那一個叫什麼、`for` 的值是什麼；寫法和讀取的結果相同（傳輸值）。 */
+const givenText = (world: ExpressionWorld, asked: NonNullable<Extract<StateClaimAnswer, { status: 'fails' }>['asked']>): string => claimNames(world).given(asked).map(({ noun, value, unknown }) => `${noun.key} = ${unknown?.includes('') ? 'unknown' : JSON.stringify(value)}`).join(', ')
 
 function reasonText(world: ExpressionWorld, { code, operation, outcome, noun, nouns = [], lifecycle, lifecycles = [], node, errors = [], detail }: ClaimReason): string {
 	const at = [

@@ -2,7 +2,7 @@ import { rm } from 'node:fs/promises'
 
 import { afterAll, describe, expect, it, vi } from 'vitest'
 
-import { type Item, operationsOf } from './support/prototype-specs'
+import { type Item, operationsOf, productForm } from './support/prototype-specs'
 import { claimSpace } from './support/state-claim'
 
 // 第三次複查另外寫的小規格（docs/research/2026-12-23-state-model-spike/checks/rd/，docs/plan/state-model.md §3.3）。只用那裡的規格和主張，不跑 prototype 的引擎：`h.mjs` 換成只記下題目的。
@@ -68,5 +68,29 @@ describe.each(Object.entries(FILES))('%s', (file, { many = [], answers }) => {
 		const space = await claimSpace(cleanup, operations, claims)
 		const got = space.ask('c')
 		expect([title, got.startsWith('undecided') ? got : got.split(' ')[0]]).toEqual([title, answer])
+	})
+})
+
+describe('換成產品的寫法（support/prototype-specs.ts）', () => {
+	const noun = (key: string, type: unknown): Item => ({ kind: 'noun', data: { key, type } })
+	const rows = noun('rows', { type: 'list', identity: 'code', fields: { code: { type: 'text' } } })
+	const operation = (key: string, outcome: object, params: readonly string[] = []): Item => ({ kind: 'operation', data: { key, params, outcomes: [{ key: 'done', changes: ['rows'], ...outcome }] } })
+	const effect = (operationId: string, value: unknown): Item => ({ kind: 'rule', data: { anchors: [{ operationId, kind: 'effect', outcome: 'done' }], expression: { effects: [{ outcome: 'done', set: { rows: value } }] } } })
+
+	it('沒有改的清單只從那個操作拿掉：別的操作有同名的結果時照舊', () => {
+		const clear = { edit: { remove: { as: 'r' } } }
+		const found = productForm([rows, operation('keep', {}), operation('clear', {}), effect('keep', { noun: 'rows' }), effect('clear', clear)])
+		expect(found.filter(item => item.kind === 'operation').map(({ data }) => (data.outcomes as readonly { changes: unknown }[])[0]!.changes)).toEqual([[], ['rows']])
+		expect(found.filter(item => item.kind === 'rule')).toEqual([effect('clear', clear)])
+	})
+
+	it('`ref` 只換有寫限制的 `choices`，其他用法丟錯', () => {
+		const picked = noun('picked', { type: 'ref', list: 'rows' })
+		const limit: Item = { kind: 'rule', data: { anchors: [{ operationId: 'go', kind: 'choice', outcome: 'done', predicate: 'free' }], expression: { predicates: { free: { predicate: { op: 'isPresent', args: [{ noun: 'picked' }] } } } } } }
+		const pick = operation('go', { choices: [{ noun: 'picked' }] })
+		expect(JSON.stringify(productForm([rows, picked, pick, limit]).at(-1))).toContain('{"op":"exists","list":"rows","as":"own","holds":{"op":"eq","args":[{"field":"code","of":"own"},{"noun":"picked"}]}}')
+		expect(() => productForm([rows, picked, pick])).toThrow('picked')
+		expect(() => productForm([rows, picked, pick, limit, operation('other', {}, ['picked'])])).toThrow('picked')
+		expect(() => productForm([rows, picked, pick, limit, { kind: 'rule', data: { expression: { claims: { c: { kind: 'invariant', for: ['picked'] } } } } }])).toThrow('picked')
 	})
 })

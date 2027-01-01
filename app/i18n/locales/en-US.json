@@ -2875,6 +2875,7 @@
         "premise": "Its condition never happens, so there is nothing to check.",
         "unsure": "It is not certain that its condition ever happens, so there may be nothing to check."
       },
+      "unreached": "It cannot be reached for {values}. Other values may be unreachable too.",
       "excluded": "Left out because they never exist: {values}.",
       "limitsTitle": "The conclusion only counts within these limits",
       "reasonsTitle": "Why it is not finished",

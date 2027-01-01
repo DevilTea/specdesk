@@ -184,6 +184,7 @@ export function claimText(claim: Claim, copy: ClaimCopy): ClaimText {
 		scope,
 		notes: [
 			...result.vacuous ? [say(`vacuous.${result.vacuous}`)] : [],
+			...result.given?.length ? [say('unreached', { values: pairs(result.given) })] : [],
 			...result.excluded?.length ? [say('excluded', { values: result.excluded.map(pairs).join(say('group')) })] : [],
 			// 只列確定走得到的：有列時可能還有別的，沒有列而原因是值可能超出時，不代表走不到（17 §9.2）。
 			...result.outOfRange?.length ? [say('outOfRange.note')] : result.reasons?.some(item => item.code === 'value_out_of_type') ? [say('outOfRange.unsure')] : [],

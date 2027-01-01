@@ -124,6 +124,8 @@ export type ClaimResultView = Readonly<{
 	/** 永遠不會存在、所以沒有問的主體（17 §2〔共識：D588、D592〕）：每一筆是一組。 */
 	excluded?: readonly (readonly NounValue[])[]
 	reasons?: readonly ClaimReasonView[]
+	/** `reachability` 不成立、有 `for` 時：走不到的是哪一組，主張說的那一個叫什麼和 `for` 的值（和 {@link ClaimPath.given} 同一種寫法）。好幾組走不到時只列一組。有走法的寫在走法裡。 */
+	given?: readonly NounValue[]
 	/** `fails` 是反例，`holds` 是走得到的那一條路。 */
 	path?: ClaimPath
 	/** 沒有查完，但是有一條可能的走法會讓主張不成立。 */
@@ -155,7 +157,7 @@ export function claimResultView(world: ExpressionWorld, claim: RuleClaim, answer
 				...(trace ? { path: names.path(trace) } : {}),
 			}
 		}
-		case 'fails': return { ...common, ...(answer.vacuous ? { vacuous: answer.vacuous } : {}), ...(answer.trace ? { path: names.path(answer.trace) } : {}) }
+		case 'fails': return { ...common, ...(answer.vacuous ? { vacuous: answer.vacuous } : {}), ...(answer.asked ? some('given', names.given(answer.asked)) : {}), ...(answer.trace ? { path: names.path(answer.trace) } : {}) }
 		case 'undecided': return { ...common, reasons: answer.reasons.map(reason => names.reason(claimReason(reason, errors))), ...(answer.possible ? { possiblePath: names.path(answer.possible) } : {}) }
 	}
 }
@@ -315,8 +317,9 @@ export function claimNames(world: ExpressionWorld) {
 		}
 	}
 
+	const given = ({ names, given: own }: Trace['asked']): readonly NounValue[] => values(new Map([...names, ...own]))
 	const path = ({ start, steps, watchedFrom, asked }: Trace): ClaimPath => ({
-		...some('given', values(new Map([...asked.names, ...asked.given]))),
+		...some('given', given(asked)),
 		start: { ...some('values', values(start.nouns)), ...some('states', [...start.lifecycles].flatMap(([id, row]) => states(id, row))) },
 		steps: steps.map((item, index) => step(index === 0 ? start : steps[index - 1]!.state, item)),
 		...(watchedFrom === undefined ? {} : { watchedFrom }),
@@ -341,5 +344,5 @@ export function claimNames(world: ExpressionWorld) {
 			return {}
 		}
 	}
-	return { noun, lifecycle, subject, operation, limit, values, reason, path, outOfRange, scope }
+	return { noun, lifecycle, subject, operation, limit, values, given, reason, path, outOfRange, scope }
 }

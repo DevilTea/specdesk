@@ -24,14 +24,14 @@ export type ClaimCheckView =
 
 export const NOT_CHECKED: ClaimCheckView = Object.freeze({ checked: false })
 
-/** 一條主張和它檢查到哪裡，不含走法和全文。 */
-export type ClaimSummary = Readonly<{ id: string; key: string; title?: string; checked: boolean; state?: 'running' | 'queued' | 'unavailable' }> & Partial<Pick<ClaimResultView, 'conclusion' | 'level' | 'vacuous' | 'limits' | 'reasons'>>
+/** 一條主張和它檢查到哪裡，不含走法和全文。`given` 是 `reachability` 走不到的那一組。 */
+export type ClaimSummary = Readonly<{ id: string; key: string; title?: string; checked: boolean; state?: 'running' | 'queued' | 'unavailable' }> & Partial<Pick<ClaimResultView, 'conclusion' | 'level' | 'vacuous' | 'limits' | 'reasons' | 'given'>>
 /** 覆蓋的一個目標（17 §9.3〔推得：D492 (1)、D563〕）：只有成立、而且前提碰得到的算有覆蓋。 */
-export type ClaimTarget = Omit<ClaimSummary, 'limits' | 'reasons'> & Readonly<{ covered: boolean }>
+export type ClaimTarget = Omit<ClaimSummary, 'limits' | 'reasons' | 'given'> & Readonly<{ covered: boolean }>
 /** 一份交接會影響到的主張（17 §9.4）：參照，附結論、每一項限定和沒有查完的原因。`operations` 是經由範圍裡的哪幾個操作。 */
 export type AffectedClaim = ClaimSummary & Readonly<{ rule: string; operations: readonly string[] }>
 
-function conclusionOf({ id, key, title }: RuleClaim, view: ClaimCheckView): Omit<ClaimSummary, 'limits' | 'reasons'> {
+function conclusionOf({ id, key, title }: RuleClaim, view: ClaimCheckView): Omit<ClaimSummary, 'limits' | 'reasons' | 'given'> {
 	const { conclusion, level, vacuous } = view.result ?? {}
 	return {
 		id,
@@ -45,8 +45,8 @@ function conclusionOf({ id, key, title }: RuleClaim, view: ClaimCheckView): Omit
 	}
 }
 function summaryOf(claim: RuleClaim, view: ClaimCheckView): ClaimSummary {
-	const { limits, reasons } = view.result ?? {}
-	return { ...conclusionOf(claim, view), ...(limits ? { limits } : {}), ...(reasons ? { reasons } : {}) }
+	const { limits, reasons, given } = view.result ?? {}
+	return { ...conclusionOf(claim, view), ...(limits ? { limits } : {}), ...(reasons ? { reasons } : {}), ...(given ? { given } : {}) }
 }
 
 /** 一條 Rule 的每一條主張各是一個覆蓋的目標；沒有開放時是空的。 */
