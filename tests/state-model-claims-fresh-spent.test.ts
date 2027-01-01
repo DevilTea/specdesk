@@ -165,6 +165,15 @@ describe('要看到用完過才能說成立（17 §5.1）', () => {
 		expect((await at(spec(2, 3), claims)).ask()).toBe('holds')
 		expect((await at(spec(3, 2), claims)).ask()).toMatch(/^undecided .*choice_impossible/u)
 	})
+
+	it('別的主體現在存著的也避開，不是用 `fresh` 挑的也算', async () => {
+		const MINE = { per: { nounId: 'tmp:who' } }
+		const own = (who: string, room: number) => all(cmp('eq', n('who'), letter(who)), cmp('eq', n('room'), int(room)))
+		const spec = (last: number) => [noun('who', enumOf('A', 'B')), noun('room', within(1, last)), flag('has', false, MINE), noun('mine', { ...within(1, last), optional: true }, { ...MINE, initial: null }), number('puts', 0), flag('done'), noun('got', { ...within(1, last), optional: true }, { ...SYSTEM, initial: null }), ...does('put', { mine: n('room'), has: TRUE, puts: plus('puts', 1) }, { params: ['who', 'room'], when: all(not(yes(n('has'))), any(own('A', 1), own('B', 2))) }), ...does('pick', { got: n('room'), done: TRUE }, { when: all(cmp('eq', n('puts'), int(2)), not(yes(n('done')))), extra: fresh('room') })]
+		const claims = { c: reach(all(yes(n('done')), yes(n('has')))) }
+		expect((await at(spec(2), claims)).ask()).toMatch(/^undecided .*choice_impossible/u)
+		expect((await at(spec(3), claims)).ask()).toMatch(/^holds .*pick\(room=3\)/u)
+	})
 })
 
 describe('永遠不會有的那一個不問（17 §2〔共識：D588、D592〕）', () => {
