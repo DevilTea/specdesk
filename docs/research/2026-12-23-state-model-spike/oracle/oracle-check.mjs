@@ -4774,6 +4774,37 @@ const free = { size: undefined, only: undefined, subjects: undefined, wide: unde
   tn('D588 兩種主體 都是 1 到 3，同一組：同名的不問', pair(int(1, 3), int(1, 3), sameGroup(int(1, 3))), 'holds', wide)
   tn('D588 兩種主體 一種用得完、一種用不完：照樣問', pair(int(1), int(1, 3)), 'unfinished', wide) // 整數拿來和別組的比，走不到要列編號的限定
   tn('D588 兩種主體 文字和 enum：照樣問', pair(text, E('ab', 'ij')), 'fails', wide)
+  // 整數的名字：只被條件或限制擋掉的，不靠「不同的編號之間不會重複」，不列 ids；因為 fresh 要避開還存著的 5 才沒有的要列（§5.3）
+  for (const [w, x, ids] of [
+    ['參數，條件擋掉', [op('addCar', ['id'], ok([], { creates: 'car', whenExists: 'no' }), no1), cond('addCar', o('neq', N('id'), L(5)))], false],
+    ['fresh，限制擋掉', [...once('addCar', 'g', 'id', 'car'), choice('addCar', o('neq', N('id'), L(5)))], false],
+    ['fresh，還存著 5，限制也擋掉', [noun('other', opt(int(1)), { initial: '5', ...sys }), ...once('addCar', 'g', 'id', 'car'), choice('addCar', o('neq', N('id'), L(5)))], false],
+    ['fresh，還存著 5', [noun('other', opt(int(1)), { initial: '5', ...sys }), ...once('addCar', 'g', 'id', 'car'), cond('mark', any(not(o('isPresent', N('other'))), o('neq', N('id'), N('other'))))], true]]) {
+    const nm = `D592 整數的 ids，${w}`, a = tn(nm, [noun('id', int(1)), car, ...x, fireMark, ...(ids ? [] : [cond('mark', o('neq', N('id'), L(5)))]), claim(reach)], 'holds', wide)
+    if (a) check(`${nm}：限定`, a.limits.includes('ids') === ids, a.limits)
+  }
+  // 主張說的車從來沒有建立過，有關的步驟又因為放不下才做不到：四種主張都不能說成立（D570 (8)）。放得下就建立得了，所以不能說成立
+  {
+    const act = [op('addCar', ['id'], ok([], { creates: 'car', whenExists: 'no' }), no1), fireMark], five = E('u1', 'u2', 'u3', 'u4', 'u5')
+    const users = ut => [noun('u', ut), { kind: 'lifecycle', data: { key: 'usr', per: { nounId: 'u' }, initial: 'i', states: { i: { on: {} } } } }, noun('did', boo, { initial: false, per: { nounId: 'u' } }), noun('n', int(0, 5), { initial: '0', ...sys }), op('one', ['u'], ok(['did', 'n']), no1), cond('one', all(not(N('did')), o('lt', N('n'), L(5)))), eff('one', { did: L(true), n: o('add', N('n'), L(1)) })]
+    const log = [noun('log', list(undefined, { k: boo }), { initial: [], ...sys }), op('write', [], ok(['log'])), eff('write', { log: add({ k: L(true) }) })], num = [noun('n', int(0), { initial: '0', ...sys }), op('inc', [], ok(['n'])), eff('inc', { n: o('add', N('n'), L(1)) })]
+    const ways = [
+      ['5 個使用者', [...users(five), cond('addCar', o('gte', N('n'), L(5)))], wide, { ...wide, subjects: 5 }],
+      ['使用者用不完', [...users(text), cond('addCar', o('gte', N('n'), L(5)))], wide, null],
+      ['清單的筆數', [...log, cond('addCar', o('gte', count('log'), L(5)))], { ...wide, size: 2 }, { ...wide, size: 5 }],
+      ['數字的上限', [...num, cond('addCar', o('gte', N('n'), L(5)))], { ...wide, max: { n: 2 } }, { ...wide, max: { n: 5 } }]]
+    const asks = { invariant: { kind: 'invariant', assert: not(st('marked')) }, absence: { kind: 'absence', after: st('new'), never: st('marked') }, recoverability: { kind: 'recoverability', when: st('marked'), assert: st('new') }, eventually: { kind: 'eventually', when: st('marked'), assert: st('new') } }
+    for (const [w, x, small, big] of ways) for (const [k, c] of Object.entries(asks)) {
+      const b = [noun('id', E('ab', 'ij')), car, ...act, ...x, claim(c)]
+      tn(`D570 (8) 沒有建立過，${w}，${k}`, b, 'unfinished', small)
+      if (big) tn(`D570 (8) 放得下就建立得了，${w}，${k}`, b, k === 'recoverability' && w !== '5 個使用者' ? 'unfinished' : 'fails', big) // 清單和數還會再變多，「之後怎麼走都到不了」說不準
+      // 和主體無關的主張照限定的規則；條件永遠不通過、別的都放得下時，照定義是成立
+      if (k === 'invariant' && w === '5 個使用者') {
+        tn('D570 (8) 主張沒有說到主體：照限定的規則', [...b.slice(0, -1), noun('bad', boo, { initial: false, ...sys }), op('set', [], ok(['bad']), no1), cond('set', o('gte', N('n'), L(5))), eff('set', { bad: L(true) }), claim({ kind: 'invariant', assert: not(N('bad')) })], 'holds', wide)
+      }
+      if (w === '5 個使用者') tn(`D570 (8) 條件永遠不通過，${k}`, [noun('id', E('ab', 'ij')), car, ...act, ...users(E('ua', 'ub')), cond('addCar', all(L(false), o('gte', N('n'), L(1)))), claim(c)], { v: 'holds', vacuous: true }, wide)
+    }
+  }
   // 車用 fresh、停車場由參數建立：一定先有停車場時，同名的那一對不可能同時存在；沒有先後時車可以先建立
   for (const first of [true, false]) tn(`D592 車 fresh、停車場由參數建立，${first ? '一定先有停車場：同名的不問' : '沒有先後：照舊問'}`, pair(text, text).flatMap(x => x.data.key === 'addLot' ? [op('addLot', ['lid'], ok(['gb'], { creates: 'lot', whenExists: 'no' }), no1)] : [x]).concat(first ? [cond('addCar', N('gb'))] : []), first ? 'holds' : 'fails', wide)
   { // 列出來的是哪幾個；for 的值照舊每一個都算，就算它就是主體
