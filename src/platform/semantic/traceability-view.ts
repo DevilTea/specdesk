@@ -86,6 +86,8 @@ export type TraceabilityRow = Readonly<{
 	findings: readonly CoverageFinding[]
 	/** 範例的目標、命中和斷言（D455 第 (1) 點）：只是報告，不改變這一列算不算有依據。 */
 	exampleTargets: TraceabilityExampleTargets
+	/** 狀態模型的主張，每一條是一個目標（`coverage.ts`）；沒有時沒有這個欄位。 */
+	claims?: CoverageReport['rows'][number]['claims']
 }>
 
 export type TraceabilityView = Readonly<{
@@ -187,6 +189,7 @@ export async function traceabilityView(index: DerivedIndex, report: CoverageRepo
 			marks: row.marks,
 			...(row.boundaries ? { boundaries: row.boundaries } : {}),
 			normalization: row.normalization,
+			...(row.claims ? { claims: row.claims } : {}),
 			findings: findings.get(row.nodeId) ?? [],
 			exampleTargets: {
 				...withoutScenarioRows(row.exampleTargets),

@@ -20,6 +20,7 @@ import { answerStateClaim, askedClaim, type StateClaimAnswer } from '../src/plat
 import { constructsUsed } from '../src/platform/semantic/state-model/constructs'
 import { relevantTo } from '../src/platform/semantic/state-model/relevant'
 import { checkedStateModelViews } from '../src/platform/semantic/state-model-views'
+import { traceabilityView } from '../src/platform/semantic/traceability-view'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { useSlicedClaims } from './support/expressions'
 import { does, flag, n, number, plus, TRUE } from './support/state-claim'
@@ -204,6 +205,9 @@ describe('覆蓋和交接', () => {
 			['empty', 'holds', 'proved', 'premise', false], ['fails', 'fails', undefined, undefined, false], ['other', 'holds', 'proved', undefined, true], ['proved', 'holds', 'proved', undefined, true],
 		])
 		expect(row.status).toBe('gap')
+		// 追溯矩陣和 `get_coverage` 帶同一份。
+		const view = await traceabilityView(index, report)
+		expect([view.rows.find(item => item.rule.id === row.nodeId)!.claims, view.summary.claims]).toEqual([row.claims, report.summary.claims])
 		expect(report.summary.claims).toEqual({ targets: 4, covered: 2, proved: 2, bounded: 0, unchecked: 0 })
 		// 還沒有開放時沒有這個欄位。
 		const closed = await computeCoverage(await stateIndex({ ...space, claims: undefined } as never))
