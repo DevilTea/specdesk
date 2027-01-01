@@ -1,0 +1,19 @@
+狀態模型 4a 正式對照，第 1 步：compare/cases/ 的 17 份（64f447d9f）。指令：formal/run.sh cases.mjs cases
+
+102211.json                    寫不進去 ｜ semantic.ref_key_unresolved outcome: "ok" is not an outcome this Rule has an effect anchor on (none); write one of those, or add an effect anchor on the outcome to this Rule (11 §7.3, D489).；semantic.ref_key_unresolved outcome: "ok2" is not an outcome this Rule has an effect anchor on (none); write   "" ｜  ""   
+25113.json                     4b 才有：eventually
+295256.json                    相同：不成立 ｜  fails "" ｜ fails []   驗算 22 ms、14 個狀態
+3853-one-account.json          4b 才有：eventually
+3853-over-limit.json           4b 才有：eventually
+45101.json                     相同：成立 ｜  holds [] ｜ holds []   驗算 93 ms、810 個狀態
+80143.json                     4b 才有：eventually
+91041.json                     相同：不成立 ｜  fails "" ｜ fails []   驗算 2 ms、3 個狀態
+92215.json                     都沒有查完 ｜  undecided ["subject_not_given"] ｜ unfinished ["subjects"] assert 有不知道的時刻，或只靠推不出來的一步不成立  驗算 60 ms、380 個狀態
+93928-each.json                4b 才有：eventually
+93928-limited.json             4b 才有：eventually
+93928.json                     4b 才有：eventually
+car-over-any-one.json          4b 才有：eventually
+car-over-eventually.json       4b 才有：eventually
+car-over-hourly.json           相同：成立 ｜  holds ["values"] ｜ holds ["numbers/start"]   驗算 69 ms、129 個狀態
+car-over-recoverability.json   驗算沒有確認：走完了，沒有結論 ｜  fails "" ｜ unfinished [] 試過的走法到不了 assert  驗算 3 ms、7 個狀態
+fresh-used-up-unrelated.json   規格有錯 ｜ expression.composition_invalid undecided ["spec_invalid"] ｜  ""   

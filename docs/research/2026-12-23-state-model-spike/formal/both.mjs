@@ -2,7 +2,8 @@
 import { truth } from '../oracle/oracle.mjs'
 import { ask, world } from './product.mjs'
 
-export const LIMITS = { maxTime: +(process.env.PRODUCT_MS ?? 5000), maxMs: +(process.env.ORACLE_MS ?? 5000), maxStates: +(process.env.ORACLE_STATES ?? 20000) }
+/** 狀態數預設不給，用驗算自己的：給太大時它先把記憶體用完，反而沒有結論（B2）。 */
+export const LIMITS = { maxTime: +(process.env.PRODUCT_MS ?? 5000), maxMs: +(process.env.ORACLE_MS ?? 5000), maxStates: process.env.ORACLE_STATES ? +process.env.ORACLE_STATES : undefined }
 /** 產品的限定，換成驗算的說法。 */
 const KIND = { rows: 'size', subjects: 'subjects', number: 'max', values: 'values', setting: 'setting', start: 'start', treated_as_endless: 'assumes', names_apart: 'ids' }
 
@@ -18,7 +19,7 @@ export async function both(batch, { give = false, key = 'c', space, written = fa
 	const range = give ? { ...(Object.keys(size).length ? { size } : {}), ...(many ? { subjects: many } : {}) } : {}
 	const t = process.cpuUsage()
 	let o
-	try { globalThis.DEADLINE = undefined; o = truth(structuredClone(batch), key, {}, { maxMs: LIMITS.maxMs, maxStates: LIMITS.maxStates, ...range }) } catch (e) { o = { verdict: '丟出', reason: e.stack.split('\n').slice(0, 4).join(' | ') } }
+	try { globalThis.DEADLINE = undefined; o = truth(structuredClone(batch), key, {}, { maxMs: LIMITS.maxMs, ...(LIMITS.maxStates ? { maxStates: LIMITS.maxStates } : {}), ...range }) } catch (e) { o = { verdict: '丟出', reason: e.stack.split('\n').slice(0, 4).join(' | ') } }
 	const u = process.cpuUsage(t), a = brief(p)
 	const b = { verdict: o.verdict, reason: o.reason?.slice(0, 300), limits: o.limits, assumes: o.assumes, vacuous: o.vacuous, unborn: o.unborn?.length, complete: o.complete, chosen: o.chosen, states: o.states, cex: o.verdict === 'fails' ? o.cex : undefined, ms: Math.round((u.user + u.system) / 1000) }
 	return { class: classify(a, b), level: level(a, b), given: Object.keys(range), product: a, oracle: b }

@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { both } from './both.mjs'
 import { world } from './product.mjs'
 import { to4a } from './spec.mjs'
-const line = (n, r) => console.log(n.padEnd(30), r.class, '｜', r.why ?? '', r.product?.verdict ?? '', JSON.stringify(r.product?.reasons?.map(x => x.code) ?? r.product?.limits ?? ''), '｜', r.oracle?.verdict ?? '', JSON.stringify(r.oracle?.limits ?? ''), r.oracle?.verdict === 'unfinished' ? r.oracle.reason.slice(0, 100) : '', r.level ?? '')
+const line = (n, r) => console.log(n.padEnd(30), r.class, '｜', r.why ?? '', r.product?.verdict ?? '', JSON.stringify(r.product?.reasons?.map(x => x.code) ?? r.product?.limits ?? ''), '｜', r.oracle?.verdict ?? '', JSON.stringify(r.oracle?.limits ?? ''), r.oracle?.verdict === 'unfinished' ? r.oracle.reason.slice(0, 100) : '', r.level ?? '', r.oracle ? `驗算 ${r.oracle.ms} ms、${r.oracle.states ?? '?'} 個狀態` : '')
 /** 主張的名稱改成產品收的寫法（小寫開頭）。 */
 const named = batch => batch.map(x => x.data.expression?.claims ? { ...x, data: { ...x.data, expression: { ...x.data.expression, claims: Object.fromEntries(Object.entries(x.data.expression.claims).map(([k, v]) => [k.toLowerCase(), v])) } } } : x)
 /** `eventually` 的主張拿掉。 */
@@ -20,7 +20,10 @@ if (only !== 'real') for (const f of readdirSync(dir)) {
 	line(f, await both(to4a(b), { key }))
 }
 if (only !== 'cases' && existsSync(process.argv[3] ?? '')) for (const l of readFileSync(process.argv[3], 'utf8').trim().split('\n')) {
-	const { name, batch, claim } = JSON.parse(l), own = batch.findLast(x => x.data.expression?.claims).data.expression.claims[claim]
+	const { name, batch, claim } = JSON.parse(l)
+	/* 第三個參數：只跑這幾條，例如 B2,C4 */
+	if (process.argv[4] && !process.argv[4].split(',').includes(claim)) continue
+	const own = batch.findLast(x => x.data.expression?.claims).data.expression.claims[claim]
 	if (own.kind === 'eventually' || name.includes(' G')) { console.log(name.padEnd(30), '4b 才有'); continue }
 	const b = to4a(names(only4a(named(batch))), 'written'), space = await world(b)
 	line(name, await both(b, { key: claim.toLowerCase(), space, written: true }))

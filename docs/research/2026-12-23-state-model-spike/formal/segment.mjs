@@ -1,0 +1,27 @@
+// 跑一段：segment.mjs <輸出的 jsonl> <組:從:到,…>。組是 g（compare/ 的產生器，編號照舊）、s（寫死的集合）、d（D566 的比較）。
+// 編號除以 8 餘 4–7 的那一半把產品算的清單筆數和主體個數交給驗算，餘 0–3 的什麼都不交。已經在輸出檔裡的跳過，所以停了可以接著跑。
+import { appendFileSync, existsSync, readFileSync } from 'node:fs'
+import { make } from '../compare/gen-subjects.mjs'
+import { both } from './both.mjs'
+import { KINDS, makeCompares, makeSets } from './gen-formal.mjs'
+import { to4a } from './spec.mjs'
+const [file, wanted] = process.argv.slice(2), had = new Set(existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l).id) : []), until = Date.now() + +(process.env.FOR_MS ?? 1e9)
+let left = 0
+for (const part of wanted.split(',')) {
+	const [set, a, z] = part.split(':')
+	for (let s = +a; s <= +z; s++) {
+		const id = set + s
+		if (had.has(id)) continue
+		if (Date.now() > until) { left++; continue }
+		const kind = KINDS[s % 4]
+		let r
+		try {
+			const { batch, tags } = set === 'g' ? make(s, kind) : set === 's' ? makeSets(s) : makeCompares(s)
+			/* 種類和交不交的奇偶錯開，四種主張各有一半 */
+			r = { give: Math.floor(s / 4) % 2 === 1, tags: [...tags], ...await both(to4a(batch), { give: Math.floor(s / 4) % 2 === 1 }) }
+		} catch (e) { r = { class: '工具丟出', why: e.stack.split('\n').slice(0, 3).join(' | ') } }
+		appendFileSync(file, JSON.stringify({ id, kind, ...r }) + '\n')
+	}
+}
+console.log(left ? `時間到，還有 ${left} 份` : '跑完')
+process.exit(0)

@@ -1,0 +1,43 @@
+狀態模型 4a 正式對照，第 1 步：31 條真實的主張（2027-01-01）
+引擎和驗算都是 origin/main 64f447d9f。什麼範圍都不交給驗算；每條 60 秒 CPU 以內（驗算 maxMs 60000，狀態數和記憶體用驗算的預設值），引擎 10 秒。
+31 條是 38 條扣掉 A6、A11、E3（eventually）和 G1–G4（讀現在）：A1–A5、A7–A10、A12、B1–B8、C1–C4、D1–D3、E1、E2、E4、F1–F3。
+變更集和證據兩章的 mustRun 先拿掉；和產品的測試一樣不看這幾份規格原有的錯（token 那章的 operation_reads_triggered_state 等）。
+
+結果：引擎成立 30、不成立 1（B2）；驗算成立 24、不成立 1（B2）、沒有查完 6（C2、E2、E4、F1–F3，都是用完預算）。結論相反 0。這 6 條沒有獨立確認。
+狀態數上限要用預設值：給 1,000 萬時驗算先用完記憶體，B2 變成沒有結論。C4 每條 5–10 秒時查不完，60 秒內有結論（成立，約 24 秒）。
+
+指令（repo root）：
+sh docs/research/2026-12-23-state-model-spike/run.sh product/claims38-batches.mjs <c38.jsonl>
+ORACLE_MS=60000 PRODUCT_MS=10000 sh docs/research/2026-12-23-state-model-spike/formal/run.sh cases.mjs real <c38.jsonl>
+
+改寫 每個分類各要幾位核准 F1               驗算沒有確認：用完預算 ｜  holds ["size"] ｜ unfinished ["size"] 用完預算（for {"changeSetId":"n1"}）  驗算 51196 ms、867581 個狀態
+改寫 每個分類各要幾位核准 F2               驗算沒有確認：用完預算 ｜  holds ["size"] ｜ unfinished ["size"] 用完預算（for {"changeSetId":"n1"}）  驗算 46655 ms、725870 個狀態
+改寫 每個分類各要幾位核准 F3               驗算沒有確認：用完預算 ｜  holds ["size"] ｜ unfinished ["size"] 試過的走法到不了 assert（for {"changeSetId":"n1"}）  驗算 58816 ms、1022633 個狀態
+真實 token B1                    相同：成立 ｜  holds ["values"] ｜ holds ["numbers/start"]   驗算 319 ms、356 個狀態
+真實 token B2                    相同：不成立 ｜  fails "" ｜ fails ["subjects","numbers/start"]   驗算 3021 ms、20002 個狀態
+真實 token B3                    相同：成立 ｜  holds ["values"] ｜ holds ["numbers/start"]   驗算 42 ms、45 個狀態
+真實 token B4                    相同：成立 ｜  holds ["values"] ｜ holds ["numbers/start"]   驗算 36 ms、77 個狀態
+真實 token B5                    相同：成立 ｜  holds ["values"] ｜ holds ["numbers/start"]   驗算 28 ms、45 個狀態
+真實 token B6                    相同：成立 ｜  holds ["values"] ｜ holds ["numbers/start"]   驗算 271 ms、356 個狀態
+真實 token B7                    相同：成立 ｜  holds ["values"] ｜ holds ["numbers/start"]   驗算 204 ms、356 個狀態
+真實 token B8                    相同：成立 ｜  holds ["values"] ｜ holds ["numbers/start"]   驗算 29 ms、45 個狀態
+真實 主題和 Rule C1                 相同：成立 ｜  holds ["size"] ｜ holds ["size"]   驗算 2488 ms、5000 個狀態
+真實 主題和 Rule C2                 驗算沒有確認：用完預算 ｜  holds ["ids","size"] ｜ unfinished ["ids","size","subjects"] 只放了一個主體，不能說成立：N:changeSetId（for {"topicId":"n1","changeSetId":"n1"}）  驗算 56419 ms、65529 個狀態
+真實 主題和 Rule C3                 相同：成立 ｜  holds ["ids","size"] ｜ holds ["ids","size"]   驗算 3363 ms、1032 個狀態
+真實 主題和 Rule C4                 相同：成立 ｜  holds ["size"] ｜ holds ["size"]   驗算 23613 ms、65529 個狀態
+真實 證據和版本 E1                    相同：成立 ｜  holds [] ｜ holds []   驗算 515 ms、2484 個狀態
+真實 證據和版本 E2                    驗算沒有確認：用完預算 ｜  holds ["subjects"] ｜ unfinished ["subjects"] 只放了一個主體，不能說成立：N:changeSetId（for {"changeSetId":"v0"}）；放 2 個時用完預算  驗算 30246 ms、24808 個狀態
+真實 證據和版本 E4                    驗算沒有確認：用完預算 ｜  holds [] ｜ unfinished ["subjects"] 只放了一個主體，不能說成立：N:changeSetId（for {"changeSetId":"v0"}）；放 2 個時用完預算  驗算 31860 ms、24808 個狀態
+真實 變更集 A1                      相同：成立 ｜  holds ["setting","max"] ｜ holds ["max"]   驗算 649 ms、830 個狀態
+真實 變更集 A10                     相同：成立 ｜  holds ["setting","max"] ｜ holds ["max"]   驗算 277 ms、830 個狀態
+真實 變更集 A12                     相同：成立 ｜  holds ["setting","max"] ｜ holds ["max"]   驗算 310 ms、830 個狀態
+真實 變更集 A2                      相同：成立 ｜  holds ["setting","max"] ｜ holds ["max"]   驗算 560 ms、830 個狀態
+真實 變更集 A3                      相同：成立 ｜  holds ["setting","max"] ｜ holds ["max"]   驗算 534 ms、830 個狀態
+真實 變更集 A4                      相同：成立 ｜  holds ["setting","max"] ｜ holds ["max"]   驗算 385 ms、830 個狀態
+真實 變更集 A5                      相同：成立 ｜  holds ["setting","max"] ｜ holds ["max"]   驗算 442 ms、830 個狀態
+真實 變更集 A7                      相同：成立 ｜  holds ["setting","max"] ｜ holds ["max"]   驗算 370 ms、830 個狀態
+真實 變更集 A8                      相同：成立 ｜  holds ["setting","max"] ｜ holds ["max"]   驗算 367 ms、830 個狀態
+真實 變更集 A9                      相同：成立 ｜  holds ["setting","max"] ｜ holds ["max"]   驗算 349 ms、830 個狀態
+真實 豁免 D1                       相同：成立 ｜  holds [] ｜ holds []   驗算 656 ms、2484 個狀態
+真實 豁免 D2                       相同：成立 ｜  holds [] ｜ holds []   驗算 542 ms、2484 個狀態
+真實 豁免 D3                       相同：成立 ｜  holds [] ｜ holds []   驗算 12 ms、24 個狀態

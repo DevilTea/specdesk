@@ -52,6 +52,9 @@ function legal(batch) {
 	/* 名詞的型別是 ref：寫成識別欄位的型別（少掉「在那份清單裡」） */
 	for (const d of items('noun')) if (d.type.type === 'ref') { const l = nouns[d.type.list].type; d.type = { ...l.fields[l.identity], ...(d.type.optional ? { optional: true } : {}) } }
 	batch = oneEnum(batch)
+	/* 沒有操作會改的名詞不寫屬於誰 */
+	const changing = new Set(batch.filter(x => x.kind === 'operation').flatMap(x => x.data.outcomes.flatMap(q => q.changes ?? [])))
+	for (const { kind, data: d } of batch) if (kind === 'noun' && d.per && !d.outside && !changing.has(d.key)) delete d.per
 	for (const { data: d } of batch.filter(x => x.kind === 'rule')) if (d.anchors) d.anchors = d.anchors.filter(a => a.event ? /* 操作觸發的事件不看環境的條件（17 章 §1.3） */ !fired[a.lifecycleId + '.' + a.event] : /* 條件讀到這個操作會改的狀態，產品擋掉：不要這個條件 */ !(a.predicate && ['condition', 'permission'].includes(a.kind) && reads(batch, { predicate: a.predicate }).some(x => fired[a.operationId]?.has(x.state?.lifecycleId))))
 	return batch
 }

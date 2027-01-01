@@ -34,6 +34,8 @@ export function operationsOf(batch) {
 		const { claims: own, ...expression } = whole ?? {}
 		if (own) claims = own
 		for (const k of ['predicates', 'formulas', 'effects']) if (expression[k] && Object.keys(expression[k]).length === 0) delete expression[k]
+		/* 公式的型別產品一定要寫，驗算的格式沒有；產生器寫的公式都是整數，不是的話產品會說型別不合 */
+		if (expression.formulas) expression.formulas = Object.fromEntries(Object.entries(expression.formulas).map(([k, v]) => [k, { type: { type: 'integer' }, ...v }]))
 		/* 環境事件的條件：產品不能在錨點上寫 Predicate，寫成一張表，Predicate 是 true 才產生事件（17 章 §8.1） */
 		const gates = anchors?.filter(a => a.event && a.predicate) ?? [], others = anchors?.filter(a => !gates.includes(a))
 		if (gates.length) for (const a of gates) { const key = `gate${n}`; rule({ anchors: [{ lifecycleId: a.lifecycleId, event: a.event, kind: 'condition' }], decisionTable: { key, inputs: [a.predicate], outputs: [{ key: 'pass', type: { type: 'boolean' } }], hitPolicy: 'unique', rules: [{ key: 'on', when: { [a.predicate]: true }, then: { pass: true } }, { key: 'off', when: { [a.predicate]: false }, then: { pass: false } }], guards: [{ event: a.event, output: 'pass', values: [true] }] } }) }
