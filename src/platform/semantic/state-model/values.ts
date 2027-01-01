@@ -551,13 +551,26 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 	const groups: NameGroup[] = []
 	const groupAt = new Map<string, NameGroup>()
 	const unsupported = new Set([...odd, ...tooMany])
+	/** 互相存入的整數上下限不同時，放得進一個、放不進另一個的，每一種各一個（17 §1.5）：準備的名字每一個都放得下，只試那些看不到不合型別的那一次。 */
+	const narrower = (types: readonly (StoredFieldType | StoredNounType | undefined)[]): readonly string[] => (['min', 'max'] as const).flatMap((side) => {
+		const ends = types.map(type => isNumeric(type) ? boundsOf(type)[side] : undefined)
+		const by = whole(side === 'min' ? -1 : 1)
+		return [...new Map(ends.flatMap(end => end ? [[`${end.top}`, end] as const] : [])).values()].flatMap((end) => {
+			let value = plus(end, by)
+			// 一定挑不到的換下一個。
+			while (dated('integer').has(wholeText(value)!)) value = plus(value, by)
+			const inside = ends.some(other => other === undefined || order(value, other) === 0 || order(value, other) === (side === 'min' ? 1 : -1))
+			return inside ? [wholeText(value)!] : []
+		})
+	})
 	for (const keys of members.values()) {
 		const places = keys.map(key => known.get(key)!)
 		const types = places.map(place => scalarAt(world, place.type))
 		const integers = types.some(type => type?.type === 'integer')
 		if (integers) {
 			const identifying = places.some(place => fresh.has(place.noun) || identifies(world, place.noun) || isIdentity(world, place))
-			const bounded = types.some(type => type?.type === 'integer' && type.min !== undefined && type.max !== undefined)
+			// 一個有下限、一個有上限也算：準備的名字要每一個都放得下。
+			const bounded = ['min', 'max'].every(side => types.some(type => type?.type === 'integer' && type[side as 'min' | 'max'] !== undefined))
 			if (!identifying || bounded || keys.some(key => counted.has(key))) continue
 		}
 		const formats = integers ? [] : places.map(place => textFormat(world, place.type)!)
@@ -569,7 +582,7 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 			for (const [at, place] of places.entries()) if (place.fields.length === 0 && plan?.partial.has(formats[at]!.key)) partial.add(place.noun)
 			if (!plan || named.length === 0) continue
 		}
-		const reserved = [...new Set([...plan?.tried ?? [],...keys.flatMap(key => [...links.textsAt(key)]), ...extra.get(root(keys[0]!)) ?? []])].sort()
+		const reserved = [...new Set([...integers ? narrower(types) : [], ...plan?.tried ?? [],...keys.flatMap(key => [...links.textsAt(key)]), ...extra.get(root(keys[0]!)) ?? []])].sort()
 		const own = sought.has(integers ? 'integer' : 'text') ? places.filter(place => place.fields.length === 0 && fresh.has(place.noun)).map(place => place.noun).sort() : []
 		const classes = new Map<string, string[]>()
 		for (const value of [...new Set(own.flatMap(noun => [...barred(noun)]))].sort()) if (!reserved.includes(value)) {

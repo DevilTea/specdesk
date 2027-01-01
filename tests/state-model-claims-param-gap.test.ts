@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { all, claimSpace, does, flag, happens, n, NATURAL, not, number, NUMBER, plus, SYSTEM, TRUE } from './support/state-claim'
-import { cmp, effect, failure, field, int, type Json, noun, operation, outcome, predicated, rule, TEXT, yes } from './support/state-model'
+import { cmp, effect, field, int, type Json, noun, operation, outcome, predicated, rule, TEXT, yes } from './support/state-model'
 
 // 參數之間差一個數，其中一個存下來再和門檻比（17 §5.1〔共識：D566〕）：關鍵的那一組沒試到時不能說成立。答案照 17 章手推。
 
