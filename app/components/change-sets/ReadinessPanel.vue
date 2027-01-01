@@ -559,7 +559,7 @@ const kindLabel = (scope: ReadinessScope) => t(`spec.kind.${scope.kind}`)
                           >{{ entry.thread }}</bdi>
                         </template>
                       </div>
-                      <SpecReached :items="reachedOf(entry.finding)" />
+                      <SpecReached :items="reachedOf(entry)" />
                     </template>
                   </SpecFindings>
                 </div>

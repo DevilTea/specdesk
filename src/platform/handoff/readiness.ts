@@ -3,10 +3,12 @@ import type { ValidationDiagnostic } from '../derived-index/index'
 import { diagnosticMatchKey, markPreExisting } from '../derived-index/validate'
 import type { DecisionBind, DecisionBinding, DecisionFinding, DecisionKind } from '../reviews/decision-binding'
 import { ACTIVE_REVIEW_STATES, REVIEW_THREAD_KIND } from '../reviews/threads'
+import type { OutOfRangeView } from '../semantic/claim-evidence'
 import type { CoverageReport } from '../semantic/coverage'
 import { EFFECT_RESULT_CODES } from '../semantic/effect-results'
 import { definitionPath } from '../semantic/expression-format'
 import { NORMALIZATION_HINT_CODE } from '../semantic/normalization'
+import { CLAIM_OUT_OF_RANGE } from '../semantic/state-claim-findings'
 import type { HandoffExpansion } from './expansion'
 import type { HandoffPinned, HandoffSource } from './pinned'
 import type { KnownContradiction, WaiverEvaluator } from './waivers'
@@ -109,6 +111,8 @@ export type ReadinessEntry = Readonly<{
 	missing?: string
 	/** 取第一筆時一筆符合的都沒有的清單（D498 (2)）；這時沒有 `missing`。 */
 	unmatched?: string
+	/** 檢查主張時確定走到的不合型別，和怎麼走到（17 §9.2）；有效的豁免涵蓋時也帶。 */
+	reached?: OutOfRangeView
 	thread?: string
 	/** 變更集的 base 上就有同樣的項目（D459），不是這個變更集造成的。 */
 	preExisting?: true
@@ -218,7 +222,7 @@ const FORMULA_OUT_OF_RANGE_CODE = 'formula.result_out_of_range'
 
 /** 操作的結果（`operation.ts`）和它的 `effect` 的已知矛盾：同一個結果的兩個不一致（`operation-conclusions.ts`，D464 (2)、D495），操作後的值不合型別、ref 指不到（`effect-results.ts`，D519）；系統自己挑的值挑不到（`choice-checks.ts`，D524）。 */
 const OUTCOMES_PATH = '/outcomes'
-const OUTCOME_CODES: readonly string[] = ['effect.conflict', ...EFFECT_RESULT_CODES, 'operation.choice_impossible']
+const OUTCOME_CODES: readonly string[] = ['effect.conflict', ...EFFECT_RESULT_CODES, 'operation.choice_impossible', CLAIM_OUT_OF_RANGE]
 
 /** 範圍外的 Rule 檔案裡要算已知矛盾的一個位置：`path` 本身或底下；有 `codes` 時只算這些診斷碼。 */
 export type ExpandedPosition = Readonly<{ path: string; codes?: readonly string[] }>
@@ -226,7 +230,7 @@ export type ExpandedPosition = Readonly<{ path: string; codes?: readonly string[
 /**
  * 只因依賴展開才帶進來的定義（D362）裡，由範圍外的 Rule 持有的決策表（D411）、公式和 Predicate（D423）：持有它們的 Rule 的 ID → 那條 Rule 檔案裡
  * 要算的位置（依字碼排序）。決策表和公式的位置上的已知矛盾都算；Predicate 的位置上只算歸屬公式的超出值域。展開的操作（D463）是操作的 ID → `/outcomes` 上的
- * `effect.conflict`（D495）、`effect.result_out_of_range`、`effect.ref_target_missing`（D519）和 `operation.choice_impossible`（D524）。這些位置上的已知矛盾擋交接，記在這些 Rule、操作上的豁免算進來。
+ * `effect.conflict`（D495）、`effect.result_out_of_range`、`effect.ref_target_missing`（D519）、`operation.choice_impossible`（D524）和檢查主張時走到的不合型別 `claim.out_of_range_reached`（17 §5.4「照舊擋 G2」）。這些位置上的已知矛盾擋交接，記在這些 Rule、操作上的豁免算進來。
  */
 export function expandedDefinitionPositions(expansion: Pick<HandoffExpansion, 'nodes' | 'definitions'>): ReadonlyMap<string, readonly ExpandedPosition[]> {
 	const inScope = new Set(expansion.nodes.map(node => node.id))
@@ -414,7 +418,7 @@ export function computeHandoffReadiness(input: ReadinessInput): HandoffReadiness
 	for (const [position, diagnostic] of input.diagnostics.entries()) {
 		if (diagnostic.node === undefined) continue
 		const finding = { code: diagnostic.code, node: diagnostic.node, path: diagnostic.path }
-		const extra = { ...(diagnostic.target === undefined ? {} : { target: diagnostic.target }), ...(diagnostic.missing === undefined ? {} : { missing: diagnostic.missing }), ...(diagnostic.unmatched === undefined ? {} : { unmatched: diagnostic.unmatched }), ...marked(diagnosticsBefore[position]) }
+		const extra = { ...(diagnostic.target === undefined ? {} : { target: diagnostic.target }), ...(diagnostic.missing === undefined ? {} : { missing: diagnostic.missing }), ...(diagnostic.unmatched === undefined ? {} : { unmatched: diagnostic.unmatched }), ...(diagnostic.reached === undefined ? {} : { reached: diagnostic.reached }), ...marked(diagnosticsBefore[position]) }
 		if (!inScope.has(diagnostic.node)) {
 			// 依賴鏈上範圍外的決策表和公式：只算它們自己位置上的已知矛盾（D411、D423）。
 			if (diagnostic.kind === 'knownContradiction' && onExpanded(diagnostic.node, diagnostic.path, diagnostic.code)) classify(diagnostic.kind, { finding, message: diagnostic.message, ...extra })

@@ -20,7 +20,7 @@ import { lifecycleScenarios, scenarioReading, type LifecycleScenarioView, type S
 import { nounHints, readingSegments, segmentNouns, stepSegments, type NounHint, type ReadingSegment } from '../../platform/semantic/reading-text'
 import { firstExampleRowSteps } from '../../platform/semantic/gherkin'
 import { SCENARIO_SECTIONS, type ScenarioSection } from '../../platform/semantic/schema'
-import { validateWith } from '../../platform/derived-index/validate'
+import { coveredRanges, validateWith } from '../../platform/derived-index/validate'
 import { waiverEvaluator } from '../../platform/handoff/waivers'
 import { claimGate, claimsAbout, onlyClaims, type ClaimGate } from '../../platform/semantic/claim-plan'
 import { sourceOwner } from './claim-owners'
@@ -241,11 +241,12 @@ const STABLE_ROW_POSITION = /^\/examples\/rows\/([^/]+)(?:\/|$)/u
 
 /**
  * 位置在 `id` 這個節點的已知矛盾（{@link NodeContradictionView}）。`stablePath` 把 validate 用順序寫的位置換成不隨順序改變的寫法（和記錄豁免時
- * 同一個換法，`handoff/waivers.ts`）。依 validate 的順序，同一個診斷碼和位置只列一次。
+ * 同一個換法，`handoff/waivers.ts`）。依 validate 的順序，同一個診斷碼和位置只列一次。沒有列出來的走得到的不合型別（`coveredRanges`）排在最後：merge 可能單獨擋它（17 §9.2，D594 (4)），
+ * 這裡只看一個版本，分不出來，所以一律列，才選得到。
  */
 export function nodeContradictions(diagnostics: readonly Readonly<{ node?: string; kind?: string; code: string; path: string; message: string; reached?: OutOfRangeView }>[], id: string, stablePath: (node: string, path: string) => string): readonly NodeContradictionView[] {
 	const found = new Map<string, { code: string; path: string; message: string; row?: string; count: number; reached: OutOfRangeView[] }>()
-	for (const diagnostic of diagnostics) {
+	for (const diagnostic of [...diagnostics, ...coveredRanges(diagnostics).map(({ item }) => item)]) {
 		if (diagnostic.node !== id || diagnostic.kind !== 'knownContradiction') continue
 		const path = stablePath(id, diagnostic.path)
 		const key = `${diagnostic.code}\u0000${path}`
