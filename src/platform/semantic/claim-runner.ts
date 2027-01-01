@@ -16,8 +16,8 @@ import { ranOutOfCpu } from './state-claim'
  * - **誰還要**：背景的主張記著是誰要的（`owner`，例如一個變更集）。同一個 `owner` 換了內容、或 {@link releaseClaims} 之後，沒有人要、也沒有人在等的就停掉，不佔著 worker。
  *   一個 `owner` 要的都算完時就不再記著它。
  * - **先算誰**（{@link ClaimUrgency}）：有人在等的比背景的先；在背景排隊的有人開始等時往前提。
- * - **可能和上次不同的結果**：同樣的內容算出來的結果都相同，例外是狀態模型的主張用完 CPU 時間而沒有查完（17 §5.6 的 `budget`）：機器忙的時候同樣的時間走得比較少。它照樣快取，不自己重算；
- *   有人說要再算一次（`validate` 帶 `wait`；{@link requestClaims} 的 `retry`，{@link claimMayDiffer}）才重算。
+ * - **可能和上次不同的結果**：同樣的內容算出來的結果都相同，例外是狀態模型的主張用完 CPU 時間而沒有查完（17 §5.6 的 `budget`）：機器忙的時候同樣的時間走得比較少。它照樣快取，要不要再算由呼叫端決定
+ *   （{@link claimMayDiffer}、{@link ClaimRequestItem} 的 `again`）；再算的時候舊的結果照樣給人看，新的出來才換掉。
  * - 只放在記憶體：重開之後重新算，除了上面那一種，結果一定相同。
  */
 export type ClaimExecutor = (job: ClaimJob, control?: ClaimControl) => Promise<unknown>
@@ -48,8 +48,8 @@ export const RESULT_LIMIT = 50_000
 type Running = { promise: Promise<unknown>; started: boolean; stopped: boolean; waiters: number; watchers: number; changed?: () => void; stop?: () => void }
 type Active = Readonly<{
 	execute: ClaimExecutor
-	/** `mayDiffer`：再算一次可能不同（檔頭）。 */
-	results: Map<string, Readonly<{ value: unknown; mayDiffer: boolean }>>
+	/** `runs`：再算一次可能不同的（檔頭）已經算過幾次；其他的沒有。 */
+	results: Map<string, Readonly<{ value: unknown; runs?: number }>>
 	running: Map<string, Running>
 	/** 算過、沒有結果的原因。 */
 	failures: Map<string, string>
@@ -84,12 +84,14 @@ function start(target: Active, job: ClaimJob, keep: boolean, waiters = 0): Runni
 	const promise = target.execute(job, control).then((value) => {
 		const frozen = freeze(value)
 		target.failures.delete(job.key)
-		if (keep) target.results.set(job.key, { value: frozen, mayDiffer: job.subject?.kind === 'stateClaim' && ranOutOfCpu(frozen) })
+		if (keep) target.results.set(job.key, { value: frozen, ...(job.subject?.kind === 'stateClaim' && ranOutOfCpu(frozen) ? { runs: (target.results.get(job.key)?.runs ?? 0) + 1 } : {}) })
 		if (target.results.size > RESULT_LIMIT) target.results.delete(target.results.keys().next().value!)
 		return frozen
 	}, (error: unknown) => {
-		// 沒有人要而停掉的不是失敗。
-		if (!running.stopped) {
+		const before = target.results.get(job.key)
+		// 沒有人要而停掉的不是失敗；再算一次時算不出來，照舊用之前的結果。
+		if (!running.stopped && before) target.results.set(job.key, { ...before, runs: (before.runs ?? 0) + 1 })
+		else if (!running.stopped) {
 			target.failures.set(job.key, error instanceof Error ? error.message : String(error))
 			if (target.failures.size > RESULT_LIMIT) target.failures.delete(target.failures.keys().next().value!)
 		}
@@ -141,17 +143,18 @@ export function claimStatus(world: ExpressionWorld, subject: ClaimSubject): Read
 	return { key, status }
 }
 
-/** 這個鍵有結果，但是再算一次可能不同（檔頭）：要不要再算由人決定。 */
-export function claimMayDiffer(key: string): boolean {
-	return active?.results.get(key)?.mayDiffer === true
+/** 這個鍵有結果，但是再算一次可能不同（檔頭）：已經算過幾次，和是不是正在再算。 */
+export function claimMayDiffer(key: string): Readonly<{ runs: number; running: boolean }> | undefined {
+	const runs = active?.results.get(key)?.runs
+	return runs === undefined ? undefined : { runs, running: active!.running.has(key) }
 }
 
-/** `status` 是呼叫端看的時候的狀態：那時還沒有結果的，現在剛好算完了就用它，`retry` 也不再算一次。 */
-export type ClaimRequestItem = Readonly<{ world: ExpressionWorld; subject: ClaimSubject; status?: ClaimStatus }>
+/** `again`：有結果也再算一次，值是看的時候算過幾次（{@link claimMayDiffer}）；排到它時已經又算過的，就用新的。 */
+export type ClaimRequestItem = Readonly<{ world: ExpressionWorld; subject: ClaimSubject; again?: number }>
 
 /**
- * `owner` 現在要這些主張（照給的順序排隊），在背景算；全部排進去時完成，不等算完。它之前要的、這次沒有列的不再算在它身上，沒有別人要也沒有人在等的停掉。算過沒有結果的、結果可能和上次不同的（檔頭）只在
- * `retry` 時再算；開始重算時舊的結果就拿掉。回傳這些主張的鍵。
+ * `owner` 現在要這些主張（照給的順序排隊），在背景算；全部排進去時完成，不等算完。它之前要的、這次沒有列的不再算在它身上，沒有別人要也沒有人在等的停掉。算過沒有結果的只在 `retry` 時再算。
+ * 回傳這些主張的鍵。
  *
  * 一次可能有幾千個，所以分段做；中途同一個 `owner` 又要了別的（內容又換了）或被放掉時，剩下的不排。
  */
@@ -168,18 +171,18 @@ export async function requestClaims(owner: string, items: readonly ClaimRequestI
 	}
 	const keys = jobs.map(job => job.key)
 	if (target.turns.get(owner) !== turn) return keys
-	// 呼叫端看過還沒有結果的不算「再算一次」。
-	const again = new Set(options.retry === true ? jobs.filter((job, position) => items[position]!.status === undefined && target.results.get(job.key)?.mayDiffer === true).map(job => job.key) : [])
-	const open = jobs.filter(job => (!target.results.has(job.key) || again.has(job.key)) && (options.retry === true || !target.failures.has(job.key)))
+	const again = new Map(jobs.flatMap((job, position) => items[position]!.again === undefined ? [] : [[job.key, items[position]!.again] as const]))
+	/** 有結果，不用再算。 */
+	const settled = (key: string) => target.results.has(key) && (!again.has(key) || again.get(key) !== target.results.get(key)!.runs)
+	const open = jobs.filter(job => !settled(job.key) && (options.retry === true || !target.failures.has(job.key)))
 	const wanted = new Set(open.map(job => job.key))
 	if (wanted.size > 0) target.owners.set(owner, wanted)
 	else target.owners.delete(owner)
 	sweep(target)
 	for (const job of open) {
 		if (target.turns.get(owner) !== turn) return keys
-		if (again.delete(job.key)) target.results.delete(job.key)
 		// 別人剛好算完了，不用再記著。
-		if (target.results.has(job.key)) wanted.delete(job.key)
+		if (settled(job.key)) wanted.delete(job.key)
 		else if (!target.running.has(job.key)) {
 			target.failures.delete(job.key)
 			start(target, job, true)

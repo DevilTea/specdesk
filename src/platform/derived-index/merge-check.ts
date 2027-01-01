@@ -3,7 +3,7 @@ import { claimGate, claimMark, type ClaimGate, type OpenClaim } from '../semanti
 import { buildDerivedIndex, type DerivedIndex, type ValidationDiagnostic, type WorkspaceIndexConfig } from './index'
 import { gitTreeSnapshot } from './snapshot'
 import { replayedOn } from './new-contradictions'
-import { diagnosticMatchKey, diagnosticMatchKeyIn, indexClaimMarks, markPreExisting, stablePathIn, validateWith, vanishedNodes } from './validate'
+import { coveredRanges, diagnosticMatchKey, diagnosticMatchKeyIn, indexClaimMarks, markPreExisting, stablePathIn, validateWith, vanishedNodes } from './validate'
 
 /** merge 前驗證的結果（{@link validateMergeResult}）。 */
 export type MergeValidation = Readonly<{
@@ -92,11 +92,20 @@ export async function compareForMerge({ index: result, diagnostics: found, gate 
 	const stuck = fresh.filter((_, position) => origins[position] === 'unavailable')
 	const awaited = new Set(fresh.flatMap((item, position) => origins[position] === 'pending' || (origins[position] === 'unavailable' && !deadToo(item)) ? [placeOf(item, resultPath)] : []))
 	const waitingFor = (item: ValidationDiagnostic) => item.sampling ? waiting.get(placeOf(item, resultPath)) : undefined
+	// 既有的診斷說過、所以沒有列出來的走得到的不合型別（17 §9.2〔共識：D594〕）：說過的那幾筆都不是新造成的，走得到卻是時，另外列出來擋。
+	const told = new Set(fresh.filter(item => caused.includes(item) || awaited.has(placeOf(item, resultPath))))
+	const quiet = coveredRanges(found).filter(({ by }) => !by.some(item => told.has(item))).map(({ item }) => item)
+	const known = markPreExisting(quiet, [...before, ...coveredRanges(before).map(({ item }) => item)], diagnosticMatchKeyIn(result), diagnosticMatchKeyIn(base))
+	const unmatched = quiet.filter((_, position) => !known[position])
+	const ranges = claimGate('now')
+	const quietOrigins = await replayedOn(base, result, unmatched, ranges)
+	const reached = unmatched.filter((_, position) => quietOrigins[position] === 'new')
+	const reachedLater = new Set(unmatched.filter((_, position) => quietOrigins[position] === 'pending').map(item => placeOf(item, resultPath)))
 	return {
-		diagnostics: [...found, ...vanishedNodes(base, result)],
-		contradictions: caused.filter(item => !waitingFor(item)),
+		diagnostics: [...found, ...reached, ...vanishedNodes(base, result)],
+		contradictions: [...caused.filter(item => !waitingFor(item)), ...reached],
 		result,
-		open: [...open, ...replays.open.filter(item => awaited.has(placeOf(item, resultPath))), ...new Set([...caused, ...stuck].flatMap(item => waitingFor(item) ?? []))],
+		open: [...open, ...replays.open.filter(item => awaited.has(placeOf(item, resultPath))), ...ranges.open.filter(item => reachedLater.has(placeOf(item, resultPath))), ...new Set([...caused, ...stuck].flatMap(item => waitingFor(item) ?? []))],
 	}
 }
 

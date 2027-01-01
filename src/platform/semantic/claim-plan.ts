@@ -197,3 +197,8 @@ export function onlyClaims(gate: ClaimGate, only: (subject: ClaimSubject, place:
 	const peek: ClaimGate['peek'] = (world, subject, place) => only(subject, place) || peeked(subject) ? gate.peek(world, subject, place) : 'outside'
 	return { ...gate, peek, look: (world, subject, place) => only(subject, place) ? gate.look(world, subject, place) : peek(world, subject, place) }
 }
+
+/**
+ * 診斷可能報在一個節點上的主張（{@link onlyClaims} 用）：位置在它上面的；狀態模型的主張的診斷也會報在操作和名詞上（17 §9.2），在走完之前不知道是哪幾個，所以節點不是 Rule 時全部都看。
+ */
+export const claimsAbout = (world: ExpressionWorld, node: string) => (subject: ClaimSubject, place: ClaimPlace): boolean => place.node === node || (subject.kind === 'stateClaim' && world.rule(node) === undefined)
