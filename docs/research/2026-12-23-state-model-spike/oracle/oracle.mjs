@@ -579,6 +579,9 @@ class Shape {
   onlyPicked(slot) {
     const n = slotNoun(slot), f = slot[0] === 'f' ? slot.slice(slot.lastIndexOf('/') + 1) : null, d = this.nouns.get(n)
     if (!has(d, 'initial') || d.outside === 'free') return false
+    // 整數的起始值只有還存著時才避開，不另外記（D590），所以寫了起始值的要放；清單的識別欄位另外記著
+    const t = this.nounType(n)
+    if (this.base(f === null ? t : this.type(t.fields[f]))?.type === 'integer' && (f === null || f !== t.identity) && (f === null ? d.initial !== null : (d.initial ?? []).some(r => r[f] != null))) return false
     for (const m of this.info.values()) for (const o of m.outcomes) if ((o.changes ?? []).includes(n)) {
       const mine = new Set((o.choices ?? []).filter(c => c.fresh).map(c => c.noun)), sets = m.sets.filter(s => s.outcome === o.key && s.noun === n)
       const ok = x => x === undefined || x === null || !!x.absent || (x.op === 'if' ? ok(x.then) && ok(x.else) : x.literal ? x.literal.value === null : x.noun !== undefined && mine.has(x.noun))
@@ -635,7 +638,7 @@ class Shape {
         for (const m of this.info.values()) if (this.picksIn(m, g) || m.outcomes.some(o => o.creates && parts.kinds.includes(this.kindOfLc(o.creates)))) ops.add(m.key)
       }
       // 有地方拿去比的，和它有關的名詞現在的值也要避開（§1.1），所以一起放；reachability 也是，走到目標之前可能一定要先占住那個值（D587 (13)）。
-      // 只會存進挑來的值的，只問有沒有一種走法時不用放：挑過的和起始值本來就另外記著（整數的起始值也是，見 firstIds），別的操作先挑走則可以不去做
+      // 只會存進挑來的值的，只問有沒有一種走法時不用放：挑過的本來就另外記著，文字的起始值是寫出來的、也一直避開，整數寫了起始值的照樣放（onlyPicked）；別的操作先挑走則可以不去做
       for (const k of [...ops]) if (this.info.has(k)) for (const x of want) if (this.picksNoun(this.info.get(k), x)) for (const s of this.kin(claim, x)) if (this.openPicks(claim, this.info.get(k)).includes(x) || !this.onlyPicked(s)) nouns.add(slotNoun(s))
       // 第 6 點的前半：相關的名詞存著的 ref 指的清單
       for (const n of [...nouns]) if (this.storedAll.has(n)) for (const l of this.refLists(n)) nouns.add(l)
@@ -2832,8 +2835,8 @@ class Model extends Shape {
   // 由操作建立的主體一開始還沒有，它的名詞不算
   get firstIds() {
     if (this._first) return this._first
-    const out = this._first = { ints: [], names: new Set(), at: [] }, ids = this.idSlots // ints：[哪一個整數, 單一名詞是哪一組（清單的識別欄位是 null，一律避開）]；at：[哪一組（§1.1 的三種關係）, 哪一個整數]，和哪一個 fresh 都無關的單一名詞不算。文字只算清單的識別欄位；單一名詞的起始值要和 fresh 挑的有關才避開（near）
-    const see = (slot, t0, v) => { const t = this.base(t0)?.type; if (v === null || v === undefined) return; if (this.freshKind(t0) === 'text') { if (ids.has(slot)) out.names.add(v) } else if (t === 'integer' && this.groups.get(slot)?.id1) { const g = this.groups.get(slot); out.ints.push([Number(v), ids.has(slot) ? null : g]); if (ids.has(slot) || picks.has(g)) out.at.push([this.flow.get(slot), Number(v)]) } }
+    const out = this._first = { ints: [], names: new Set(), at: [] }, ids = this.idSlots // ints：清單的識別欄位一開始的整數，以後都避開；單一名詞和別的欄位的起始值不算以前挑過的，只有還存著時才避開（D590）。at：[哪一組（§1.1 的三種關係）, 哪一個整數]，給編號的限定看（§5.3），有關的單一名詞也在裡面，還存著時避開它靠的也是這個前提；和哪一個 fresh 都無關的不算。文字只算清單的識別欄位；單一名詞的起始值要和 fresh 挑的有關才避開（near）
+    const see = (slot, t0, v) => { const t = this.base(t0)?.type; if (v === null || v === undefined) return; if (this.freshKind(t0) === 'text') { if (ids.has(slot)) out.names.add(v) } else if (t === 'integer' && this.groups.get(slot)?.id1) { const g = this.groups.get(slot); if (ids.has(slot)) out.ints.push(Number(v)); if (ids.has(slot) || picks.has(g)) out.at.push([this.flow.get(slot), Number(v)]) } }
     const picks = new Set(this.allOps.flatMap(o => o.outcomes).flatMap(o => o.choices ?? []).filter(c => c.fresh).map(c => this.groupN(c.noun)))
     for (const n of this.nouns.values()) if (has(n, 'initial') && n.initial !== null && !n.definedBy && !this.kinds.get(this.nounKind.get(n.key))?.made) {
       const t = this.type(n.type)
@@ -2912,15 +2915,14 @@ class Model extends Shape {
       return flows.size > 1 || picked.some(g => leans.has(g)) || this.firstIds.at.some(([g, v]) => lits.has(v) && picked.some(p => p !== g))
     })
   }
-  // 起始值沒有寫的：看這個起點是什麼。記成以前挑過的整數；單一名詞的另外記是哪一組（of），有關的 fresh 才避開
+  // 起始值沒有寫的：看這個起點是什麼，清單的識別欄位記成以前挑過的整數（單一名詞的不算，D590）
   firstPicked(vals, subs) {
     if (![...this.opm.values()].some(m => m.outcomes.some(o => (o.choices ?? []).some(c => c.fresh && this.base(this.nounType(c.noun))?.type === 'integer' && !this.runsOut(c.noun))))) return []
     const open = (ks, v) => Object.fromEntries(ks.filter(k => !has(this.nouns.get(k), 'initial')).map(k => [k, v[k]])), s = new Map()
-    const see = v => { for (const [k, x] of Object.entries(v)) { if (x === null || x === undefined || isUnk(x)) continue; const t = this.nounType(k), one = (g, y, id) => { const n = g?.id1 ? this.trueInt(y) : null; if (n !== null) s.set(`${n} ${id ? '' : g.id}`, id ? { g: 'Z', v: n } : { g: 'Z', v: n, of: g.id }) }
-      if (t.type !== 'list') one(this.groupN(k), x, false); else for (const f of Object.keys(t.fields)) for (const row of x) one(this.groupF(k, f), row[f], this.idSlots.has(`f:${k}/${f}`)) } }
+    const see = v => { for (const [k, x] of Object.entries(v)) { const f = this.nounType(k).identity; if (f === undefined || !Array.isArray(x)) continue; for (const row of x) { const n = this.groupF(k, f)?.id1 ? this.trueInt(row[f]) : null; if (n !== null) s.set(n, { g: 'Z', v: n }) } } }
     see(open(this.sys, vals))
     for (const q of this.kinds.values()) if (!q.made) for (const i of subs[q.id] ?? []) if (i) see(open(q.nouns, i.v))
-    return [...s.values()].sort((a, b) => a.v - b.v || `${a.of ?? ''}`.localeCompare(`${b.of ?? ''}`))
+    return [...s.values()].sort((a, b) => a.v - b.v)
   }
   // fresh 不能用的值（§1.1「fresh 要和哪些值不同」）。回傳的 Set 多一個 unk：用過的值裡有幾個不知道是什麼，可能就是要挑的那一個
   freshBan(data, m, params, key) {
@@ -2932,18 +2934,23 @@ class Model extends Shape {
       const n = this.trueInt(v), x = n === null ? null : this.enc(g, n)
       if (x !== null && (typeof x === 'number' || this.litSet.has(x))) s.add(x)
     }
-    for (const [n, of] of this.firstIds.ints) if (of === null || of === g) num(n) // 一開始的資料裡的算以前挑過的，刪掉了也一樣
+    for (const n of this.firstIds.ints) num(n) // 一開始的資料裡的識別值算以前挑過的，刪掉了也一樣
     if (g.text) { for (const v of this.near.get(`n:${key}`)) s.add(v); for (const v of this.firstIds.names) s.add(v) } // 有關的才避開（§1.1、D585 (7)），一開始的資料裡的都避開
     else if (t !== 'integer') for (const v of g.lits) s.add(t === 'instant' && this.dateIdx.has(v) ? data.dates[this.dateIdx.get(v)] : v) // 規格裡寫出來、跟它有關的
     // 現在的值：文字和整數只避開清單的識別欄位、由操作建立的主體的名字，和有關的名詞、欄位的；其他型別看同一組
     const kin = this.near.get(`n:${key}`)
     this.eachValue(data, (h, v, start, slot, made) => { if (start) return; if (t === 'text' ? typeof v === 'string' && (made || this.idSlots.has(slot) || this.near.get(slot) === kin) : h === g && !this.openInt(key)) s.add(v); if (made || this.idSlots.has(slot) || h === g) num(v) })
+    // 一開始就全部都在的主體，還沒放進來的那些存著的是起始值（D590：還存著就避開）
+    if (t === 'integer') for (const q of this.kinds.values()) if (!q.made && (data.subs?.[q.id] ?? []).filter(Boolean).length < this.kindSize(q.id)) for (const n of q.nouns) if (has(this.nouns.get(n), 'initial')) {
+      const v = this.initialOf(n, data.dates)
+      if (Array.isArray(v)) { for (const r of v) for (const f of Object.keys(r)) if (this.groupF(n, f) === g) num(r[f]) } else if (this.groupN(n) === g) num(v)
+    }
     for (const p of m.params) {
       const b = this.base(this.nounType(p))?.type
       if (this.groupN(p) === g || (t === 'instant' && b === t) || (t === 'text' && this.freshKind(this.nounType(p)) === 'text')) s.add(params[p])
       if (b === 'integer') num(params[p])
     }
-    for (const x of data.picked) if (typeof x === 'string') { s.add(x); num(x) } else if (x.g === 'Z') { if (x.of === undefined || x.of === g.id) num(x.v) } else if (x.g === g.id || (t === 'text' && x.g[0] === 'F' && typeof x.v === 'string')) s.add(x.v)
+    for (const x of data.picked) if (typeof x === 'string') { s.add(x); num(x) } else if (x.g === 'Z') num(x.v); else if (x.g === g.id || (t === 'text' && x.g[0] === 'F' && typeof x.v === 'string')) s.add(x.v)
     if (this.hasUnk(data)) s.unk = Infinity
     return s
   }
@@ -4033,9 +4040,6 @@ class Judge {
     if (ks.some(k => m.vetoed?.has(`${noun(k)} ${this.ids[k]}`))) return null // choices 的限制擋掉的照舊問
     // 看不看得出來：和「建立它的操作做不到」相同（D570 (8)），另外有「現在」時也當成看不出來
     if (!a.all || this.timely() || m.startLimited || m.flags.nameOrder || a.order.some(n => n.data.top || this.stopsOf(n).length)) return 'unsure'
-    // 整數：只是單一名詞的起始值寫了這個數，之後清得掉的，清掉以後挑不挑得到 §1.1 沒有說死（文字是寫出來的值，照樣避開），不當成一定不會有
-    const holds = (d, v) => Object.values(d.vals).some(x => !Array.isArray(x) && same(x, v)) || Object.values(d.subs).some(is => is.some(i => i && Object.values(i.v ?? {}).some(x => !Array.isArray(x) && same(x, v))))
-    if (ks.some(k => m.base(m.nounType(noun(k)))?.type === 'integer' && m.nameN(noun(k)) && this.allStarts.some(n => holds(n.data, this.ids[k])) && a.order.some(n => !holds(n.data, this.ids[k])))) return 'unsure'
     const t = new Tried(m, this.claim)
     t.take(this.g, this.f, this)
     return t.gap(true) ? 'unsure' : 'yes'

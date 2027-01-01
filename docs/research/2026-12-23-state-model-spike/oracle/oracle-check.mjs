@@ -2451,17 +2451,17 @@ const If = (condition, then, other) => ({ op: 'if', condition, then, else: other
     t(`起始的數量是 1，不擋，${w}`, st1([noun('qty', int(0), { initial: '1' })]), yes1, sz)
     t(`起始那一筆的數量是 1、編號是 5，不擋，${w}`, st1([noun('olds', list('id', { id: int(1), qty: int(0) }), { initial: [{ id: '5', qty: '1' }] })]), yes1, sz)
     t(`起始那一筆的數量是 1、編號是 5，5 刪掉也不能再挑，${w}`, [...ord(int(1)), noun('olds', list('id', { id: int(1), qty: int(0) }), { initial: [{ id: '5', qty: '1' }] }), op('wipe2', [], ok(['olds'])), eff('wipe2', { olds: remove() }), inv(not(hap('add', 'ok', { orderId: L(5) })))], 'holds', { ...sz, numbers: { orderId: [1, 2, 5] } }) // 5 要在試的值裡，才看過相等的那一邊（D566）
-    // 存下來的一個值，和編號同一組：一開始是 1，換掉之後也算挑過
+    // 存下來的一個值，和編號同一組：一開始是 1，還存著時挑不到，換掉之後就挑得到（D590）
     const last = i => [noun('last', opt(int(1)), { initial: i }), op('keep', [], ok(['last'], fr('orderId'))), eff('keep', { last: N('orderId') })]
-    t(`存下來的編號一開始是 1，換掉之後也不能再挑，${w}`, st1(last('1')), big.length ? 'unfinished' : 'holds', sz); t(`存下來的編號一開始沒有，1 挑得到，${w}`, st1(last(null)), yes1, sz)
-    // 起始值沒有寫的：和主張無關的沒寫不影響（§1.2）；有關的不能說確定（§5.3）。一開始真的是 1 的那一種，之後也不會再挑到 1
+    t(`存下來的編號一開始是 1，換掉之後挑得到，${w}`, st1(last('1')), { v: 'fails', len: 2 }, sz); t(`存下來的編號一開始是 1，還存著時挑不到，${w}`, st1(last('1'), 0, ord(int(1)), inv(not(all(pre('last'), eq(N('last'), L(1)), hap('add', 'ok', one1))))), big.length ? 'unfinished' : 'holds', sz); t(`存下來的編號一開始沒有，1 挑得到，${w}`, st1(last(null)), yes1, sz)
+    // 起始值沒有寫的：和主張無關的沒寫不影響（§1.2）；有關的不能說確定（§5.3）。一開始真的是 1 的那一種，換掉之後挑得到 1，可是起點是猜的
     const loose = [noun('last', opt(int(1)), {}), op('keep', [], ok(['last'], fr('orderId'))), eff('keep', { last: N('orderId') })]
     t(`存下來的編號一開始沒有寫，${w}`, st1(loose), 'unfinished', sz) // 主張指定了 1，和 last 有關，所以 last 也相關，和下面主張讀得到的一樣（D587 (13)）
     t(`存下來的編號一開始沒有寫，主張讀得到，${w}`, st1(loose, 0, ord(int(1)), inv(not(all(pre('last'), hap('add', 'ok', one1))))), 'unfinished', sz)
-    t(`存下來的編號一開始沒有寫，是 1 就不會再挑 1，${w}`, st1(loose, 0, ord(int(1)), abs(all(pre('last'), eq(N('last'), L(1))), hap('add', 'ok', one1))), big.length ? 'unfinished' : 'holds', sz) // 照數字時試的值會用完，keep 被擋下來、看不出 last 會不會變成 1：after 的比較也看門檻（D586 (2)）
+    t(`存下來的編號一開始沒有寫，是 1 時換掉再挑 1，${w}`, st1(loose, 0, ord(int(1)), abs(all(pre('last'), eq(N('last'), L(1))), hap('add', 'ok', one1))), 'unfinished', sz)
     // 屬於主體的：一開始就全部都在的算（沒放進來的也算）；由操作建立的，一開始還沒有
     const sysOrd = ord(int(1)).map(b => ['orders', 'k'].includes(b.data.key) ? { ...b, data: { ...b.data, ...sys } } : b), who2 = made => [noun('who', T), noun('card', opt(int(1)), { initial: '1', ...perN('who') }), op('swap', ['who'], ok(['card'], fr('orderId')), no()), cond('swap', pre('card')), eff('swap', { card: N('orderId') }), ...(made ? [Lc('box', 'n', { n: {} }, perN('who')), op('reg', ['who'], ok([], { creates: 'box', whenExists: 'taken' }), { key: 'taken', kind: 'failure', changes: [] })] : [])]
-    tn(`每個人的卡號一開始都是 1，${w}`, st1(who2(false), 0, sysOrd), big.length ? 'unfinished' : 'holds', sz)
+    tn(`每個人的卡號一開始都是 1，總有人還沒換，${w}`, st1(who2(false), 0, JSON.parse(JSON.stringify(sysOrd).replace('"value":"2"', '"value":"1"'))), big.length ? 'unfinished' : 'holds', { size: 1, subjects: undefined }) // 別人的卡號也要避開，所以只放一個不能說成立
     tn(`有人建立才有的卡號，一開始還沒有，${w}`, st1(who2(true), 0, sysOrd), yes1, sz)
     // 別的名詞的參數、同一個結果挑的、以前挑過的 1，也都要避開
     const q = noun('q', int(1)), two = (ps, r) => [oid, q, noun('k', int(0), { initial: '0' }), op('two', ps, ok(['k'], r), no()), cond('two', o('lt', N('k'), L(2))), eff('two', { k: plus1('k') }), ...big], both1 = { q: L(1), ...one1 }
@@ -4763,6 +4763,42 @@ const free = { size: undefined, only: undefined, subjects: undefined, wide: unde
   tn('D588 兩種主體 一種用得完、一種用不完：照樣問', pair(int(1), int(1, 3)), 'unfinished', wide) // 整數拿來和別組的比，走不到要列編號的限定
   tn('D588 兩種主體 文字和 enum：照樣問', pair(text, E('ab', 'ij')), 'fails', wide)
   tn('D588 挑不到的不算，別的車碰得到前提', [...spec(kinds.文字), claim(gone)], { v: 'holds', vacuous: false }, wide)
+}
+
+// ═══ D590：有關的單一名詞和欄位的起始值不算以前挑過的 ═══
+{
+  // other 一開始是 v，和 last 比過（tie），所以有關。pick 用 fresh 挑 i 存進 last，只挑一次。clear 把 other 拿掉。
+  // 整數：other 還是 5 時挑不到 5，拿掉之後挑得到；文字：寫出來的有關的值拿掉之後也避開（§1.1）
+  const wide = { size: undefined, only: undefined, subjects: undefined, wide: undefined }, sys = { per: 'system' }, fr = { choices: [{ noun: 'i', fresh: true }] }, no = () => ({ key: 'no', kind: 'failure', changes: [] })
+  const none = k => not(o('isPresent', N(k))), has5 = (k, v) => all(o('isPresent', N(k)), eq(N(k), v))
+  const limit = (name, a, want) => { if (a) check(`${name}：限定 ids`, a.limits.includes('ids') === want, a.limits) }
+  for (const [w, type, v] of [['整數', int(1), L(5)], ['文字', { type: 'text' }, { literal: { type: 'text', value: 'ab' } }]]) {
+    const num = w === '整數', pick = [op('pick', [], ok(['last'], fr), no()), cond('pick', none('last')), eff('pick', { last: N('i') })]
+    const base = [noun('i', type), noun('last', opt(type), { initial: null, ...sys }), ...pick], tie = x => [op('tie', [], ok(['hit']), no()), cond('tie', x), eff('tie', { hit: L(true) }), noun('hit', { type: 'boolean' }, { initial: false, ...sys })]
+    const other = [noun('other', opt(type), { initial: v.literal.value, ...sys }), ...tie(all(o('isPresent', N('other')), o('isPresent', N('last')), eq(N('other'), N('last'))))], clear = [op('clear', [], ok(['other'])), eff('clear', { other: { absent: true } })]
+    const claims = {
+      永遠不是: [claim({ kind: 'invariant', assert: not(has5('last', v)) }), 'holds', num ? { v: 'fails', len: 2 } : 'holds'],
+      走得到: [claim({ kind: 'reachability', assert: has5('last', v) }), num ? 'unfinished' : 'fails', num ? { v: 'holds', len: 2 } : 'fails'],
+      一開始之後永遠不是: [claim({ kind: 'absence', after: has5('other', v), never: has5('last', v) }), 'holds', num ? { v: 'fails', len: 2 } : 'holds'],
+      回得到: [claim({ kind: 'recoverability', when: none('last'), assert: has5('last', v) }), num ? 'unfinished' : 'fails', num ? 'holds' : 'fails'],
+    }
+    for (const [q, [c, kept, gone]] of Object.entries(claims)) {
+      limit(`D590 ${w} ${q}，一直存著`, tn(`D590 ${w} ${q}，一直存著`, [...base, ...other, c], kept, wide), num)
+      tn(`D590 ${w} ${q}，拿得掉`, [...base, ...other, ...clear, c], gone, wide)
+    }
+    // 搬到另一個有關的名詞：還是有人存著
+    const move = [noun('m', opt(type), { initial: null, ...sys }), op('move', [], ok(['m', 'other']), no()), cond('move', o('isPresent', N('other'))), eff('move', { m: N('other'), other: { absent: true } })]
+    tn(`D590 ${w} 搬到另一個名詞，還存著`, [...base, ...other, ...move, claims.永遠不是[0]], 'holds', wide)
+    // 清單裡不是識別值的欄位，也是還存著才避開；識別欄位刪掉也不能再挑
+    const box = id => [noun('box', list(id ? 'k' : undefined, { k: type }), { initial: [{ k: v.literal.value }], ...sys }), ...tie(all(o('isPresent', N('last')), some('box', eq(F('k'), N('last')))))], drop = [op('drop', [], ok(['box'])), eff('drop', { box: remove() })]
+    tn(`D590 ${w} 清單的欄位，一直在`, [...base, ...box(false), claims.永遠不是[0]], 'holds', wide)
+    tn(`D590 ${w} 清單的欄位，刪得掉`, [...base, ...box(false), ...drop, claims.永遠不是[0]], num ? { v: 'fails', len: 2 } : 'holds', wide)
+    tn(`D590 ${w} 清單的識別欄位，刪掉也不能再挑`, [...base, ...box(true), ...drop, claims.永遠不是[0]], 'holds', wide)
+    // 每一個帳號各存一張卡號，一開始都是 v：全部的帳號都拿掉才挑得到
+    const card = [noun('acc', { type: 'enum', values: ['A', 'B'] }), noun('card', opt(type), { initial: v.literal.value, per: { nounId: 'acc' } }), op('tie', ['acc'], ok(['hit']), no()), cond('tie', all(o('isPresent', N('card')), o('isPresent', N('last')), eq(N('card'), N('last')))), eff('tie', { hit: L(true) }), noun('hit', { type: 'boolean' }, { initial: false, ...sys })], give = [op('give', ['acc'], ok(['card'])), eff('give', { card: { absent: true } })]
+    tn(`D590 ${w} 每個帳號一張，拿不掉`, [...base, ...card, claims.永遠不是[0]], 'holds', wide)
+    tn(`D590 ${w} 每個帳號一張，都拿得掉`, [...base, ...card, ...give, claims.永遠不是[0]], num ? { v: 'fails', len: 3 } : 'holds', wide)
+  }
 }
 
 // ═══ 名字多準備 2 個有沒有差（和多準備 0、1 個比）═══
