@@ -840,20 +840,28 @@ class Shape {
     this.texts ??= new Map()
     const sig = sigOf(t)
     if (!this.texts.has(sig)) {
-      const n = countWords([sig], '1'), take = k => { const s = new Set(this.specWords().filter(v => fits(sig, v))); let i = 0; for (const w of words([sig], '1')) { if (i++ >= k) break; s.add(w) } return [...s] }
+      const n = countWords([sig], '1'), take = k => { const s = new Set(this.specWords().filter(v => fits(sig, v))); let i = 0; for (const w of words([sig], '1')) { if (i >= k) break; if (!s.has(w)) { s.add(w); i++ } } return [...s] } // 幾個別的：寫出來的剛好是最前面幾個時，要再往後找
       this.texts.set(sig, n === null ? { type: 'text', sig, odd: true } : n === Infinity || n > HUGE ? { type: 'text', sig, huge: n !== Infinity }
         : n <= SMALL_RANGE ? { type: 'enum', sig, values: [...words([sig], '1')] } : { type: 'enum', sig, values: take(4), more: Number(n) })
     }
     const b = this.texts.get(sig)
     return t.optional ? { ...b, optional: true } : b
   }
-  // 規格裡寫出來的每一個字串
+  // 規格裡任何地方寫得出來的每一個字串：列不完的型別只試這些和幾個別的，漏了一個來源就會說錯成立
   specWords() {
     if (this._words) return this._words
     const s = new Set(), walk = x => { if (typeof x === 'string') s.add(x); else if (Array.isArray(x)) x.forEach(walk); else if (x !== null && typeof x === 'object') Object.values(x).forEach(walk) }
-    const lits = x => { if (Array.isArray(x)) x.forEach(lits); else if (x !== null && typeof x === 'object') { if (x.literal) { if (x.literal.type === 'text') walk(x.literal.value) } else Object.values(x).forEach(lits) } }
-    for (const n of this.nouns.values()) walk(n.initial)
-    for (const r of this.rules) { lits(r.expression); for (const row of r.decisionTable?.rules ?? []) walk(row.when) }
+    const lits = x => { if (Array.isArray(x)) x.forEach(lits); else if (x !== null && typeof x === 'object') { if (x.literal) walk(x.literal.value); else Object.values(x).forEach(lits) } }
+    // 型別寫出來的也算：enum 的值（參數、欄位、主體的名字都在裡面）、只有幾個值的樣式。
+    // 列不完的樣式，兩種或三種都裝得下的、只有其中幾種裝得下的，也各試幾個：不然各試各的，碰不到一起，或存不進去的那一種沒有試到
+    const many = new Map(), types = t => { if (t === null || typeof t !== 'object') return
+      if (t.type === 'enum') walk(t.values)
+      if (t.type === 'text' && (t.pattern !== undefined || t.maxLength !== undefined)) { const sig = sigOf(t), n = countWords([sig], '1'); if (n !== null && n <= SMALL_RANGE) walk([...words([sig], '1')]); else if (n !== null) many.set(sig, n !== Infinity && n <= HUGE) }
+      if (t.fields) Object.values(t.fields).forEach(types) }
+    for (const n of this.nouns.values()) { walk(n.initial); types(n.type) }
+    const big = [...many.keys()].sort(), sets = big.flatMap((a, i) => big.slice(i + 1).flatMap((b, j) => [[a, b], ...big.slice(i + j + 2).map(c => [a, b, c])])).filter(g => g.some(x => many.get(x)))
+    for (const g of sets) for (const c of classes(g) ?? []) if (c.want.includes('1')) { let k = c.want.includes('0') ? 1 : 3; for (const w of words(g, c.want)) { if (k-- <= 0) break; s.add(w) } }
+    for (const r of this.rules) { lits(r.expression); for (const row of r.decisionTable?.rules ?? []) walk(row) }
     return this._words = [...s]
   }
   // 一個字是不是合這個文字型別：true、false，算不出來是 null
@@ -3023,10 +3031,6 @@ class Model extends Shape {
       if (!left.length && bt.type === 'integer' && (bt.min == null || bt.max == null)) more = true // 沒有上下限的不會用完，只是試的值用完了
       return left
     })
-    // 要建立的主體，名字不管 fresh 要不要避開、限制都不讓它過的（D588 只排除因為要避開才挑不到的）
-    if (preds.length) cs.forEach((c, i) => { if (c.fresh && m.mades.has(`N:${c.noun}`)) for (const v of this.cands(c.noun, data, this.look(data, who)).values) { const tag = `${c.noun} ${v}`; if (v === null || this.vetoed?.has(tag)) continue
-      let ok = false; for (const combo of product(cand.map((vs, j) => j === i ? [v] : vs))) if (this.testChoices(data, preds, params, Object.fromEntries(cs.map((q, j) => [q.noun, combo[j]])), who) === true) { ok = true; break }
-      if (!ok) (this.vetoed ??= new Set()).add(tag) } })
     if (more) return { list: [], none: 'more' }
     const list = [], passed = []
     for (const combo of product(cand)) {
@@ -3679,7 +3683,7 @@ class Tried {
     return b.length ? b : this.words(x, al, o)
   }
   words(x, al, o, d = 0) {
-    const { m } = this, texty = t => { t = m.base(t); return t && (t.type === 'text' || t.more !== undefined) }
+    const { m } = this, texty = t => { t = m.base(t); return t && (t.type === 'text' || t.type === 'enum') }
     if (d > 30 || x === null || x === undefined || typeof x !== 'object') return []
     if (x.literal) return typeof x.literal.value === 'string' && ['text', 'enum'].includes(x.literal.type) ? [{ c: 0, v: new Map(), w: x.literal.value }] : []
     if (x.op === 'if') return [...this.words(x.then, al, o, d + 1), ...this.words(x.else, al, o, d + 1)]
@@ -4028,18 +4032,15 @@ class Judge {
     const full = uniq(order.flatMap(n => [...n.full])), cut = order.some(n => n.cut)
     return { ...r, touched: false, thr: [...r.thr ?? [], ...(cut || full.length ? [{ id: '沒有建立過', rows: full.filter(l => m.nounType(l)?.type === 'list'), met: false, stopped: true, why: `${Object.keys(this.ids).filter(k => m.kinds.get(k).made).join('、')} 從來沒有建立過，有步驟被擋下來，不知道做不做得到：${full.join('、')}` }] : [])] }
   }
-  // §2「fresh 一定挑不到的名字」（D588）：問的這一組主體會不會永遠不可能都存在，因為 fresh 要避開那些名字。
+  // §2「永遠不會存在的那一個」（D588、D592）：問的這一組主體會不會在每一種走法上都不可能都存在。不分怎麼建立、為什麼建立不了，只看有沒有出現過。
   // 'yes' 不會有，不拿來問；'unsure' 沒有出現過、可是看不出來；null 照樣問。
-  // 只看每一個建立它的結果都用 fresh 挑名字的那幾種；for 列了的、由參數建立的照舊。值互不互相擋（同名的那一對）由 freshBan 決定，走出來有沒有就是了
   unborn() {
-    const { m } = this, asked = new Set(this.claim.for ?? []), noun = k => k.slice(2)
-    const ks = Object.keys(this.ids).filter(k => k[0] === 'N' && m.kinds.get(k).made && !asked.has(noun(k)) && [...m.opm.values()].every(q => q.outcomes.every(z => !z.creates || m.kindOfLc(z.creates) !== k || (z.choices ?? []).some(c => c.noun === noun(k) && c.fresh))))
+    const { m } = this, ks = Object.keys(this.ids).filter(k => k[0] === 'N' && m.kinds.get(k).made)
     if (!ks.length) return null
     const a = this.reach(this.allStarts, false), has1 = (d, k) => (d.subs[k] ?? []).some(i => i && (isUnk(i.id) || same(i.id, this.ids[k])))
     if (a.order.some(n => !n.data.top && ks.every(k => has1(n.data, k)))) return null
-    if (ks.some(k => m.vetoed?.has(`${noun(k)} ${this.ids[k]}`))) return null // choices 的限制擋掉的照舊問
-    // 看不看得出來：和「建立它的操作做不到」相同（D570 (8)），另外有「現在」時也當成看不出來
-    if (!a.all || this.timely() || m.startLimited || m.flags.nameOrder || a.order.some(n => n.data.top || this.stopsOf(n).length)) return 'unsure'
+    // 看不看得出來：和「建立它的操作做不到」相同（D570 (8)）；有關的主體沒有全部放進來、有「現在」時也當成看不出來
+    if (!a.all || this.timely() || m.startLimited || m.flags.nameOrder || m.crowdMore(this.g.nodes).length || a.order.some(n => n.data.top || this.stopsOf(n).length)) return 'unsure'
     const t = new Tried(m, this.claim)
     t.take(this.g, this.f, this)
     return t.gap(true) ? 'unsure' : 'yes'
@@ -5248,7 +5249,7 @@ function oneMore(batch, range, r, look) {
     return more.verdict === 'fails' || more.verdict === 'holds' ? more : r
   } catch (e) { if (!(e instanceof Exhausted)) throw e; return r }
 }
-function truthIn(batch, claimKey, options, range, shape, all = false) { // all：挑不到的名字也照舊問（一個都建立不了時，D570 (8)）
+function truthIn(batch, claimKey, options, range, shape, all = new Set()) { // all：for 是這幾種值時，不會存在的主體也照舊問（一組都不可能時，D570 (8)）
   const claim = claimOf(batch, claimKey)
   const none = { vacuous: false, complete: true, states: 0, limits: [], guessedStart: false }
   const problems = shape.problems()
@@ -5286,7 +5287,7 @@ function truthIn(batch, claimKey, options, range, shape, all = false) { // all�
     const b = at.get(k); b.broken ||= broken; if (id !== undefined) b.ids.add(id)
     if (need === null) b.need = null; else if (b.need) for (const [n, v] of Object.entries(need)) b.need[n] = [Math.min(v, b.need[n]?.[0] ?? v), Math.max(v, b.need[n]?.[1] ?? v)]
   }
-  const unborn = [] // 挑不到的名字（D588）
+  const unborn = [], forKey = f => JSON.stringify((claim.for ?? []).filter(n => about.includes(`N:${n}`)).map(n => f[n])), alive = new Set() // 不會存在的那幾組（D592）；for 自己就是主體時，每一個值都要問（D585 (7)）
   const dry = new Set() // 照數字處理的 fresh，試的值用完了（D587 (5)）
   let short1 = false // 和文字比、或 fresh 要避開的值有限，卻多到試不完（D587 (1)）
   const did = new Set(), held = new Map(), nameOf = b => b.operation ?? `${b.lifecycle} ${b.event}` // 做成過的操作（和發生過的環境事件）；被擋下來過的操作 → 擋下它的
@@ -5345,12 +5346,12 @@ function truthIn(batch, claimKey, options, range, shape, all = false) { // all�
       judged.add(fi); spent(e.message, f); continue
     }
     if (r.skipped) { try { tried?.take(g, f, null) } catch (e) { if (!(e instanceof Exhausted)) throw e; spent(e.message, f) } if (!g.startsDone) spent(g.why ?? '起點太多', f); continue }
-    if (!all) try {
+    if (!all.has(forKey(f))) try {
       const gone = judge.unborn()
       if (gone === 'yes') { unborn.push(f); if (Object.entries(judge.ids).some(([k]) => k[0] === 'N' && m.openInt(k.slice(2)) || (k[0] === 'N' && m.base(m.nounType(k.slice(2)))?.type === 'integer' && m.nameN(k.slice(2))))) limits.add('ids'); continue }
-      if (gone === 'unsure' && claim.kind === 'reachability' && r.verdict === 'fails') r = { verdict: 'unfinished', reason: 'fresh 沒有挑到過這個名字，可是看不出是不是永遠挑不到', touched: true }
+      if (gone === 'unsure' && claim.kind === 'reachability' && r.verdict === 'fails') r = { verdict: 'unfinished', reason: '沒有建立過這一個，可是看不出是不是永遠建立不了', touched: true }
     } catch (e) { if (!(e instanceof Exhausted)) throw e; judged.add(fi); spent(e.message, f); continue }
-    judged.add(fi)
+    judged.add(fi); alive.add(forKey(f))
     if (tried && r.verdict === 'holds') try { tried.take(g, f, judge) } catch (e) { if (!(e instanceof Exhausted)) throw e; spent(e.message, f) }
     if (r.touched) touched = true
     if (r.budget || (r.verdict === 'unfinished' && !g.complete)) complete = false
@@ -5376,7 +5377,8 @@ function truthIn(batch, claimKey, options, range, shape, all = false) { // all�
       for (const [k, t] of mine) if (met.some(x => `${fi} ${x.id}` === k && x.met)) t.met = true
     } catch (e) { if (!(e instanceof Exhausted)) throw e; spent(e.message, f) }
   }
-  if (unborn.length && !judged.size) return truthIn(batch, claimKey, options, range, shape, true)
+  const lost = unborn.map(forKey).filter(k => !alive.has(k))
+  if (lost.length) return truthIn(batch, claimKey, options, range, shape, new Set([...all, ...lost]))
   if (unborn.length) own.unborn = unborn.map(f => Object.fromEntries(Object.entries(f).map(([k, v]) => [k, decInt(v) ?? v])))
   const short = [...thr.values()].find(t => t.stopped && !t.met), low = tight.size ? `上限給得太小：${[...tight].join('、')}（17 章 §5.1）` : null
   const unsure = unfinished !== null // 沒有查完不是因為碰不到門檻

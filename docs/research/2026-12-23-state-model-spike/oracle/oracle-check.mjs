@@ -4697,14 +4697,14 @@ const free = { size: undefined, only: undefined, subjects: undefined, wide: unde
   tn('補寫法 整數沒有 scale', [noun('n', { type: 'integer', scale: 1 }, { initial: '0', ...sys }), inv(eq(N('n'), L(0)))], 'unfinished')
 }
 
-// ═══ fresh 建立的主體，名字在每一種走法上都挑不到的不算（D588）═══
+// ═══ 主張說的主體，在每一種走法上都不可能存在的不問（D588、D592）═══
 {
   const sys = { per: 'system' }, boo = { type: 'boolean' }, text = { type: 'text' }, st = (...s) => ({ state: { lifecycleId: 'car' }, in: s }), no1 = no(), en = v => ({ literal: { type: 'enum', value: v } })
   const reach = { kind: 'reachability', assert: st('marked') }, gone = { kind: 'absence', after: st('marked'), never: st('new') }
   const car = { kind: 'lifecycle', data: { key: 'car', per: { nounId: 'id' }, initial: 'new', states: { new: { on: { mark: 'marked' } }, marked: { on: {} } } } }
   // store 先把 v 存進有關的 other；addCar 建立車；mark 要 store 做過，而且車的編號不是 other。
   // first：一定先存才建立，v 永遠挑不到。不是 first 時可以先建立 v 再存，那一台就永遠走不到 mark
-  // by：車的編號由 fresh 挑，或由參數給（條件擋掉 v）；free：之後可以把 other 清掉，要 log 滿幾筆
+  // by：車的編號由 fresh 挑，或由參數給（條件擋掉 v，D592：一樣不問）；free：之後可以把 other 清掉，要 log 滿幾筆
   const kinds = {
     文字: { type: text, put: [noun('p', E('ab'))], params: ['p'], value: N('p'), tie: [] },
     整數: { type: int(1), put: [], params: [], value: L(5), tie: [] },
@@ -4722,7 +4722,8 @@ const free = { size: undefined, only: undefined, subjects: undefined, wide: unde
     tn(`D588 ${name} 名字挑不到的車不算，其他的都走得到`, [...spec(z), claim(reach)], 'holds', wide)
     tn(`D588 ${name} 可以先建立再存：那一台走不到`, [...spec(z, { first: false }), claim(reach)], name === '整數' ? 'unfinished' : 'fails', wide) // 整數拿來和別組的比，走不到一律列編號的限定（§5.3）
     tn(`D588 ${name} 其他的車也走不到`, [...spec(z, { never: true }), claim(reach)], 'fails', wide)
-    tn(`D588 ${name} 由參數建立、條件擋掉：照舊算`, [...spec(z, { by: 'param' }), claim(reach)], name === '整數' ? 'unfinished' : 'fails', wide)
+    tn(`D592 ${name} 由參數建立、條件擋掉：不問`, [...spec(z, { by: 'param' }), claim(reach)], 'holds', wide)
+    tn(`D592 ${name} 由參數建立、條件擋掉，其他的車也走不到`, [...spec(z, { by: 'param', never: true }), claim(reach)], name === '整數' ? 'unfinished' : 'fails', wide) // 參數的整數只試得到幾個候選值（§5.3）
     tn(`D588 ${name} 要 log 滿 50 筆才清得掉：不知道挑不挑得到`, [...spec(z, { free: 50 }), claim(reach)], 'unfinished', { ...wide, size: 2 })
   }
   // 無關的清單一開始就有 ab：車的編號是文字時挑不到 ab
@@ -4741,12 +4742,23 @@ const free = { size: undefined, only: undefined, subjects: undefined, wide: unde
     tn(`D588 ${name} 要 q - r > 17 才清得掉`, [...base, other({ initial: v.literal.value }), noun('q', int()), noun('r', int()), op('clear', ['q', 'r'], ok(['other']), no1), cond('clear', o('gt', o('sub', N('q'), N('r')), L(17))), eff('clear', { other: { absent: true } }), claim(reach)], name === '文字' ? 'holds' : 'unfinished', wide)
     tn(`D588 ${name} 放在 for 照舊要走得到`, [...base.slice(0, 2), other({ initial: v.literal.value }), noun('w', type), noun('last', opt(type), { initial: null, ...sys }), op('pick', [], ok(['last'], { choices: [{ noun: 'id', fresh: true }] })), eff('pick', { last: N('id') }), claim({ kind: 'reachability', for: ['w'], assert: all(o('isPresent', N('last')), eq(N('last'), N('w')), any(not(o('isPresent', N('other'))), o('neq', N('last'), N('other')))) })], name === '文字' ? 'fails' : 'unfinished', wide)
   }
-  // choices 的限制擋掉的、另外有一個操作由參數建立的：照舊問
+  // 不分為什麼建立不了：choices 的限制擋掉的也不問。另外有一個操作由參數建立得了那個名字的，照舊問
   const abc = E('ab', 'ij', 'xy'), fireMark = op('mark', ['id'], ok([], { events: [{ lifecycleId: 'car', event: 'mark', whenUnavailable: 'no' }] }), no1)
   const once = (key, k, of, type) => [noun(k, boo, { initial: false, ...sys }), cond(key, not(N(k))), eff(key, { [k]: L(true) }), op(key, [], ok([k], { creates: type, choices: [{ noun: of, fresh: true }] }), no1)]
-  tn('D588 choices 的限制擋掉 ab：照舊問', [noun('id', abc), car, ...once('addCar', 'g', 'id', 'car'), choice('addCar', o('neq', N('id'), en('ab'))), fireMark, claim(reach)], 'fails', wide)
+  tn('D592 choices 的限制擋掉 ab：不問', [noun('id', abc), car, ...once('addCar', 'g', 'id', 'car'), choice('addCar', o('neq', N('id'), en('ab'))), fireMark, claim(reach)], 'holds', wide)
   tn('D588 沒有限制：每一個都走得到', [noun('id', abc), car, ...once('addCar', 'g', 'id', 'car'), fireMark, claim(reach)], 'holds', wide)
-  tn('D588 另外有一個操作由參數建立：照舊問', [...spec(kinds.文字), op('import', ['id'], ok([], { creates: 'car', whenExists: 'no' }), no1), cond('import', all(o('isPresent', N('other')), o('neq', N('id'), N('other')))), claim(reach)], 'fails', wide)
+  for (const [w, blocked] of [['也擋掉那個名字：不問', true], ['建立得了那個名字：照舊問', false]]) tn(`D592 另外有一個操作由參數建立，${w}`, [...spec(kinds.文字), op('import', ['id'], ok([], { creates: 'car', whenExists: 'no' }), no1), cond('import', all(o('isPresent', N('other')), ...(blocked ? [o('neq', N('id'), N('other'))] : []))), claim(reach)], blocked ? 'holds' : 'fails', wide)
+  // 限制和 §1.1 各擋住一部分：other 還存著 v 時 fresh 避開它，清掉之後換限制擋掉它。拿掉限制，v 就建立得了而且走不到
+  for (const [w, type, v, tie, lost] of [['整數', int(1), L(5), [], 'unfinished'], ['有限', abc, en('ab'), [op('same', ['id'], ok(['other']), no1), cond('same', all(N('h'), not(N('h')))), eff('same', { other: N('id') })], 'fails']]) for (const both of [true, false])
+    tn(`D592 ${w} ${both ? '限制和 §1.1 各擋一部分：不問' : '沒有限制，清掉之後建立得了'}`, [noun('id', type), noun('other', opt(type), { initial: v.literal.value, ...sys }), noun('h', boo, { initial: false, ...sys }), car, ...tie, ...once('addCar', 'g', 'id', 'car'), op('clear', [], ok(['other', 'h'])), eff('clear', { other: { absent: true }, h: L(true) }), ...(both ? [choice('addCar', any(not(N('h')), o('neq', N('id'), v)))] : []), fireMark, cond('mark', all(o('neq', N('id'), v), any(not(o('isPresent', N('other'))), o('neq', N('id'), N('other'))))), claim(reach)], both ? 'holds' : lost, wide)
+  // 每個人一份，全部的人都清掉之後才建立得了 v，v 走不到。人沒有全部放進來時看不出來：往上加，放得完的找得到，放不完的沒有查完
+  for (const [w, type, v, tie, want] of [['整數', int(1), L(5), [], 'unfinished'], ['有限', abc, en('ab'), [op('same', ['id', 'u'], ok(['mine']), no1), cond('same', L(false)), eff('same', { mine: N('id') })], 'fails'], ['文字', text, L('ab'), [], 'holds']])
+    for (const [who, ut] of [['兩個人', E('ua', 'ub')], ['人用不完', text]]) tn(`D592 ${w} 每個人一份都清掉才建立得了，${who}`, [noun('id', type), noun('u', ut), { kind: 'lifecycle', data: { key: 'usr', per: { nounId: 'u' }, initial: 'i', states: { i: { on: {} } } } }, noun('mine', opt(type), { initial: v.literal.value, per: { nounId: 'u' } }), car, ...tie, ...once('addCar', 'g', 'id', 'car'), op('give', ['u'], ok(['mine'])), eff('give', { mine: { absent: true } }),
+      op('mark', ['id', 'u'], ok([], { events: [{ lifecycleId: 'car', event: 'mark', whenUnavailable: 'no' }] }), no1), cond('mark', all(o('neq', N('id'), v), any(not(o('isPresent', N('mine'))), o('neq', N('id'), N('mine'))))), claim(reach)], who === '人用不完' ? 'unfinished' : want, { ...wide, ...(who === '人用不完' ? { maxMs: 10000 } : {}) })
+  // 一開始就全部都在的人，兩個都做過才清得掉 other：只放一個人時看起來清不掉
+  for (const [who, ut, want] of [['兩個人', E('ua', 'ub'), 'fails'], ['人用不完', text, 'unfinished']]) tn(`D592 要兩個人都做過才清得掉，${who}`, [noun('id', abc), noun('u', ut), { kind: 'lifecycle', data: { key: 'usr', per: { nounId: 'u' }, initial: 'i', states: { i: { on: {} } } } }, noun('did', boo, { initial: false, per: { nounId: 'u' } }), noun('s1', boo, { initial: false, ...sys }), noun('s2', boo, { initial: false, ...sys }), noun('other', opt(abc), { initial: 'ab', ...sys }), car,
+    op('one', ['u'], ok(['did', 's1']), no1), cond('one', all(not(N('did')), not(N('s1')))), eff('one', { did: L(true), s1: L(true) }), op('two', ['u'], ok(['did', 's2']), no1), cond('two', all(not(N('did')), N('s1'))), eff('two', { did: L(true), s2: L(true) }), op('clear', [], ok(['other']), no1), cond('clear', N('s2')), eff('clear', { other: { absent: true } }),
+    op('same', ['id'], ok(['other']), no1), cond('same', all(N('s1'), not(N('s1')))), eff('same', { other: N('id') }), ...once('addCar', 'g', 'id', 'car'), fireMark, cond('mark', o('neq', N('id'), en('ab'))), claim(reach)], want, wide)
   // fixed 的每一種都要看：Y 時挑得到 ab，可是 Y 時不能 mark
   tn('D588 有一種設定挑得到就照樣問', [noun('mode', E('X', 'Y'), { outside: 'fixed', ...sys }), noun('id', text), noun('p', E('ab')), noun('other', opt(text), { initial: null, ...sys }), noun('h', boo, { initial: false, ...sys }), car,
     op('store', ['p'], ok(['other', 'h']), no1), cond('store', not(N('h'))), eff('store', { other: N('p'), h: L(true) }), op('addCar', [], ok([], { creates: 'car', choices: [{ noun: 'id', fresh: true }] }), no1), cond('addCar', any(N('h'), eq(N('mode'), en('Y')))), fireMark, cond('mark', all(eq(N('mode'), en('X')), any(not(o('isPresent', N('other'))), o('neq', N('id'), N('other'))))), claim(reach)], 'fails', wide)
@@ -4762,7 +4774,42 @@ const free = { size: undefined, only: undefined, subjects: undefined, wide: unde
   tn('D588 兩種主體 都是 1 到 3，同一組：同名的不問', pair(int(1, 3), int(1, 3), sameGroup(int(1, 3))), 'holds', wide)
   tn('D588 兩種主體 一種用得完、一種用不完：照樣問', pair(int(1), int(1, 3)), 'unfinished', wide) // 整數拿來和別組的比，走不到要列編號的限定
   tn('D588 兩種主體 文字和 enum：照樣問', pair(text, E('ab', 'ij')), 'fails', wide)
+  // 車用 fresh、停車場由參數建立：一定先有停車場時，同名的那一對不可能同時存在；沒有先後時車可以先建立
+  for (const first of [true, false]) tn(`D592 車 fresh、停車場由參數建立，${first ? '一定先有停車場：同名的不問' : '沒有先後：照舊問'}`, pair(text, text).flatMap(x => x.data.key === 'addLot' ? [op('addLot', ['lid'], ok(['gb'], { creates: 'lot', whenExists: 'no' }), no1)] : [x]).concat(first ? [cond('addCar', N('gb'))] : []), first ? 'holds' : 'fails', wide)
+  { // 列出來的是哪幾個；for 的值照舊每一個都算，就算它就是主體
+    const a = truth([...spec(kinds.有限, { by: 'param' }), claim(reach)], 'c', {}, { maxMs: 20000 })
+    check('D592 證據列出排除了誰', JSON.stringify(a.unborn) === '[{"id":"ab"}]', a.unborn)
+    tn('D592 主體就是 for 的名詞：照舊每一個都算', [...spec(kinds.有限, { by: 'param' }), claim({ ...reach, for: ['id'] })], 'fails', wide)
+  }
   tn('D588 挑不到的不算，別的車碰得到前提', [...spec(kinds.文字), claim(gone)], { v: 'holds', vacuous: false }, wide)
+}
+
+// ═══ 值有限、列不完的文字，要試規格裡任何地方寫得出來、又放得進去的值（§1.5、§5.1）═══
+// t 是 [a-z]{2}（676 個，列不完），最前面幾個是 aa、ab、ac、ad。另一邊的值只有型別寫得出來（qq），不在起始值、也不在固定的值裡
+{
+  const sys = { per: 'system' }, two = { type: 'text', pattern: '[a-z]{2}' }, boo = { type: 'boolean' }, wide = { size: undefined, only: undefined, subjects: undefined, wide: undefined }, no1 = { key: 'no', kind: 'failure', changes: [] }
+  const P = (k, ps, set, c) => [op(k, ps, ok(Object.keys(set)), ...(c ? [no1] : [])), ...(c ? [cond(k, c)] : []), eff(k, set)], inv = assert => claim({ kind: 'invariant', assert }), pr = n => o('isPresent', N(n))
+  const last = noun('last', two, { initial: 'cd', ...sys }), oth = noun('oth', opt(two), { initial: null, ...sys }), h = noun('h', boo, { initial: false, ...sys }), t = noun('t', two), sl = P('sl', ['t'], { last: N('t') })
+  // free：兩種寫法不同的文字比，結果不知道（§1.5），所以直接比的幾題說不出來；先存進 oth 就是同一種
+  for (const [w, Y, same] of [['enum', E('qq'), true], ['enum 兩個', E('qq', 'ij'), true], ['只有一個值的樣式', { type: 'text', pattern: 'qq' }, false], ['小樣式', { type: 'text', pattern: 'q[pq]' }, false], ['列不完的樣式', { type: 'text', pattern: 'q[a-z]|[0-9]{2}' }, false]]) {
+    const p = noun('p', Y), rows = noun('rows', list('id', { id: Y }), { initial: [], ...sys }), put = P('put', ['p'], { oth: N('p') }), direct = same ? 'fails' : 'unfinished'
+    tn(`補字 ${w}：兩個參數各存一處`, [t, p, last, oth, ...sl, ...put, inv(not(all(pr('oth'), eq(N('last'), N('oth')))))], 'fails', wide)
+    tn(`補字 ${w}：同一次呼叫的兩個參數`, [t, p, h, ...P('go', ['t', 'p'], { h: L(true) }, eq(N('t'), N('p'))), inv(not(N('h')))], direct, wide)
+    tn(`補字 ${w}：存進清單`, [t, p, last, rows, ...sl, ...P('put', ['p'], { rows: add({ id: N('p') }) }, not(has('rows', 'id', N('p')))), inv(not(has('rows', 'id', N('last'))))], direct, wide)
+    tn(`補字 ${w}：for`, [p, noun('q', two), oth, ...put, claim({ kind: 'invariant', for: ['q'], assert: not(all(pr('oth'), eq(N('oth'), N('q')))) })], 'fails', wide)
+    tn(`補字 ${w}：fixed`, [noun('f', two, { outside: 'fixed', ...sys }), p, h, ...P('go', ['p'], { h: L(true) }, eq(N('f'), N('p'))), inv(not(N('h')))], direct, wide)
+    tn(`補字 ${w}：主體的名字`, [noun('acc', two), { kind: 'lifecycle', data: { key: 'ak', per: { nounId: 'acc' }, initial: 'i', states: { i: { on: { go: 'j' } }, j: { on: {} } } } }, p, h, ...P('go', ['acc', 'p'], { h: L(true) }, all({ state: { lifecycleId: 'ak' }, in: ['i'] }, eq(N('acc'), N('p')))), inv(not(N('h')))], direct, wide)
+  }
+  const lit = v => ({ literal: { type: 'text', value: v } }), four = ['aa', 'ab', 'ac', 'ad'], in4 = n => any(...four.map(v => eq(N(n), lit(v)))), at = noun('last', two, { initial: 'aa', ...sys })
+  tn('補字 最前面四個剛好都寫出來了，還有別的', [t, at, ...sl, inv(in4('last'))], 'fails', wide)
+  tn('補字 最前面四個都是另一個 enum 的值，還有別的', [t, at, noun('e', E(...four), { initial: 'aa', ...sys }), ...sl, inv(in4('last'))], 'fails', wide)
+  // 主體的名字是 enum，別處沒有寫：t 存起來之後是不是那一個的名字
+  tn('補字 主體的名字是 enum', [t, last, h, noun('acc', E('qq', 'ij')), { kind: 'lifecycle', data: { key: 'ak', per: { nounId: 'acc' }, initial: 'i', states: { i: { on: {} } } } }, ...sl, ...P('go', ['acc'], { h: L(true) }, all({ state: { lifecycleId: 'ak' }, in: ['i'] }, eq(N('acc'), N('last')))), inv(not(N('h')))], 'fails', wide)
+  // 公式、definedBy、決策表的格子、清單的起始值寫的字
+  const form = expression => rule({ expression: { formulas: { fx: { expression } } } })
+  tn('補字 公式裡的固定值', [t, last, form(lit('qq')), ...sl, inv(o('neq', N('last'), { formula: 'fx' }))], 'fails', wide)
+  tn('補字 definedBy 的公式', [t, last, form(lit('qq')), noun('d', two, { definedBy: { formula: 'fx' } }), ...sl, inv(o('neq', N('last'), N('d')))], 'fails', wide)
+  tn('補字 清單一開始的內容', [t, last, noun('rows', list('id', { id: two }), { initial: [{ id: 'qq' }], ...sys }), ...sl, inv(not(has('rows', 'id', N('last'))))], 'fails', wide)
 }
 
 // ═══ D590：有關的單一名詞和欄位的起始值不算以前挑過的 ═══
