@@ -150,7 +150,7 @@ describe('一串公式各讀前一個兩次', () => {
 	it('要分開算的情況太多：停在步數的上限，當成看不出來', async () => {
 		// 最裡面的公式讀到每一個條件縮小過的名詞，所以每多一層，要分開算的情況多一倍。
 		const sum = (from: number, to: number): unknown => to - from === 1 ? n(`x${from}`) : cmp('add', sum(from, (from + to) / 2), sum((from + to) / 2, to))
-		const chain = [sum(0, 16), ...Array.from({ length: 30 }, (_, index) => when(cmp('gt', n(`x${index % 16}`), int(index)), { formula: `f${index}` }, cmp('add', { formula: `f${index}` }, int(0))))]
+		const chain: readonly Json[] = [sum(0, 16) as Json, ...Array.from({ length: 30 }, (_, index) => when(cmp('gt', n(`x${index % 16}`), int(index)), { formula: `f${index}` }, cmp('add', { formula: `f${index}` }, int(0))))]
 		const nouns = [...inputs(16, between(0, 100)), formulas(chain), noun('total', between(0, 1600), { initial: '0', ...SYSTEM })]
 		const cases: readonly Case[] = [['少少幾層', 'total', { formula: 'f4' }, true], ['30 層', 'total', { formula: 'f30' }, false], ['之後再問一次，答案一樣', 'total', { formula: 'f4' }, true]]
 		expect(await judge(nouns, [], cases)).toEqual(expected(cases))
