@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { isRecord, type JsonObject, type JsonValue } from '../src/domain/validation'
 import { claimInSlice, claimWorld } from '../src/platform/semantic/claim-job'
+import { ruleClaims } from '../src/platform/semantic/claim-format'
 import { claimJob, type ClaimSubject } from '../src/platform/semantic/claim-slice'
 import { ExpressionWorld, type WorldResource } from '../src/platform/semantic/expression-world'
 import { answerStateClaim, askedClaim, readStateClaim, type StateClaimQuestion } from '../src/platform/semantic/state-claim'
@@ -15,15 +16,33 @@ import { rng } from './support/random-spec'
 import { type Chapter, chapterOperations } from './support/real-claims'
 import { reissued } from './support/reissued'
 import { claimSpace, type ClaimSpace, does, happens, n, NATURAL, number, plus, SYSTEM } from './support/state-claim'
-import { cmp, int, type Json, noun, rule } from './support/state-model'
+import { cmp, field, int, type Json, lit, noun, rule, TEXT } from './support/state-model'
 
 // 狀態模型的主張交給背景算的內容（D499，計畫 4a (3)；`claim-slice.ts` 的 `state`）。驗收：
 // (S1) 只拿切出來的內容算，結論、限定和原因和拿整份規格算相同：真實規格的 31 條主張，和隨機的規格。
 // (S2) 走狀態時讀不到拿掉的欄位和資源（讀到就丟錯），所以沒有少放。
 // (S3) 名詞、操作、Lifecycle、Rule、Feature 的任何一處改了，鍵就不同；只改文字、追溯、別條主張、Scenario 時不變。
 // (S4) 全部的 ID 重新產生之後，鍵不變，結果換回來之後也相同。
+// (S5) 長得一樣的資源很多時，切的工作量和數量成正比。
 
 vi.setConfig({ testTimeout: 180_000 })
+
+/** 切的工作量：算了幾次雜湊、雜湊了多少字。 */
+const work = vi.hoisted(() => ({ hashes: 0, length: 0 }))
+vi.mock('node:crypto', async (original) => {
+	const actual = await original<typeof import('node:crypto')>()
+	const createHash = (...given: Parameters<typeof actual.createHash>) => {
+		const made = actual.createHash(...given)
+		const update = made.update.bind(made) as (data: string) => typeof made
+		work.hashes++
+		made.update = ((data: string) => {
+			work.length += data.length
+			return update(data)
+		}) as typeof made.update
+		return made
+	}
+	return { ...actual, default: { ...actual, createHash }, createHash }
+})
 
 const cleanup: string[] = []
 afterEach(async () => { await Promise.all(cleanup.splice(0).map(path => rm(path, { recursive: true, force: true }))) })
@@ -85,6 +104,36 @@ const LEFT_OUT: Readonly<Record<string, readonly string[]>> = {
 	operation: ['title', 'notes', 'derivedFrom'],
 	lifecycle: ['derivedFrom'],
 }
+
+describe('剛好長得像 ID 的文字（S1）', () => {
+	it('一開始的值是文字時照原樣，和整份規格算的相同', async () => {
+		const TAKEN = '01900000-0000-7000-8000-00000000aaaa'
+		const names = { type: 'list', identity: 'name', fields: [field('name', TEXT), field('size', NATURAL)] }
+		const at = (key: string, name: string) => ({ op: 'exists', list: key, holds: cmp('eq', { field: name }, lit('text', TAKEN)) })
+		const space = await claimSpace(cleanup, [
+			number('a', 0), ...does('add', { a: plus('a', 1) }),
+			noun('word', TEXT, { initial: TAKEN, ...SYSTEM }), ...does('say', { word: lit('text', 'zzz') }),
+			noun('words', { type: 'set', of: TEXT, maxItems: 2 }, { initial: [TAKEN], ...SYSTEM }), ...does('clear', { words: { literal: { type: 'set', of: 'text', values: ['zzz'] } } }),
+			noun('rows', names, { initial: [{ name: TAKEN, size: '1' }] }),
+			noun('picks', { type: 'set', of: { type: 'ref', list: 'rows' }, maxItems: 2 }, { initial: [TAKEN] }),
+			noun('card', { type: 'record', fields: [field('holder', TEXT)] }, { initial: { holder: TAKEN } }),
+		], {
+			word: { kind: 'invariant', assert: { op: 'any', args: [cmp('eq', n('word'), lit('text', TAKEN)), cmp('eq', n('word'), lit('text', 'zzz'))] } },
+			words: { kind: 'invariant', assert: { op: 'any', args: [cmp('contains', n('words'), lit('text', TAKEN)), cmp('contains', n('words'), lit('text', 'zzz'))] } },
+			rows: { kind: 'invariant', assert: at('rows', 'name') },
+			picks: { kind: 'invariant', assert: cmp('contains', n('picks'), lit('text', TAKEN)) },
+			card: { kind: 'invariant', assert: cmp('eq', { noun: 'card', follow: ['holder'] }, lit('text', TAKEN)) },
+		})
+		// 那個文字換成規格裡真的有的 ID。
+		const world = new ExpressionWorld(space.world.resources.map(resource => ({ ...resource, data: JSON.parse(JSON.stringify(resource.data).replaceAll(TAKEN, space.id('a'))) as JsonObject })))
+		for (const key of ['word', 'words', 'rows', 'picks', 'card']) {
+			const claim = ruleClaims(world.rule(space.id('claims'))!.data.expression).find(item => item.key === key)!
+			const found = gist(checkClaim(world, claim, space.id('claims'), everything(world, claim, space.id('claims'))))
+			expect([key, found.status]).toEqual([key, 'holds'])
+			expect([key, gist(sliced(world, { kind: 'stateClaim', rule: space.id('claims'), claim: claim.id }))]).toEqual([key, found])
+		}
+	})
+})
 
 describe('拿掉的都讀不到（S2）', () => {
 	it('欄位、別條主張、Scenario', async () => {
@@ -201,17 +250,43 @@ describe('鍵（S3、S4）', () => {
 		}
 	})
 
-	it('長得一樣的名詞很多時，整份規格也切得快', () => {
-		const id = (at: number) => `01900000-0000-7000-8000-${String(at).padStart(12, '0')}`
-		const claim = { key: 'c', kind: 'invariant', assert: cmp('lte', { noun: id(1000) }, int(3)) }
-		const world = new ExpressionWorld([
-			{ kind: 'rule', id: id(1), deleted: false, data: { parent: id(2), expression: { claims: { [id(3)]: claim } } } as unknown as JsonObject },
-			...Array.from({ length: 2000 }, (_, at) => ({ kind: 'noun', id: id(1000 + at), deleted: false, data: { key: `n${at}`, type: { type: 'boolean' } } })),
-		])
-		const started = performance.now()
-		expect(claimJob(world, { kind: 'stateClaim', rule: id(1), claim: id(3) }).job.resources).toHaveLength(2001)
-		// 一次只分一個時要好幾分鐘；平常不到一秒。
-		expect(performance.now() - started).toBeLessThan(20_000)
+	const id = (at: number) => `01900000-0000-7000-8000-${String(at).padStart(12, '0')}`
+	const made = (kind: string, at: number, data: Json = {}): WorldResource => ({ kind, id: id(at), deleted: false, data: data as JsonObject })
+	const asked = [made('feature', 2), made('rule', 1, { parent: id(2), expression: { claims: { [id(3)]: { key: 'c', kind: 'invariant', assert: cmp('lte', { noun: id(4) }, int(3)) } } } }), made('noun', 4, { key: 'n', type: { type: 'integer' } })]
+	const subject = { kind: 'stateClaim' as const, rule: id(1), claim: id(3) }
+	const flat = (count: number, one: (at: number) => readonly WorldResource[]) => Array.from({ length: count }, (_, at) => one(1000 + at * 10)).flat()
+	const textRule = (at: number, parent: number) => made('rule', at, { parent: id(parent), statement: [`第 ${at} 條`] })
+	/** 長得一樣的資源，`count` 組。 */
+	const ALIKE: Readonly<Record<string, (count: number) => readonly WorldResource[]>> = {
+		只有名稱不同的名詞: count => flat(count, at => [made('noun', at, { key: `n${at}`, type: { type: 'boolean' } })]),
+		只有文字的Rule: count => flat(count, at => [textRule(at, 2)]),
+		沒有Rule的Feature: count => flat(count, at => [made('feature', at)]),
+		各有兩條文字Rule的Feature: count => flat(count, at => [made('feature', at), textRule(at + 1, at), textRule(at + 2, at)]),
+		兩個Feature各有很多一樣的Rule: count => [made('feature', 5), made('feature', 6), ...flat(count, at => [5, 6].map((feature, more) => made('rule', at + more * 2, { parent: id(feature), decisionTable: { id: id(at + more * 2 + 1) } })))],
+	}
+
+	it.each(Object.entries(ALIKE))('長得一樣的很多時，工作量和數量成正比：%s（S5）', (_, alike) => {
+		const cost = (count: number) => {
+			Object.assign(work, { hashes: 0, length: 0 })
+			const resources = [...asked, ...alike(count)]
+			expect(claimJob(new ExpressionWorld(resources), subject).job.resources).toHaveLength(resources.length)
+			return { ...work }
+		}
+		const [some, more] = [cost(100), cost(400)]
+		expect(more.hashes / some.hashes).toBeLessThan(5)
+		expect(more.length / some.length).toBeLessThan(5)
+	})
+
+	it.each([
+		...Object.entries(ALIKE).map(([name, alike]) => [name, alike(3)] as const),
+		// 互相指到的：一圈一圈的，和大小不同的圈。
+		['繞成圈的', [[5, 3], [20, 3], [40, 6]].flatMap(([from, size]) => Array.from({ length: size! }, (_, at) => made('rule', from! + at, { parent: id(2), constraint: id(from! + (at + 1) % size!) })))] as const,
+	])('長得一樣、分不出來的，ID 換過之後鍵也相同：%s（S4）', (_, resources) => {
+		const before = keyOf([...asked, ...resources], subject)
+		for (let seed = 1; seed < 12; seed++) {
+			const other = reissued([...asked, ...resources], seed)
+			expect(keyOf(other.resources, other.renew(subject)), String(seed)).toBe(before)
+		}
 	})
 })
 

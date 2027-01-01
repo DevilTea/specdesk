@@ -2,7 +2,9 @@ import { canonicalJsonBytes } from '../../domain/canonical-json'
 import { isRecord } from '../../domain/validation'
 import { stableFindingPath } from '../reviews/decision-binding'
 import { breather } from '../semantic/breather'
-import { claimGate, type ClaimGate } from '../semantic/claim-plan'
+import { specErrors } from '../semantic/claim-errors'
+import { claimGate, claimMarks, type ClaimGate } from '../semantic/claim-plan'
+import { indexWorld } from '../semantic/index-contributors'
 import type { DerivedIndex, IndexedNode, ValidationContext, ValidationDiagnostic, ValidationLevel } from './index'
 import { sha256Digest } from './snapshot'
 
@@ -95,6 +97,11 @@ export async function claimDiagnostics(index: DerivedIndex, gate: ClaimGate, opt
 		}
 	}
 	return found
+}
+
+/** 一份索引要檢查的主張（`claim-plan.ts` 的 `claimMarks`）；狀態模型的主張帶上和 {@link claimDiagnostics} 一樣的錯。沒有這種主張時不看規格的錯。 */
+export function indexClaimMarks(index: DerivedIndex): Promise<ReadonlySet<string>> {
+	return claimMarks(indexWorld(index), async ({ rule, claim }) => specErrors(index, await contentDiagnostics(index)).ids(rule, claim))
 }
 
 const contents = new WeakMap<DerivedIndex, Promise<readonly ValidationDiagnostic[]>>()

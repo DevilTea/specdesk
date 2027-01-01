@@ -672,7 +672,7 @@ async function lookAtStateClaims(resource: IndexedResource, index: DerivedIndex,
 	const claims = stateClaimsOf(indexWorld(index), resource)
 	if (claims.length === 0) return
 	const errors = specErrors(index, await context.content())
-	for (const { id, path } of claims) context.claims.look(indexWorld(index), { kind: 'stateClaim', rule: resource.id, claim: id, invalid: [...errors.of(resource.id, id).keys()] }, { node: resource.id, path })
+	for (const { id, path } of claims) context.claims.look(indexWorld(index), { kind: 'stateClaim', rule: resource.id, claim: id, invalid: errors.ids(resource.id, id) }, { node: resource.id, path })
 }
 
 /** 一個操作的主張：同一個結果的兩個 `effect` 不一致（D464 (2)、D495，`operation-conclusions.ts`），系統挑不挑得到值（D524，`choice-checks.ts`），操作後的值合不合型別（D519，`effect-results.ts`），和有沒有輸入選得到每個結果（D531，`outcome-selection.ts`）。 */

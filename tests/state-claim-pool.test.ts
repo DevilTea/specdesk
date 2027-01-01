@@ -5,13 +5,14 @@ import { claimJob, type ClaimSubject } from '../src/platform/semantic/claim-slic
 import { ExpressionWorld, type WorldResource } from '../src/platform/semantic/expression-world'
 import { readStateClaim } from '../src/platform/semantic/state-claim'
 import { bundleClaimWorker } from '../src/server/checks/bundle-claim-worker.mjs'
-import { createClaimPool, STATE_MEMORY_MB, type ClaimPool, type StateLimits } from '../src/server/checks/claim-pool'
+import { createClaimPool, STATE_MEMORY_MB, STATE_PASS_LIMIT, type ClaimPool, type StateLimits } from '../src/server/checks/claim-pool'
 import { useSlicedClaims } from './support/expressions'
 
 // 狀態模型的主張在 worker 上的上限（17 §5.6 的 `budget`，計畫 §3.3）。驗收：
 // (P1) 卡住、用太多 CPU、記憶體用完時停得掉，結果是沒有查完，寫出是哪一種；同樣的內容不再卡一次。
 // (P2) 不影響別的主張：它們照樣有結果，照舊在沒有上限的 worker 上算。
 // (P3) 記憶體的結果和那個 worker 之前算過什麼無關。
+// (P4) 和別的主張交錯著要時，同一種的排在一起，不會每一個都換 worker；別的一直來時也輪得到。
 //
 // 上限的數字（`STATE_MEMORY_MB`）：31 條真實的主張各在新的 worker 上、照 heap 上限 32、48、64 MB… 由小到大跑，第一個算得完的是 32 MB 30 條、64 MB 1 條（C2）；CPU 最多 2.6 秒（C2），其他 1.4 秒以內
 // （2027-01-01，Node 24.15、Apple Silicon）。另外三份用完 10 秒 CPU 的（3、5、8 個各自加一的計數器，走了 161,854、97,844、77,860 個狀態）：第一份 256 MB 不夠、512 MB 夠，另外兩份 128 MB 不夠、256 MB 夠。
@@ -121,5 +122,32 @@ describe('狀態主張的上限', () => {
 		await expect(runClaim(world, state(1))).rejects.toThrow('stopped twice')
 		expect(claimStatus(world, state(1))?.status.state).toBe('unavailable')
 		expect(opened).toEqual([64, 64])
+	}, 30_000)
+
+	it('交錯著要的排在一起算，不會一直換 worker（P4）', async () => {
+		const { execute } = pool(fake('done(most)'), SMALL)
+		const jobs = [claimJob(world, formula).job, claimJob(world, state(1)).job]
+		const order: string[] = []
+		await Promise.all(Array.from({ length: 30 }, async (_, at) => {
+			const job = jobs[at % 2]!
+			await execute({ ...job, key: String(at) })
+			order.push(job.subject.kind)
+		}))
+		expect(opened).toEqual([undefined, 64])
+		expect(order.lastIndexOf('definition')).toBeLessThan(order.indexOf('stateClaim'))
+	}, 30_000)
+
+	it('別種的一直來時，也輪得到狀態主張（P4）', async () => {
+		const { execute } = pool(fake('done(most)'), SMALL)
+		const [other, asked] = [claimJob(world, formula).job, claimJob(world, state(1)).job]
+		let before = 0
+		let found = false
+		const others = Array.from({ length: STATE_PASS_LIMIT * 3 }, async () => {
+			await execute(other)
+			if (!found) before++
+		})
+		await execute(asked).then(() => { found = true })
+		expect(before).toBeLessThanOrEqual(STATE_PASS_LIMIT + 2)
+		await Promise.all(others)
 	}, 30_000)
 })

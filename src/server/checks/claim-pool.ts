@@ -14,7 +14,7 @@ import { stoppedStateClaim } from '../../platform/semantic/state-claim'
  * **慢的主張不擋別人的小主張**：平常只有一個 worker，照要求的順序一次一個。一個主張算超過 {@link SLOW_MS}、又有別的在等時，才開第二個 worker。一個 worker 留給還不知道快慢的
  * 主張：知道是慢的（算過這麼久、停掉過的）要等別的慢主張算完才開始。兩個 worker 都被慢的主張佔住、又有還不知道快慢的在等時，把後開始的那一個停掉，之後從頭算，每個主張最多停
  * 一次。一次驗證一次只交一個主張，所以小主張前面最多等別的呼叫端各一個 {@link SLOW_MS}，不等慢的主張算完。
- * 時間只決定先算誰，不決定算到哪裡：停掉的一律從頭算完，結果和順序、機器速度無關（`claim-slice.ts`）。
+ * 時間只決定先算誰，不決定算到哪裡：停掉的一律從頭算完，結果和順序、機器速度無關（`claim-slice.ts`）；例外是狀態模型的主張用完 CPU 時間（`claim-runner.ts`）。
  *
  * **死掉時**（例如記憶體用完）：正在算的主張在新的 worker 上重試一次，再死就丟出 {@link ClaimRunError}，別的照樣算。主張裡丟出的例外不重試，同樣的內容會再丟一次。
  *
@@ -29,7 +29,7 @@ import { stoppedStateClaim } from '../../platform/semantic/state-claim'
  * - **記憶體**：在 heap 有上限（{@link STATE_MEMORY_MB}）的 worker 上算，用完時只有那個 worker 死掉。那個 worker 之前算過別的時，留著的東西可能也佔了記憶體，換一個新的再算一次；新的也用完才算數，所以結果和先算了
  *   什麼無關。
  * - **CPU**：這一條用超過 {@link STATE_CPU_MS} 就停掉 worker。看的是 CPU 時間，機器忙的時候不會提早停。卡在連用了多少都問不到的地方時，連續 {@link UNANSWERED} 次沒有回答也停掉。
- * 其他的主張照舊在沒有上限的 worker 上算：閒著的 worker 是另一種時，換掉它。
+ * 其他的主張照舊在沒有上限的 worker 上算：閒著的 worker 是另一種時，換掉它。同一級裡先算別種的，狀態主張排在一起（{@link Waiting}），不會每一個都換一次 worker。
  */
 export type ClaimRequest = Readonly<{ id: number; job: Omit<ClaimJob, 'resources'> & Readonly<{ resources?: ClaimJob['resources'] }> }>
 /** `missing`：worker 沒有留著這份內容，要連內容再傳一次。 */
@@ -38,11 +38,44 @@ export type ClaimReply = Readonly<{ id: number; value?: unknown; error?: string;
 export type ClaimPool = Readonly<{ execute: ClaimExecutor; close(): Promise<void> }>
 
 type Entry = Readonly<{ id: number; job: ClaimJob; control?: ClaimControl; resolve: (value: unknown) => void; reject: (error: Error) => void }> & { attempts: number; slow: boolean; /** 要在沒算過別的主張的 worker 上算。 */ alone?: boolean }
-/** 排隊的主張：照要求的順序，拿掉任何一個都不用找。 */
-type Line = Readonly<Record<ClaimUrgency, Set<Entry>>>
+type Line = Readonly<Record<ClaimUrgency, Waiting>>
 const LEVELS: readonly ClaimUrgency[] = ['read', 'wait', 'background']
 /** 一個 worker 和它正在算的主張。`sent` 是最近傳過去的內容。 */
 type Slot = { readonly worker: Worker; readonly sent: Set<string>; /** heap 有上限的。 */ readonly capped: boolean; /** 開始算過幾個主張。 */ served: number; running?: Readonly<{ entry: Entry; started: number }>; watch?: NodeJS.Timeout }
+
+/** 同一級裡，狀態主張最多讓別種的先算幾個。 */
+export const STATE_PASS_LIMIT = 32
+
+/**
+ * 排隊的主張，拿掉任何一個都不用找。照要求的順序，但是狀態模型的主張排在別種的後面：兩種用的 worker 不同，交錯著算時每一個都要換 worker。別種的一直來時，每 {@link STATE_PASS_LIMIT} 個輪到一個狀態主張，所以它一定算得到。
+ */
+class Waiting {
+	private readonly others = new Set<Entry>()
+	private readonly states = new Set<Entry>()
+	private passed = 0
+
+	get size(): number { return this.others.size + this.states.size }
+
+	has(entry: Entry): boolean { return this.others.has(entry) || this.states.has(entry) }
+
+	add(entry: Entry): void { (isState(entry) ? this.states : this.others).add(entry) }
+
+	delete(entry: Entry): boolean { return this.others.delete(entry) || this.states.delete(entry) }
+
+	/** 下一個算誰；不拿掉。 */
+	next(): Entry | undefined {
+		const [other, state] = [this.others, this.states].map(set => set.values().next().value)
+		return state && (!other || this.passed >= STATE_PASS_LIMIT) ? state : other
+	}
+
+	/** `entry` 開始算了。 */
+	take(entry: Entry): void {
+		this.delete(entry)
+		this.passed = isState(entry) || this.states.size === 0 ? 0 : this.passed + 1
+	}
+
+	[Symbol.iterator](): Iterator<Entry> { return [...this.others, ...this.states].values() }
+}
 
 /** 一個主張最多在幾個 worker 上試。 */
 const ATTEMPTS = 2
@@ -75,7 +108,7 @@ const ABANDONED = new ClaimRunError('Nothing needs this claim any more, so it wa
 
 /** `code` 是打包好的 worker（CommonJS，`bundle-claim-worker.mjs`）；`limits` 是狀態主張的上限，只有測試換。 */
 export function createClaimPool(code: string, limits: StateLimits = STATE_LIMITS): ClaimPool {
-	const line = (): Line => ({ read: new Set(), wait: new Set(), background: new Set() })
+	const line = (): Line => ({ read: new Waiting(), wait: new Waiting(), background: new Waiting() })
 	/** 還不知道快慢的，和知道是慢的。 */
 	const lines = { quick: line(), slow: line() }
 	/** 死掉之後要重試的，最先算。 */
@@ -212,14 +245,17 @@ export function createClaimPool(code: string, limits: StateLimits = STATE_LIMITS
 		if (retry) return retry
 		const waiting = LEVELS.filter(level => lines[kind][level].size > 0)
 		const level = waiting.findLast(item => passed[item] >= PASS_LIMIT) ?? waiting[0]
-		return level && lines[kind][level].values().next().value
+		return level && lines[kind][level].next()
 	}
 
 	/** `entry` 開始算了：從佇列拿掉，記下它越過了哪幾級。 */
 	function take(entry: Entry): void {
 		const at = LEVELS.findIndex(level => lines.quick[level].has(entry) || lines.slow[level].has(entry))
-		unqueue(entry)
-		if (at < 0) return
+		if (at < 0) {
+			unqueue(entry)
+			return
+		}
+		for (const of of [lines.quick, lines.slow]) if (of[LEVELS[at]!].has(entry)) of[LEVELS[at]!].take(entry)
 		passed[LEVELS[at]!] = 0
 		for (const level of LEVELS.slice(at + 1)) passed[level] = lines.quick[level].size + lines.slow[level].size > 0 ? passed[level] + 1 : 0
 	}

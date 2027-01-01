@@ -1,9 +1,10 @@
 import { rm } from 'node:fs/promises'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { readForValidation } from '../src/platform/derived-index/focused'
 import { buildDerivedIndex, type DerivedIndex, type WorkspaceIndexConfig } from '../src/platform/derived-index/index'
+import { checkedNow, compareForMerge } from '../src/platform/derived-index/merge-check'
 import { engineSnapshot } from '../src/platform/derived-index/snapshot'
 import { claimDiagnostics, validateDerivedIndex, validateWith } from '../src/platform/derived-index/validate'
 import { setCheckLimits } from '../src/platform/semantic/check-limits'
@@ -12,8 +13,9 @@ import { claimGate, claimsIn, type OpenClaim } from '../src/platform/semantic/cl
 import { claimsSettled, requestClaims, runClaim, setClaimExecutor } from '../src/platform/semantic/claim-runner'
 import type { AskedSubject } from '../src/platform/semantic/claim-slice'
 import { indexWorld } from '../src/platform/semantic/index-contributors'
-import { readStateClaim, type StateClaimSubject } from '../src/platform/semantic/state-claim'
+import { readStateClaim, type StateClaimSubject, stoppedStateClaim } from '../src/platform/semantic/state-claim'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
+import { createWorkspaceValidationService } from '../src/server/projects/workspace-validation'
 import { useSlicedClaims } from './support/expressions'
 import { does, n, number, plus } from './support/state-claim'
 import { claimsWorkspace, CLAIMS_WORKSPACE_INDEX, cmp, FEATURE, int, type Json, rule, stateIndex, type StateSpace } from './support/state-model'
@@ -22,7 +24,11 @@ import { claimsWorkspace, CLAIMS_WORKSPACE_INDEX, cmp, FEATURE, int, type Json, 
 // (B1) 沒有開關時什麼都不變：檔案裡寫了 `claims` 也不列、不算，診斷和多寫這幾條之前相同。
 // (B2) 開關打開時，還沒有結果的列給背景算，算完就有結果；不產生診斷，要等結果的驗證也不等它。
 // (B3) 只看幾個資源的驗證不問：它的索引只有一部分的規格。
-// (B4) 有 A、B 級的錯時照 17 §5.4：牽連到的是 `spec_invalid`，無關的不影響。
+// (B4) 有 A、B 級的錯時照 17 §5.4：牽連到的是 `spec_invalid`，無關的不影響；看不出有沒有關的當成有關（D591）。
+// (B5) 比對兩份內容時，沒有改到的狀態主張認得出來，不用等它；規格的錯改變了問題時也認得出來。
+// (B6) 用完 CPU 時間的結果隨機器快慢不同：有人要再算一次時才重算，不會自己一直重算。
+
+vi.setConfig({ testTimeout: 60_000 })
 
 const cleanup: string[] = []
 afterEach(async () => {
@@ -44,11 +50,17 @@ const SPEC = [FEATURE, number('a', 0), number('b', 0), ...does('add', { a: plus(
 const CLAIMS: Json = { one: { kind: 'invariant', assert: { predicate: 'small' } }, two: { kind: 'invariant', assert: cmp('lte', n('b'), int(3)) } }
 const workspace = () => claimsWorkspace(cleanup, [...SPEC, rule('tmp:claims', { expression: { claims: CLAIMS } })])
 type Change = (resource: Readonly<{ id: string; data: Json }>) => Json
-/** 繞過服務改了檔案之後的索引。 */
-async function changedIndex(space: StateSpace, config: WorkspaceIndexConfig, change: Change): Promise<DerivedIndex> {
-	const snapshot = engineSnapshot(space.engine)
+/** 繞過服務改了檔案之後的索引；`files` 是多出來的、或整份換掉的檔案，`null` 是拿掉。 */
+async function changedIndex(space: StateSpace, config: WorkspaceIndexConfig, change: Change, replaced: Readonly<Record<string, string | null>> = {}): Promise<DerivedIndex> {
+	const original = engineSnapshot(space.engine)
+	const given = new Map(Object.entries(replaced))
+	const snapshot: typeof original = {
+		...original,
+		list: async directory => [...(await original.list(directory)).filter(({ path }) => !given.has(path)), ...[...given].flatMap(([path, text]) => text !== null && path.startsWith(`${directory}/`) ? [{ path, regular: true, size: text.length }] : [])],
+		read: async paths => new Map([...await original.read(paths.filter(path => !given.has(path))), ...paths.flatMap((path): [string, Buffer][] => typeof given.get(path) === 'string' ? [[path, Buffer.from(given.get(path)!)]] : [])]),
+	}
 	const files = new Map((await stateIndex(space)).resources.map(item => [item.file, item]))
-	const read = async (paths: readonly string[]) => new Map([...await snapshot.read(paths)].map(([path, bytes]) => [path, files.has(path) ? Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(bytes).toString()) as Json, ...change(files.get(path)!) })) : bytes]))
+	const read = async (paths: readonly string[]) => new Map([...await snapshot.read(paths)].map(([path, bytes]) => [path, files.has(path) && !given.has(path) ? Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(bytes).toString()) as Json, ...change(files.get(path)!) })) : bytes]))
 	return space.engine.withReadLock(() => buildDerivedIndex({ ...snapshot, read }, config))
 }
 const productIndex = (space: StateSpace, change: Change = ({ data }) => data) => changedIndex(space, PRODUCT_WORKSPACE_INDEX, change)
@@ -136,10 +148,13 @@ describe('開關打開時', () => {
 
 describe('規格有錯時（B4）', () => {
 	/** 每一條主張的 `spec_invalid` 指到哪裡。 */
-	async function invalid(edit: (space: StateSpace) => Change): Promise<Readonly<Record<string, readonly string[]>>> {
+	async function invalid(edit: (space: StateSpace) => Change, files: (fileOf: (alias: string) => string, textOf: (alias: string) => string) => Readonly<Record<string, string | null>> = () => ({})): Promise<Readonly<Record<string, readonly string[]>>> {
+		// 內容相同的已經有結果，不會再列出來。
+		useSlicedClaims()
 		const space = await workspace()
 		const built = await stateIndex(space)
-		const index = await changedIndex(space, CLAIMS_WORKSPACE_INDEX, edit(space))
+		const resourceOf = (alias: string) => built.resources.find(item => item.id === space.ids[alias])!
+		const index = await changedIndex(space, CLAIMS_WORKSPACE_INDEX, edit(space), files(alias => resourceOf(alias).file, alias => JSON.stringify({ id: resourceOf(alias).id, ...resourceOf(alias).data })))
 		const names = new Map(Object.entries(space.ids).map(([alias, id]) => [id, alias.slice(4)]))
 		const { open } = await looked(index)
 		const keys = new Map(Object.entries((built.resources.find(item => item.id === space.ids['tmp:claims'])!.data.expression as { claims: Record<string, { key: string }> }).claims).map(([id, { key }]) => [id, key]))
@@ -162,5 +177,125 @@ describe('規格有錯時（B4）', () => {
 	it('錨在操作上的 Rule 錯到讀不出來，也標到操作', async () => {
 		const found = await invalid((space) => ({ data }) => Array.isArray(data.anchors) && JSON.stringify(data).includes(space.ids['tmp:add']!) ? { ...data, expression: 3 } : data)
 		expect(found).toEqual({ one: expect.arrayContaining(['add']), two: [] })
+	})
+
+	const same: Parameters<typeof invalid>[0] = () => ({ data }) => data
+	const both = { one: expect.arrayContaining(['claims']), two: expect.arrayContaining(['claims']) }
+	it('檔案在、但是沒有讀進來的，每一條都有關', async () => {
+		for (const alias of ['tmp:f', 'tmp:bumpEffect', 'tmp:b', 'tmp:bump']) expect(await invalid(same, fileOf => ({ [fileOf(alias)]: '{' })), alias).toEqual(both)
+		// 放在資料夾外面、子資料夾裡，或檔名不對。
+		for (const path of ['semantic/rule.json', 'semantic/rules/more/rule.json', 'semantic/scenarios/more/rule.json', 'semantic/rules/README.md']) expect(await invalid(same, () => ({ [path]: '{}' })), path).toEqual(both)
+		expect(await invalid(same, () => ({ 'assets/rule.json': '{}' }))).toEqual({ one: [], two: [] })
+		// 讀不懂的範例不是規格。
+		expect(await invalid(same, () => ({ 'semantic/scenarios/01900000-0000-7000-8000-00000000dead.json': '{' }))).toEqual({ one: [], two: [] })
+	})
+
+	it('Rule、操作放在別種的資料夾裡，每一條都有關', async () => {
+		for (const [alias, to] of [['tmp:bumpEffect', 'scenarios'], ['tmp:bumpEffect', 'nouns'], ['tmp:bump', 'scenarios']] as const)
+			expect(await invalid(same, (fileOf, textOf) => ({ [fileOf(alias)]: null, [fileOf(alias).replace(/\/[a-z]+\//u, `/${to}/`)]: textOf(alias) })), `${alias} ${to}`).toEqual(both)
+	})
+
+	it('Rule 讀不出錨在哪裡、操作讀不出碰到什麼，每一條都有關；已刪除的不影響', async () => {
+		const edited = (alias: string, edit: (data: Json) => Json, more: Json = {}) => invalid(space => ({ id, data }) => id === space.ids[alias] ? { ...data, ...edit(data), ...more } : data)
+		const outcomes = (edit: (outcome: Json) => Json) => (data: Json) => ({ outcomes: (data.outcomes as readonly Json[]).map(edit) })
+		for (const anchors of [3, [], [3], [{ kind: 'effect' }], [{ operationId: 'x', kind: 'effect' }], [{ operationId: '01900000-0000-7000-8000-00000000dead', kind: 'effect' }]]) {
+			expect(await edited('tmp:addEffect', () => ({ anchors })), JSON.stringify(anchors)).toEqual(both)
+			expect(await edited('tmp:addEffect', () => ({ anchors }), { deleted: true }), JSON.stringify(anchors)).toEqual({ one: [], two: [] })
+		}
+		expect(await edited('tmp:add', outcomes(outcome => ({ ...outcome, events: [] })))).toEqual(both)
+		expect(await edited('tmp:add', outcomes(outcome => ({ ...outcome, creates: 3 })))).toEqual(both)
+		expect(await edited('tmp:add', () => ({ outcomes: 3 }))).toEqual(both)
+		// 讀得出來的只影響走得到它的。
+		expect(await edited('tmp:add', outcomes(outcome => ({ ...outcome, kind: 'x' })))).toEqual({ one: expect.arrayContaining(['add']), two: [] })
+	})
+
+	it('切片拿掉的欄位的錯不算', async () => {
+		const missing = '01900000-0000-7000-8000-00000000dead'
+		for (const [alias, fields] of [['tmp:small', { derivedFrom: [{ id: missing }] }], ['tmp:small', { constrains: [missing] }], ['tmp:small', { statement: 3 }], ['tmp:a', { definition: 3 }], ['tmp:add', { title: 3 }]] as const)
+			expect(await invalid(space => ({ id, data }) => id === space.ids[alias] ? { ...data, ...fields } : data), `${alias} ${JSON.stringify(fields)}`).toEqual({ one: [], two: [] })
+	})
+})
+
+describe('改到了哪些（B5）', () => {
+	/** 從 `from` 改成 `to`，要等的狀態主張。 */
+	async function affected(from: (space: StateSpace) => Change, to: (space: StateSpace) => Change): Promise<readonly string[]> {
+		const space = await workspace()
+		setClaimExecutor(() => new Promise(() => {}))
+		const [before, after] = await Promise.all([from, to].map(edit => changedIndex(space, CLAIMS_WORKSPACE_INDEX, edit(space))))
+		const claims = (after!.resources.find(item => item.id === space.ids['tmp:claims'])!.data.expression as { claims: Record<string, { key: string }> }).claims
+		const { open } = await compareForMerge(await checkedNow(after!), await checkedNow(before!))
+		return states(open).map(({ subject }) => claims[(subject as StateClaimSubject).claim]!.key).sort()
+	}
+	const edit = (alias: string, fields: Json) => (space: StateSpace): Change => ({ id, data }) => id === space.ids[alias] ? { ...data, ...fields } : data
+	const nothing = edit('tmp:a', {})
+	const wrong = edit('tmp:b', { initial: 'x' })
+
+	it('內容和錯都相同的不用等，改到的要等', async () => {
+		expect(await affected(nothing, nothing)).toEqual([])
+		expect(await affected(wrong, wrong)).toEqual([])
+		expect(await affected(nothing, edit('tmp:a', { definition: '別的說明' }))).toEqual([])
+		expect(await affected(nothing, edit('tmp:b', { initial: '1' }))).toEqual(['one', 'two'])
+	})
+
+	it('內容沒有改、規格的錯不同時也要等', async () => {
+		// 讀不懂的檔案不在切出來的內容裡。
+		const space = await workspace()
+		setClaimExecutor(() => new Promise(() => {}))
+		const same: Change = ({ data }) => data
+		const clean = await changedIndex(space, CLAIMS_WORKSPACE_INDEX, same)
+		const extra = await changedIndex(space, CLAIMS_WORKSPACE_INDEX, same, { 'semantic/rules/01900000-0000-7000-8000-00000000dead.json': '{' })
+		const keys = async (after: DerivedIndex, before: DerivedIndex) => states((await compareForMerge(await checkedNow(after), await checkedNow(before))).open).length
+		expect([await keys(extra, clean), await keys(clean, extra), await keys(extra, extra)]).toEqual([2, 2, 0])
+	})
+})
+
+describe('用完 CPU 時間而沒有查完的（B6）', () => {
+	it('有人要等結果時才再算一次，平常看不重算；別的結果不重算', async () => {
+		const index = await stateIndex(await workspace())
+		const base = { commit: 'base', index: await stateIndex(await claimsWorkspace(cleanup, [FEATURE])) }
+		const service = createWorkspaceValidationService({ waitMs: 20_000, changeSets: () => ({
+			read: async (_project: string, _id: string, _actor: unknown, run: (reader: unknown) => Promise<unknown>) => run({ origin: { projectId: 'project' }, derivedIndex: async () => index, headIndex: async () => index, uncommittedIndex: async () => undefined }),
+			compareIndexes: async () => ({ head: { commit: 'head', index }, base }),
+			view: async () => ({ state: 'open', baseCommit: 'base', headCommit: 'head' }),
+		}) as never })
+		const validate = async (wait: boolean) => (await service.validate('project', 'change-set', { kind: 'user', id: 'u' } as never, { wait })).checks
+		// 第一次：`one` 用完 CPU 時間，`two` 用完狀態數；之後都查得完。
+		const asked: string[] = []
+		setClaimExecutor(async (job) => {
+			if (job.subject.kind !== 'stateClaim') return structuredClone(await claimInSlice(structuredClone(job)))
+			const which = JSON.stringify(job.subject.content).includes('"predicate"') ? 'one' : 'two'
+			const first = !asked.includes(which)
+			asked.push(which)
+			return { rows: new Map(), states: 0, ...(first ? { status: 'undecided', reasons: [{ code: 'budget', detail: which === 'one' ? 'cpu' : 'states' }] } : { status: 'holds', limits: [] }) }
+		})
+		expect(await validate(true)).toMatchObject({ complete: true })
+		expect(asked.toSorted()).toEqual(['one', 'two'])
+		// 平常看、要算還沒有結果的，都不重算。
+		for (let at = 0; at < 3; at++) expect(await validate(false)).toMatchObject({ complete: true })
+		expect(asked).toHaveLength(2)
+		expect(await validate(true)).toMatchObject({ complete: true })
+		expect(asked.slice(2)).toEqual(['one'])
+		// 這次查完了：不再重算。
+		expect(await validate(true)).toMatchObject({ complete: true })
+		expect(asked).toHaveLength(3)
+	})
+
+	it('看的時候還沒有結果、現在剛好算完了的，不算再算一次', async () => {
+		const index = await stateIndex(await workspace())
+		let count = 0
+		setClaimExecutor(async () => {
+			count++
+			return stoppedStateClaim('cpu')
+		})
+		const { open } = await looked(index)
+		const settled = async (items: Parameters<typeof requestClaims>[1], retry: boolean) => claimsSettled(await requestClaims('test', items, { retry }), new Promise(() => {}))
+		await settled(open, true)
+		await settled(open, true)
+		expect(count).toBe(2)
+		const again = open.map(({ world, subject }) => ({ world, subject }))
+		await settled(again, false)
+		expect(count).toBe(2)
+		await settled(again, true)
+		expect(count).toBe(4)
 	})
 })

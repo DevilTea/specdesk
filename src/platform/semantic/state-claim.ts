@@ -73,6 +73,11 @@ export function stoppedStateClaim(detail: 'cpu' | 'memory'): ClaimAnswer {
 	return { rows: new Map(), states: 0, status: 'undecided', reasons: [{ code: 'budget', detail }] }
 }
 
+/** 沒有查完是因為用完 CPU 時間：再算一次可能不同（`claim-runner.ts`）。記憶體和狀態數用完的，再算一次也一樣。結果還沒有過 {@link readStateClaim} 也看得出來。 */
+export function ranOutOfCpu(result: unknown): boolean {
+	return isRecord(result) && result.status === 'undecided' && Array.isArray(result.reasons) && result.reasons.some(reason => isRecord(reason) && reason.code === 'budget' && reason.detail === 'cpu')
+}
+
 /** 複製過的結果裡「不知道」的值換回 `UNKNOWN_VALUE`。`record` 的欄位是 ID 衍生的名稱，不會和它的欄位 `unknown` 撞到。 */
 export function readStateClaim(result: unknown): ClaimAnswer {
 	return restored(result) as ClaimAnswer

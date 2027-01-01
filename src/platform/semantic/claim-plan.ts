@@ -9,7 +9,7 @@ import { effectResultSubjects } from './effect-results'
 import type { ExpressionWorld } from './expression-world'
 import { effectConflictSubjects, effectValueSubjects, invariantSubject } from './operation-conclusions'
 import { outcomeSelectionSubject } from './outcome-selection'
-import { stateClaimsOf } from './state-claim'
+import { stateClaimsOf, type StateClaimSubject } from './state-claim'
 
 /**
  * 一份內容要檢查哪些主張、現在有哪些結果（D499）。
@@ -83,15 +83,21 @@ export function claimsIn(world: ExpressionWorld): readonly PlannedClaim[] {
  */
 export function claimMark({ world, subject, key }: Readonly<{ world: ExpressionWorld; subject: ClaimSubject; key: string }>): string {
 	const anchor = subject.kind === 'anchor' || subject.kind === 'invariant' ? anchorsOf(world.rule(subject.rule)?.data ?? {})[subject.index] : undefined
-	const which = anchor && 'rule' in subject ? [subject.kind, subject.rule, Buffer.from(canonicalJsonBytes(anchor)).toString()] : subject
+	// 狀態模型的主張牽連到哪些錯算在鍵裡，不算是哪一個主張。
+	const which = anchor && 'rule' in subject ? [subject.kind, subject.rule, Buffer.from(canonicalJsonBytes(anchor)).toString()] : subject.kind === 'stateClaim' ? { ...subject, invalid: undefined } : subject
 	return JSON.stringify([which, key])
 }
 
-/** 這份內容要檢查的主張（{@link claimMark}），用來看另一份內容改到了哪些。沒有裝執行的地方時是空的。 */
-export async function claimMarks(world: ExpressionWorld): Promise<ReadonlySet<string>> {
+/**
+ * 這份內容要檢查的主張（{@link claimMark}），用來看另一份內容改到了哪些。沒有裝執行的地方時是空的。
+ *
+ * `invalidFor` 給一條狀態模型的主張牽連到的錯，一定要和驗證時問的相同（`derived-index/validate.ts` 的 `indexClaimMarks`），不然鍵不同，每一條都認成改過。
+ */
+export async function claimMarks(world: ExpressionWorld, invalidFor: (subject: StateClaimSubject) => Promise<readonly string[]>): Promise<ReadonlySet<string>> {
 	const marks = new Set<string>()
 	const breathe = breather()
-	for (const { subject } of claimsIn(world)) {
+	for (const { subject: planned } of claimsIn(world)) {
+		const subject = planned.kind === 'stateClaim' ? { ...planned, invalid: await invalidFor(planned) } : planned
 		const key = claimStatus(world, subject)?.key
 		if (key !== undefined) marks.add(claimMark({ world, subject, key }))
 		await breathe()

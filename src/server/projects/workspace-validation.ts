@@ -4,11 +4,10 @@ import type { DerivedIndex, ValidationDiagnostic, WorkspaceIndexConfig } from '.
 import { SnapshotReadError } from '../../platform/derived-index/snapshot'
 import { checkedNow, compareForMerge, type MergeValidation } from '../../platform/derived-index/merge-check'
 import { changeSetOwner } from './claim-owners'
-import { claimGate, claimMark, claimMarks, type ClaimGate, type OpenClaim, type SeenClaim } from '../../platform/semantic/claim-plan'
-import { indexWorld } from '../../platform/semantic/index-contributors'
-import { claimsSettled, releaseClaims, requestClaims } from '../../platform/semantic/claim-runner'
+import { claimGate, claimMark, type ClaimGate, type OpenClaim, type SeenClaim } from '../../platform/semantic/claim-plan'
+import { claimMayDiffer, claimsSettled, releaseClaims, requestClaims } from '../../platform/semantic/claim-runner'
 import { preExistingIn } from '../../platform/derived-index/new-contradictions'
-import { blocksMerge, claimDiagnostics, diagnosticMatchKey, markPreExisting, summarizeValidation, type ValidationSummary } from '../../platform/derived-index/validate'
+import { blocksMerge, claimDiagnostics, diagnosticMatchKey, indexClaimMarks, markPreExisting, summarizeValidation, type ValidationSummary } from '../../platform/derived-index/validate'
 import { waiverEvaluator } from '../../platform/handoff/waivers'
 import type { ImpactPolicy } from '../../platform/impact/semantic-diff'
 import type { DecisionBinding } from '../../platform/reviews/decision-binding'
@@ -260,8 +259,8 @@ export type WorkspaceValidationService = Readonly<{
 /** `wait` 最多等多久。MCP 的用戶端通常 60 秒沒有回應就放棄，留時間給前後的讀取和其他檢查。 */
 export const VALIDATE_WAIT_MS = 40_000
 
-/** `waiting` 是全部沒有結果的（`keys` 是它們的鍵）。 */
-type ClaimState = Readonly<{ gate: ClaimGate; baseOpen: readonly OpenClaim[]; waiting: readonly OpenClaim[]; keys: readonly string[] }>
+/** `waiting` 是全部沒有結果的，和這次要再算一次的（`keys` 是它們的鍵）。 */
+type ClaimState = Readonly<{ gate: ClaimGate; baseOpen: readonly OpenClaim[]; waiting: readonly Pick<OpenClaim, 'key' | 'status'>[]; keys: readonly string[] }>
 /** 一個變更集的內容和 base 各自驗證一次，不等主張（{@link checkChangeSet}）。 */
 type ChangeSetCheck = ClaimState & Readonly<{ diagnostics: readonly ValidationDiagnostic[]; compared?: Readonly<{ preExisting: readonly boolean[]; merge: MergeValidation }> }>
 
@@ -289,13 +288,15 @@ export async function requestChangeSetClaims(changeSetId: string, index: Derived
 
 /** `baseOpen` 是 base 上的主張和在 base 上的重放；`merge` 是 merge 要等的（{@link MergeValidation.open}），通常都在前兩種裡，中間算完一部分時才會多出來。 */
 async function requestOpen(changeSetId: string, gate: ClaimGate, baseOpen: readonly OpenClaim[], base: DerivedIndex | undefined, options: Readonly<{ retry?: boolean; merge?: readonly OpenClaim[] }> = {}): Promise<ClaimState> {
-	const existing = base && gate.open.length > 0 ? await claimMarks(indexWorld(base)) : new Set<string>()
+	const existing = base && gate.open.length > 0 ? await indexClaimMarks(base) : new Set<string>()
 	const byNode = (a: OpenClaim, b: OpenClaim) => a.node < b.node ? -1 : a.node > b.node ? 1 : 0
 	const open = [...gate.open].sort(byNode)
 	const listed = new Set([...open, ...baseOpen].map(item => item.key))
 	const rest = (options.merge ?? []).filter(item => !listed.has(item.key))
 	const wanted = [...open.filter(item => !existing.has(claimMark(item))), ...open.filter(item => existing.has(claimMark(item))), ...[...baseOpen, ...rest].sort(byNode)]
-	return { gate, baseOpen, waiting: [...gate.open, ...baseOpen, ...rest], keys: await requestClaims(changeSetOwner(changeSetId), wanted, { retry: options.retry === true }) }
+	// 用完 CPU 時間而沒有查完的（17 §5.6），再算一次可能查得完；有人要求等結果時才重算。
+	const again = options.retry === true ? gate.seen.flatMap(({ world, subject, key }) => key !== undefined && claimMayDiffer(key) ? [{ world, subject, key, status: { state: 'queued' } as const }] : []) : []
+	return { gate, baseOpen, waiting: [...gate.open, ...baseOpen, ...rest, ...again], keys: await requestClaims(changeSetOwner(changeSetId), [...wanted, ...again.map(({ world, subject }) => ({ world, subject }))], { retry: options.retry === true }) }
 }
 
 /** `validate` 從 merge 服務用的部分：豁免的判斷，和衍生索引以外只看內容的檢查。 */
@@ -514,7 +515,7 @@ export const UNKNOWN_CHECKS: ValidationChecks = Object.freeze({ complete: false,
  * `view` 的 `also` 是這次回應的診斷裡沒有的主張：這裡看的時候沒有列到的也列出來，診斷少列時不會說都有結果。
  */
 export async function writtenChecks(before: DerivedIndex, after: DerivedIndex, written: ReadonlySet<string>): Promise<Readonly<{ view: (also: readonly OpenClaim[]) => Promise<ValidationChecks> }>> {
-	const known = await claimMarks(indexWorld(before))
+	const known = await indexClaimMarks(before)
 	const gate = claimGate('now')
 	await claimDiagnostics(after, gate)
 	// 沒有鍵（沒有裝執行的地方）又不是超過上限的，看不出有沒有影響到：算進來，不能因為不知道就說一個都沒有。

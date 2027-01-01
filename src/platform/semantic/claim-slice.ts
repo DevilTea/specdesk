@@ -86,7 +86,7 @@ const UNREAD_FIELDS: Readonly<Record<string, readonly string[]>> = Object.freeze
 	[LIFECYCLE_RESOURCE_KIND]: ['derivedFrom', PER_FIELD],
 })
 /** 狀態模型不讀的欄位：上面的，但是 `per`、`initial`、`outside` 要留著；Rule 的 `expression.claims` 另外拿掉（問的那一條在問題裡，別條不影響它，17 §6）。 */
-const STATE_UNREAD_FIELDS: Readonly<Record<string, readonly string[]>> = Object.freeze(Object.fromEntries(Object.entries(UNREAD_FIELDS).map(([kind, fields]) => [kind, fields.filter(field => field !== PER_FIELD && field !== INITIAL_FIELD && field !== OUTSIDE_FIELD)])))
+export const STATE_UNREAD_FIELDS: Readonly<Record<string, readonly string[]>> = Object.freeze(Object.fromEntries(Object.entries(UNREAD_FIELDS).map(([kind, fields]) => [kind, fields.filter(field => field !== PER_FIELD && field !== INITIAL_FIELD && field !== OUTSIDE_FIELD)])))
 /** 狀態模型讀的資源。Scenario 和範例資料不在裡面：它們是例子，不決定規格怎麼走。 */
 const STATE_KINDS: ReadonlySet<string> = new Set(['noun', 'rule', 'operation', 'feature', LIFECYCLE_RESOURCE_KIND])
 
