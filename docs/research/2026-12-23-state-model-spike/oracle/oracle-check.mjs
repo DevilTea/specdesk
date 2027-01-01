@@ -4879,6 +4879,37 @@ const free = { size: undefined, only: undefined, subjects: undefined, wide: unde
   }
 }
 
+// ═══ 拿去算、比大小，或和小數、算出來的數比的整數，也是要剛好某一個數（§6 第 8 點，D587 (13)）═══
+// pick 用 fresh 挑 i 存進 last，只挑一次。e 只有 last 是 1 才會對。other 一直是 1（只有 tie 比過它）：1 被占住，挑不到，不能給反例；other 是 7 就挑得到
+{
+  const sys = { per: 'system' }, one = int(1), none = { size: undefined, only: undefined, subjects: undefined, wide: undefined, maxMs: 8000 }, no1 = { key: 'no', kind: 'failure', changes: [] }, boo = { type: 'boolean' }, last = N('last'), pr = o('isPresent', last)
+  const P = (k, ps, set, c, x = {}) => [op(k, ps, ok(Object.keys(set), x), ...(c ? [no1] : [])), ...(c ? [cond(k, c)] : []), eff(k, set)], own = (k, t, initial) => noun(k, t, { initial, ...sys })
+  const m2 = [own('m', one, '2'), ...P('sm', [], { m: L(2) })]
+  const ways = {
+    等於清單筆數: [[own('rows', list(undefined, { k: boo }), []), ...P('put', [], { rows: add({ k: L(true) }) }, o('lt', count('rows'), L(1)))], eq(last, count('rows'))],
+    加一等於2: [[], eq(o('add', last, L(1)), L(2))],
+    減一等於0: [[], eq(o('sub', last, L(1)), L(0))],
+    自己加自己: [[], eq(o('add', last, last), L(2))],
+    加起來等於存著的: [m2, eq(o('add', last, L(1)), N('m'))],
+    公式: [[rule({ expression: { formulas: { fx: { expression: o('add', last, L(1)) } } } })], eq({ formula: 'fx' }, L(2))],
+    小於2: [[], o('lt', last, L(2))],
+    反過來大於: [[], o('gt', L(2), last)],
+    小於存著的: [m2, o('lt', last, N('m'))],
+    小於存著的小數: [[own('d', { type: 'decimal', scale: 1 }, '1.5'), ...P('sd', [], { d: { literal: { type: 'decimal', value: '1.5' } } })], o('lt', last, N('d'))],
+    選出來的: [[own('b', boo, false), ...P('fb', [], { b: L(true) })], eq(last, { op: 'if', condition: N('b'), then: L(1), else: L(0) })],
+  }
+  for (const [w, [x, e]] of Object.entries(ways)) for (const [k, ask] of Object.entries({
+    invariant: [claim({ kind: 'invariant', assert: not(all(pr, e)) })],
+    absence: [claim({ kind: 'absence', after: not(pr), never: all(pr, e) })],
+    條件裡: [own('hit', boo, false), ...P('fire', [], { hit: L(true) }, all(pr, e)), claim({ kind: 'invariant', assert: not(N('hit')) })],
+  })) {
+    const b = v => [noun('i', one), own('last', opt(one), null), own('other', one, v), own('tt', boo, false), ...P('tie', [], { tt: L(true) }, all(pr, eq(last, N('other')))), ...P('pick', [], { last: N('i') }, not(pr), { choices: [{ noun: 'i', fresh: true }] }), ...x, ...ask]
+    const nm = `D587 (13) 剛好某一個數，${w}，${k}`
+    if (!skip(nm)) { const a = truth(b('1'), 'c', {}, { ...range, ...none }); check(`${nm}：1 被占住`, ['holds', 'unfinished'].includes(a.verdict), { got: a.verdict, reason: a.reason, cex: a.cex }) }
+    tn(`${nm}：沒有占住`, b('7'), 'fails', none)
+  }
+}
+
 // ═══ 名字多準備 2 個有沒有差（和多準備 0、1 個比）═══
 if (!only) {
   let diff = 0

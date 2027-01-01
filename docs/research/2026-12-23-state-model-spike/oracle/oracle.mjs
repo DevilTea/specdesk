@@ -560,7 +560,10 @@ class Shape {
     let hit = false
     const at = (y, al, d = 0) => d > 20 || !y || typeof y !== 'object' ? false : y.field !== undefined ? ms.includes(`f:${al[y.of]}/${y.field}`) : y.noun !== undefined ? ms.includes(`n:${y.noun}`) || at(this.forms.get(this.nouns.get(y.noun)?.definedBy?.formula), al, d + 1) : y.formula !== undefined ? at(this.forms.get(y.formula), al, d + 1) : y.op === 'if' && (at(y.then, al, d + 1) || at(y.else, al, d + 1))
     const see = (e, al, hide) => this.visit(e, al, (y, a) => {
-      if (['eq', 'neq', 'lt', 'lte', 'gt', 'gte'].includes(y.op) && y.args.some(z => at(z, a)) && y.args.some(z => !at(z, a))) hit = true
+      if (['eq', 'neq'].includes(y.op) && y.args.some(z => at(z, a)) && y.args.some(z => !at(z, a))) hit = true
+      // 拿去算、比大小：要的也是剛好某一個數（例如 last + 1 = 2），兩邊都是同一組的也算
+      if (['add', 'sub', 'lt', 'lte', 'gt', 'gte'].includes(y.op) && y.args.some(z => at(z, a))) hit = true
+      if (y.op === 'sum' && at(y.of, { ...a, [y.as]: y.list })) hit = true
       if (y.happens) for (const [k, z] of Object.entries(y.happens.with ?? {})) if (ms.includes(`n:${k}`) && !at(z, a)) hit = true
     }, hide)
     for (const k of CLAIM_PARTS) if (claim[k]) see(claim[k], {})
