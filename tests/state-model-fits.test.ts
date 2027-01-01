@@ -131,6 +131,16 @@ describe('一串公式各讀前一個兩次', () => {
 		expect(await judge(nouns, [], cases)).toEqual(expected(cases))
 	})
 
+	it('兩支都原封不動讀前一個：可能的值不會一直變多', async () => {
+		const chain = Array.from({ length: 30 }, (_, index) => {
+			const before = index === 0 ? n('q') : { formula: `f${index - 1}` }
+			return when(cmp('gt', n(`x${index}`), int(index)), before, before)
+		})
+		const nouns = [...inputs(30, NUMBER), noun('q', between(0, 3)), formulas(chain), noun('enough', between(0, 3), { initial: '0', ...SYSTEM }), noun('short', between(0, 2), { initial: '0', ...SYSTEM })]
+		const cases: readonly Case[] = [['放得下', 'enough', { formula: 'f29' }, true], ['少一格', 'short', { formula: 'f29' }, false]]
+		expect(await judge(nouns, ['q'], cases)).toEqual(expected(cases))
+	})
+
 	it('重複的可能併在一起，不影響每一種各自的判斷', async () => {
 		const pick = (then: unknown, otherwise: unknown) => when(cmp('gt', n('q'), int(0)), then, otherwise)
 		const RECORD = { type: 'record', fields: [field('a', SMALL), field('b', COLOR), field('c', { ...SMALL, optional: true })] }
