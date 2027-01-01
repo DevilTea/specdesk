@@ -2959,7 +2959,8 @@
         "other": "For another one, {change}"
       },
       "outOfRange": {
-        "note": "The check reached a value that is not allowed.",
+        "note": "The check reached a value that is not allowed. Only those it can certainly reach are listed below; there may be others.",
+        "unsure": "A value may not be allowed, but whether it can really be reached is not clear, so no steps are listed. That does not mean there is no problem.",
         "title": "The outcome “{outcome}” of “{operation}” gives {noun} a value that is not allowed",
         "end": "After this step, the value of {noun} is not allowed"
       }

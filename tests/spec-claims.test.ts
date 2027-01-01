@@ -132,12 +132,19 @@ describe('走到不合規定的值（S5）', () => {
 
 	it.each(['holds', 'fails', 'undecided'] as const)('主張上有提示，走法另外列：%s', (conclusion) => {
 		const text = done({ conclusion, outOfRange: [sold] })
-		expect(text.notes).toEqual(['檢查時走到了不合規定的值。'])
+		expect(text.notes).toEqual(['檢查時走到了不合規定的值。下面只列確定走得到的，可能還有別的。'])
 		expect(text.reached).toEqual([{
 			title: '「賣出」的結果「完成」讓「庫存」變成不合規定的值',
 			path: { start: ['庫存 是 0'], startWatched: false, steps: [{ title: '賣出：完成', details: [], doubts: [], watched: false }], end: '做完這一步，「庫存」的值不合規定' },
 		}])
 		expect(done({ conclusion }).reached).toEqual([])
+	})
+
+	it('沒有列、但是值可能超出時，寫明沒有列不代表沒有；和別的原因無關時不寫', () => {
+		const text = done({ conclusion: 'undecided', reasons: [{ code: 'value_out_of_type' }] })
+		expect(text.notes).toEqual(['有值可能不合規定，但看不出是不是真的會走到，所以沒有列出怎麼走。沒有列不代表沒有問題。'])
+		expect(text.reached).toEqual([])
+		expect(done({ conclusion: 'undecided', reasons: [{ code: 'budget' }] }).notes).toEqual([])
 	})
 
 	it('診斷上的用同一份句子；沒有給走法時只寫哪裡', () => {
