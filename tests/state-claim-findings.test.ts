@@ -6,13 +6,14 @@ import type { DerivedIndex, ValidationDiagnostic } from '../src/platform/derived
 import { checkedNow, compareForMerge } from '../src/platform/derived-index/merge-check'
 import { preExistingIn } from '../src/platform/derived-index/new-contradictions'
 import { claimDiagnostics, validateDerivedIndex } from '../src/platform/derived-index/validate'
-import { waiverEvaluator } from '../src/platform/handoff/waivers'
+import { knownContradictionsIn, waiverEvaluator } from '../src/platform/handoff/waivers'
 import { setCheckLimits } from '../src/platform/semantic/check-limits'
 import { claimInSlice, claimWorld } from '../src/platform/semantic/claim-job'
 import { claimGate } from '../src/platform/semantic/claim-plan'
 import { claimsSettled, requestClaims, setClaimExecutor } from '../src/platform/semantic/claim-runner'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
-import { answerStateClaim, askedClaim, type StateClaimAnswer, type StateClaimQuestion } from '../src/platform/semantic/state-claim'
+import { claimContentDigest } from '../src/platform/semantic/claim-format'
+import { answerStateClaim, askedClaim, stoppedStateClaim, type StateClaimAnswer, type StateClaimQuestion } from '../src/platform/semantic/state-claim'
 import { constructsUsed } from '../src/platform/semantic/state-model/constructs'
 import { relevantTo } from '../src/platform/semantic/state-model/relevant'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
@@ -221,6 +222,80 @@ describe('新造成的（F3）', () => {
 	it('目標分支沒有查完：不算新造成的，列出來', async () => expect(await merged(edit({ per: null }), edit({ per: 'system', initial: '5' }))).toEqual({ blocks: [], open: 0, before: [false] }))
 	it('目標分支的還沒有結果：要等它', async () => expect(await merged(nothing, start('5'), 'result')).toEqual({ blocks: [], open: 1, before: [false] }))
 	it('目標分支的算過沒有結果：照新造成的擋', async () => expect(await merged(nothing, start('5'), 'failed')).toMatchObject({ blocks: ['claim.counterexample'], open: 0 }))
+	describe('同一個 ID 的主張改寫過內容（D594 (1)）', () => {
+		/** 主張換成 `change` 改過的；`initial` 是 `a` 的起始值。 */
+		const rewritten = (initial: string, change: (claim: Json) => Json) => async (space: StateSpace) => {
+			await start(initial)(space)
+			const now = await read(space, space.ids['tmp:claims']!)
+			const own = (now.expression as { claims: Record<string, Json> }).claims
+			await update(space, 'rule', space.ids['tmp:claims']!, { ...now, expression: { claims: Object.fromEntries(Object.entries(own).map(([id, claim]) => [id, change(claim)])) } })
+		}
+		const most = (limit: number) => (claim: Json): Json => ({ ...claim, assert: { op: 'lte', args: [((claim.assert as Json).args as unknown[])[0], int(limit)] } })
+		it('兩邊都不成立也是新造成的', async () => expect(await merged(rewritten('5', most(2)), rewritten('5', most(3)))).toEqual({ blocks: ['claim.counterexample'], open: 0, before: [false] }))
+		it('只改名稱，或欄位的順序不同，還是同一條', async () => {
+			expect(await merged(start('5'), rewritten('6', claim => ({ ...claim, key: 'other', title: '別的標題' })))).toEqual({ blocks: [], open: 0, before: [true] })
+			expect(await merged(start('5'), rewritten('6', claim => Object.fromEntries(Object.entries(claim).reverse())))).toEqual({ blocks: [], open: 0, before: [true] })
+		})
+		it('正規化：欄位順序、寫了預設值、數字的寫法不算改過', () => {
+			const ordered = (key: Json) => ({ kind: 'invariant', assert: { op: 'exists', list: { op: 'collect', list: 'l', orderBy: [{ by: { field: 'x' }, ...key }] } } })
+			expect(claimContentDigest({ key: 'a', ...ordered({}) })).toBe(claimContentDigest({ ...ordered({ direction: 'asc' }), title: 'T', key: 'b' }))
+			expect(claimContentDigest({ key: 'a', ...ordered({}) })).not.toBe(claimContentDigest({ key: 'a', ...ordered({ direction: 'desc' }) }))
+			expect(claimContentDigest({ key: 'a', assert: int(1) })).toBe(claimContentDigest({ key: 'a', assert: { literal: { value: '1.0', type: 'integer' } } }))
+		})
+	})
+	describe('確定走得到的不合型別（答案用給的）', () => {
+		/** 兩條主張 `c`、`d` 都牽連到 `a`。`states` 是每一條在兩邊的結論；`reached` 是哪一邊走得到。 */
+		async function ranged(states: Readonly<Record<'base' | 'result', readonly ('holds' | 'cpu' | 'none')[]>>, { reached = ['result'], max, baseMax = max, added = false }: Readonly<{ reached?: readonly string[]; max?: string; baseMax?: string | null; added?: boolean }> = {}) {
+			const type = (limit?: string | null) => ({ type: 'integer', ...(typeof limit !== 'string' ? {} : { max: limit }) })
+			const space = await workspace([noun('a', type(baseMax), { initial: '0', per: 'system' }), ...does('add', { a: plus('a', 1) })], { c: atMost('a', 2), ...(added ? {} : { d: atMost('a', 3) }) })
+			const base = await stateIndex(space)
+			await edit({ type: type(max), initial: '1' })(space)
+			if (added) {
+				const now = await read(space, space.ids['tmp:claims']!)
+				await update(space, 'rule', space.ids['tmp:claims']!, { ...now, expression: { claims: { ...(now.expression as { claims: Json }).claims, d: atMost('a', 3) } } })
+			}
+			const result = await stateIndex(space)
+			setClaimExecutor(async (job) => {
+				if (job.subject.kind !== 'stateClaim') return structuredClone(await claimInSlice(structuredClone(job)))
+				const own = claimWorld(structuredClone(job))
+				const side = own.nouns()[0]!.data.initial === '0' ? 'base' : 'result'
+				const made = own.operations()[0]!
+				const state = states[side][JSON.stringify(job.subject.content).includes('"value":"2"') ? 0 : 1]!
+				if (state === 'none') return new Promise(() => {})
+				return { ...(state === 'cpu' ? stoppedStateClaim('cpu') : { rows: new Map(), states: 1, status: 'holds', limits: [] }), ...(reached.includes(side) && state === 'holds' ? { outOfRange: [{ operation: made.id, outcome: made.outcomes[0]!.id, noun: own.nouns()[0]!.id }] } : {}) }
+			})
+			for (const index of [base, result]) {
+				const gate = claimGate('now')
+				await claimDiagnostics(index, gate)
+				await claimsSettled(await requestClaims(index === base ? 'base' : 'result', gate.open), new Promise(resolve => setTimeout(resolve, 3000)))
+			}
+			const own = await checkedNow(result)
+			// 既有的診斷要先重放，才知道是不是本來就有的。
+			const replays = (await compareForMerge(own, await checkedNow(base))).open.filter(item => item.subject.kind !== 'stateClaim')
+			await claimsSettled(await requestClaims('replays', replays), DONE)
+			const merge = await compareForMerge(own, await checkedNow(base))
+			return { blocks: merge.contradictions.map(item => item.code), listed: merge.diagnostics.map(item => item.code).filter(code => code.includes('out_of_range')).sort(), open: merge.open.filter(item => item.subject.kind === 'stateClaim').length, waivable: knownContradictionsIn(own.diagnostics).map(item => item.code).filter(code => code.startsWith('claim.')) }
+		}
+		const BOTH = ['holds', 'holds'] as const
+		const REACHED = 'claim.out_of_range_reached'
+		const ALONE = 'effect.result_out_of_range'
+		it('有一條確定是新造成的就是，不管別條有沒有查完（D594 (2)）', async () => {
+			expect(await ranged({ base: ['cpu', 'holds'], result: BOTH })).toMatchObject({ blocks: [REACHED], open: 0 })
+			expect(await ranged({ base: ['none', 'holds'], result: BOTH })).toMatchObject({ blocks: [REACHED], open: 0 })
+			expect(await ranged({ base: ['cpu', 'none'], result: BOTH })).toMatchObject({ blocks: [], open: 1 })
+			expect(await ranged({ base: ['cpu', 'cpu'], result: BOTH })).toMatchObject({ blocks: [], open: 0 })
+			expect(await ranged({ base: ['cpu', 'cpu'], result: BOTH }, { added: true })).toMatchObject({ blocks: [REACHED], open: 0 })
+		})
+		it('既有的那一筆是本來就有的，走得到是新造成的：兩筆都留，走得到的擋（D594 (4)）', async () => {
+			expect(await ranged({ base: BOTH, result: BOTH }, { max: '9' })).toEqual({ blocks: [REACHED], listed: [REACHED, ALONE], open: 0, waivable: [REACHED] })
+			// 那裡也走得到，或分不出來：只留既有的。
+			expect(await ranged({ base: BOTH, result: BOTH }, { max: '9', reached: ['base', 'result'] })).toMatchObject({ blocks: [], listed: [ALONE], open: 0 })
+			expect(await ranged({ base: ['cpu', 'cpu'], result: BOTH }, { max: '9' })).toMatchObject({ blocks: [], listed: [ALONE], open: 0 })
+			expect(await ranged({ base: ['none', 'none'], result: BOTH }, { max: '9' })).toMatchObject({ blocks: [], listed: [ALONE], open: 2 })
+			// 既有的那一筆自己就是新造成的：只留它。
+			expect(await ranged({ base: BOTH, result: BOTH }, { max: '9', baseMax: null })).toMatchObject({ blocks: [ALONE], listed: [ALONE], open: 0 })
+		})
+	})
 	it('沒有查完的不擋', async () => expect(await merged(nothing, edit({ per: null }))).toEqual({ blocks: [], open: 0, before: [] }))
 })
 

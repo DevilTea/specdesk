@@ -1,8 +1,10 @@
 import { checkExpressionShape } from 'bedrock/expression'
 
+import { canonicalJsonBytes } from '../../domain/canonical-json'
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, jsonValueNestingExceeds, type Diagnostic } from '../../domain/validation'
-import { expressionTooDeep, MAX_EXPRESSION_JSON_DEPTH, walkNode, walkPredicate, type ExpressionReference, type WalkContext } from './expression-format'
+import { sha256Digest } from '../derived-index/snapshot'
+import { expressionTooDeep, MAX_EXPRESSION_JSON_DEPTH, normalizeExpressionLiterals, walkNode, walkPredicate, type ExpressionReference, type WalkContext } from './expression-format'
 import { lifecycleCompiledName } from './lifecycle-elements'
 import { NOT_SUPPORTED_YET } from './noun-state'
 import { compiledNamesToIds, type ReachedItem } from './noun-type'
@@ -70,6 +72,21 @@ export function ruleClaims(expression: unknown): readonly RuleClaim[] {
 
 /** `for` 列的名詞（格式不對的略過）。 */
 export const claimSubjects = (claim: Readonly<Record<string, unknown>>): readonly string[] => Array.isArray(claim.for) ? claim.for.filter(isUuidV7) : []
+
+/**
+ * 一條主張的內容（不含 `key`、`title`）的 digest：兩個版本的同一個 ID 是不是還在問同一件事（17 §5.4〔共識：D594〕）。欄位的順序、數字的寫法（`1.0`）和寫了預設值（`orderBy` 的 `direction: "asc"`）
+ * 不算不同；引用的公式和 Predicate 改了也不算，這裡只看寫在主張裡的。
+ */
+export function claimContentDigest(claim: Readonly<Record<string, unknown>>): string {
+	const content = Object.fromEntries(Object.entries(claim).filter(([field]) => field !== 'key' && field !== 'title'))
+	return sha256Digest(canonicalJsonBytes(withoutDefaults(normalizeExpressionLiterals(content))))
+}
+
+function withoutDefaults(value: unknown): unknown {
+	if (Array.isArray(value)) return value.map(withoutDefaults)
+	if (!isRecord(value)) return value
+	return Object.fromEntries(Object.entries(value).filter(([field, item]) => !(field === 'direction' && item === 'asc' && Object.hasOwn(value, 'by'))).map(([field, item]) => [field, withoutDefaults(item)]))
+}
 
 // ---- happens ----
 

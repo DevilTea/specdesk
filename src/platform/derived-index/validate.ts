@@ -5,7 +5,8 @@ import { breather } from '../semantic/breather'
 import { specErrors } from '../semantic/claim-errors'
 import { claimGate, claimMarks, type ClaimGate } from '../semantic/claim-plan'
 import { indexWorld } from '../semantic/index-contributors'
-import { CLAIM_OUT_OF_RANGE, withoutRepeatedRange } from '../semantic/state-claim-findings'
+import { ruleClaims, claimContentDigest } from '../semantic/claim-format'
+import { CLAIM_OUT_OF_RANGE, withoutRepeatedRange, type CoveredRange } from '../semantic/state-claim-findings'
 import type { DerivedIndex, IndexedNode, ValidationContext, ValidationDiagnostic, ValidationLevel } from './index'
 import { sha256Digest } from './snapshot'
 
@@ -81,8 +82,16 @@ export function validateDerivedIndex(index: DerivedIndex): Promise<readonly Vali
 export async function validateWith(index: DerivedIndex, gate: ClaimGate): Promise<readonly ValidationDiagnostic[]> {
 	if (index.pendingAssetContent.length > 0) throw new TypeError('The Asset contents of this index are not checked yet; call withAssetContent first.')
 	const claims = await claimDiagnostics(index, gate, { exampleRows: true })
-	return sortDiagnostics([...await contentDiagnostics(index), ...claims])
+	const found = sortDiagnostics([...await contentDiagnostics(index), ...claims])
+	covered.set(found, coveredRanges(claims))
+	return found
 }
+
+/** 一份驗證結果裡沒有列出來的，{@link coveredRanges}。 */
+const covered = new WeakMap<readonly ValidationDiagnostic[], readonly CoveredRange[]>()
+
+/** 走得到的不合型別，既有的診斷已經說過，所以 {@link validateWith} 沒有列出來的（17 §9.2），和說過的是哪幾筆。既有的是本來就有的、走得到卻是新造成的時，比對的那一邊把它列回來（`new-contradictions.ts`，D594）。 */
+export const coveredRanges = (found: readonly ValidationDiagnostic[]): readonly CoveredRange[] => covered.get(found) ?? []
 
 /** {@link validateWith} 只看主張的部分：不跑其他檢查，所以只想知道哪些主張還沒有結果時不必付整份驗證的時間（這時沒查完選不選得到的結果也不看例子列，D531，診斷會比 {@link validateWith} 多）。主張很多時分段做，中間讓別的請求做事。 */
 export async function claimDiagnostics(index: DerivedIndex, gate: ClaimGate, options: Pick<ValidationContext, 'exampleRows'> = {}): Promise<readonly ValidationDiagnostic[]> {
@@ -97,7 +106,10 @@ export async function claimDiagnostics(index: DerivedIndex, gate: ClaimGate, opt
 			await breathe()
 		}
 	}
-	return found.some(item => item.code === CLAIM_OUT_OF_RANGE) ? withoutRepeatedRange(index, found, await contentDiagnostics(index)) : found
+	if (!found.some(item => item.code === CLAIM_OUT_OF_RANGE)) return found
+	const { kept, repeated } = withoutRepeatedRange(index, found, await contentDiagnostics(index))
+	covered.set(kept, repeated)
+	return kept
 }
 
 /** 一份索引要檢查的主張（`claim-plan.ts` 的 `claimMarks`）；狀態模型的主張帶上和 {@link claimDiagnostics} 一樣的錯。沒有這種主張時不看規格的錯。 */
@@ -289,12 +301,20 @@ export function stablePathIn(index: DerivedIndex): (node: string, path: string) 
 /**
  * {@link diagnosticMatchKey} 在一份索引上的版本（D483 (2)）：位置換成不隨順序改變的寫法再比（{@link stablePathIn}：例子列換成列 ID、錨點換成內容的 digest、
  * 操作的結果換成結果 ID、操作的清單的一項換成它指的名詞或事件），在不符的列前面插一列、在前面插一個結果不會讓同一筆變成新的。診斷本身的 `path` 不變。merge（新造成的已知矛盾）、
- * `validate_change_set` 和交接的 `preExisting`（D459）都用這一個，兩邊各用自己的索引。
+ * `validate_change_set` 和交接的 `preExisting`（D459）都用這一個，兩邊各用自己的索引。狀態模型的主張另外帶內容的 digest：改寫過的主張問的是另一件事，不是同一筆（17 §5.4〔共識：D594〕）。
  */
 export function diagnosticMatchKeyIn(index: DerivedIndex): (item: ValidationDiagnostic) => string {
 	const stable = stablePathIn(index)
+	const contents = new Map<string, ReadonlyMap<string, string>>()
+	const contentOf = (node: string, path: string): string | undefined => {
+		let own = contents.get(node)
+		if (!own) contents.set(node, own = new Map(ruleClaims(index.resources.find(item => item.id === node)?.data.expression).map(item => [item.path, claimContentDigest(item.claim)])))
+		return own.get(path)
+	}
 	return (item) => {
 		const node = item.node
+		const content = node !== undefined && item.level === 'advisory' && item.path.startsWith('/expression/claims/') ? contentOf(node, item.path) : undefined
+		if (content !== undefined) return diagnosticMatchKey({ ...item, path: `${item.path}#${content}` })
 		return node === undefined ? diagnosticMatchKey(item) : diagnosticMatchKey({ ...item, path: stable(node, item.path) })
 	}
 }

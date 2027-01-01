@@ -168,22 +168,32 @@ function shownClaims(claims: readonly Asked[]): string {
 	return `the claim${claims.length === 1 ? '' : 's'} ${names.join(', ')}${claims.length > MAX_SHOWN ? ` and ${claims.length - MAX_SHOWN} more` : ''}`
 }
 
+/** 沒有列出來的 {@link CLAIM_OUT_OF_RANGE}，和說過同一件事的既有的診斷。 */
+export type CoveredRange = Readonly<{ item: ValidationDiagnostic; by: readonly ValidationDiagnostic[] }>
+
 /**
  * 拿掉已經有既有的診斷說過的 {@link CLAIM_OUT_OF_RANGE}（17 §9.2）：同一個結果和名詞已經有 `effect.result_out_of_range` 或 `example.effect_out_of_range`。例子列的診斷不寫是哪一個結果，只有一個結果用
  * `effect` 改那個名詞時才認得出來；認不出來就兩筆都留。
  */
-export function withoutRepeatedRange(index: DerivedIndex, claims: readonly ValidationDiagnostic[], content: readonly ValidationDiagnostic[]): readonly ValidationDiagnostic[] {
-	if (!claims.some(item => item.code === CLAIM_OUT_OF_RANGE)) return claims
+export function withoutRepeatedRange(index: DerivedIndex, claims: readonly ValidationDiagnostic[], content: readonly ValidationDiagnostic[]): Readonly<{ kept: readonly ValidationDiagnostic[]; repeated: readonly CoveredRange[] }> {
 	const world = indexWorld(index)
 	const place = (node: string | undefined, path: string, noun: string | undefined) => JSON.stringify([node, path, noun])
-	const said = new Set(claims.filter(item => item.code === 'effect.result_out_of_range').map(item => place(item.node, item.path, item.target)))
-	for (const { code, node, example } of content) {
+	const said = new Map<string, ValidationDiagnostic[]>()
+	const say = (at: string, item: ValidationDiagnostic) => said.set(at, [...said.get(at) ?? [], item])
+	for (const item of claims) if (item.code === 'effect.result_out_of_range') say(place(item.node, item.path, item.target), item)
+	for (const item of content) {
+		const { code, node, example } = item
 		if (code !== 'example.effect_out_of_range' || example?.operation === undefined) continue
 		const column = examplesOf(index.resources.find(item => item.id === node)?.data ?? {})?.expects.find(item => item.id === example.column)
 		if (!column) continue
 		const target = exampleColumnTarget(column.source)
 		const changing = (world.operation(example.operation)?.outcomes ?? []).flatMap((outcome, at) => outcome.changes?.includes(target) ? [at] : [])
-		if (changing.length === 1) said.add(place(example.operation, `/outcomes/${changing[0]}`, target))
+		if (changing.length === 1) say(place(example.operation, `/outcomes/${changing[0]}`, target), item)
 	}
-	return claims.filter(item => item.code !== CLAIM_OUT_OF_RANGE || !said.has(place(item.node, item.path, item.target)))
+	const repeated = claims.flatMap((item): CoveredRange[] => {
+		const by = item.code === CLAIM_OUT_OF_RANGE ? said.get(place(item.node, item.path, item.target)) : undefined
+		return by ? [{ item, by }] : []
+	})
+	const dropped = new Set(repeated.map(({ item }) => item))
+	return { kept: claims.filter(item => !dropped.has(item)), repeated }
 }

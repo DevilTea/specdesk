@@ -281,7 +281,7 @@ async function checkChangeSet(changeSetId: string, index: DerivedIndex, base: De
 	const merge = await compareForMerge(own, before)
 	const replays = claimGate('now')
 	const preExisting = await preExistingIn(before, { index, diagnostics: merge.diagnostics }, replays)
-	return { diagnostics: merge.diagnostics, compared: { preExisting, merge }, ...await requestOpen(changeSetId, own.gate, [...before.gate.open, ...replays.open], base, { ...options, merge: merge.open }) }
+	return { diagnostics: merge.diagnostics, compared: { preExisting, merge }, ...await requestOpen(changeSetId, own.gate, [...before.gate.open, ...replays.open], base, { ...options, merge: merge.open, baseSeen: before.gate.seen }) }
 }
 
 /**
@@ -292,11 +292,12 @@ export async function requestChangeSetClaims(changeSetId: string, index: Derived
 	const [gate, baseGate] = [claimGate('now'), claimGate('now')]
 	await claimDiagnostics(index, gate)
 	await claimDiagnostics(base, baseGate)
-	await requestOpen(changeSetId, gate, baseGate.open, base)
+	await requestOpen(changeSetId, gate, baseGate.open, base, { baseSeen: baseGate.seen })
 }
 
-/** `baseOpen` 是 base 上的主張和在 base 上的重放；`merge` 是 merge 要等的（{@link MergeValidation.open}），通常都在前兩種裡，中間算完一部分時才會多出來。 */
-async function requestOpen(changeSetId: string, gate: ClaimGate, baseOpen: readonly OpenClaim[], base: DerivedIndex | undefined, options: RequestOptions & Readonly<{ merge?: readonly OpenClaim[] }> = {}): Promise<ClaimState> {
+/** `baseOpen` 是 base 上的主張和在 base 上的重放；`merge` 是 merge 要等的（{@link MergeValidation.open}），通常都在前兩種裡，中間算完一部分時才會多出來；`baseSeen` 是 base
+ * 上有結果的，用完 CPU 時間的一樣再算（17 §9.4〔共識：D594〕）。 */
+async function requestOpen(changeSetId: string, gate: ClaimGate, baseOpen: readonly OpenClaim[], base: DerivedIndex | undefined, options: RequestOptions & Readonly<{ merge?: readonly OpenClaim[]; baseSeen?: readonly SeenClaim[] }> = {}): Promise<ClaimState> {
 	const existing = base && gate.open.length > 0 ? await indexClaimMarks(base) : new Set<string>()
 	const byNode = (a: OpenClaim, b: OpenClaim) => a.node < b.node ? -1 : a.node > b.node ? 1 : 0
 	const open = [...gate.open].sort(byNode)
@@ -304,8 +305,11 @@ async function requestOpen(changeSetId: string, gate: ClaimGate, baseOpen: reado
 	const rest = (options.merge ?? []).filter(item => !listed.has(item.key))
 	const wanted = [...open.filter(item => !existing.has(claimMark(item))), ...open.filter(item => existing.has(claimMark(item))), ...[...baseOpen, ...rest].sort(byNode)]
 	// 正在再算的照樣要著，不然沒有人要就停掉，等不到新的結果。
-	const again = gate.seen.flatMap(({ world, subject, key }) => {
-		const known = key === undefined ? undefined : claimMayDiffer(key)
+	const asked = new Set<string>()
+	const again = [...gate.seen, ...options.baseSeen ?? []].flatMap(({ world, subject, key }) => {
+		// 兩邊內容相同的是同一個結果，只算一次。
+		const known = key === undefined || asked.has(key) ? undefined : claimMayDiffer(key)
+		if (key !== undefined) asked.add(key)
 		return known && (known.running || options.again === 'asked' || (options.again === 'once' && known.runs < AUTOMATIC_RUNS)) ? [{ world, subject, key: key!, again: known.runs, status: { state: 'queued' } as const }] : []
 	})
 	return { gate, baseOpen, waiting: [...gate.open, ...baseOpen, ...rest, ...again], keys: await requestClaims(changeSetOwner(changeSetId), [...wanted, ...again], { retry: options.retry === true }) }
