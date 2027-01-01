@@ -13,6 +13,7 @@ import { comparedPlaces } from './compared'
 import { amountsOf, ARITHMETIC_OPS, computesNumber, fixedValues, givenRead, isSetting, outputValues, readPlaces, referenceOf, visitThrough, type Comparison, type Facts, type Source } from './facts'
 import { eachScalar, isDecimal, linkNames, nameKind, relatedPlaces, writtenTexts } from './links'
 import { boundsOf, difference, isNumeric, largest, linearOf, minus, numberOf, order, over, plus, smallest, spanOf, stepOf, times, whole, wholeText, writeNumber, ZERO, type Linear, type NumericType, type Rational } from './numbers'
+import { poolsOf, type Pool } from './pools'
 import { limited, wordKind, type Relevant, type SpentKind } from './relevant'
 import { creatorsOf, identifies, ownerOf } from './subjects'
 import { nounPlace, placeKey, visit, type Item, type Place } from './terms'
@@ -71,6 +72,12 @@ export type Values = Readonly<{
 	clashes: (place: Place, group: NameGroup) => boolean
 	/** 存下來、和 `fresh` 挑的這個名詞有關的地方：現在存著的值也不會挑到（{@link relatedPlaces}）。 */
 	related: (noun: string) => readonly Place[]
+	/** 這個地方在哪一組值用得完的（{@link poolsOf}）；相關的操作沒有用 `fresh` 挑那一組時沒有。 */
+	pool: (place: Place | string) => Pool | undefined
+	/** 值用得完的裡，照字面是哪一個值；沒有值的、不知道的是 undefined。 */
+	spentKey: (type: StoredNounType | StoredFieldType | undefined, value: unknown) => string | undefined
+	/** 這個名詞的型別的每一個值（{@link Values.spentKey}）；太多、沒有全部試的是 undefined。 */
+	everyKey: (noun: string) => readonly string[] | undefined
 	/** 這個值合這個名詞的型別。 */
 	fits: (noun: string, value: string) => boolean
 	/** 這個名詞裡放整數編號的地方；沒有的是 undefined。 */
@@ -258,7 +265,9 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 		}
 		return found
 	}
-	const plain = (type: StoredNounType | undefined, noun: string): Domain => {
+	const plain = (from: StoredNounType | StoredFieldType | undefined, noun: string): Domain => {
+		// `ref` 放的是它指的識別欄位的值。
+		const type = from?.type === 'ref' ? fieldValueType(from, world.lists) : from
 		if (type?.type === 'boolean') return { values: [false, true], complete: true }
 		if (type?.type === 'enum') return { values: type.values.map(({ id }) => compiledName(id)), complete: true }
 		if (type && isNumeric(type)) return numeric(type, noun)
@@ -372,6 +381,8 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 	const identifying = [
 		...[...relevant.nouns.keys()].flatMap(noun => ownerOf(world, noun).kind === 'none' ? [] : placesIn(nounPlace(world, noun)).filter(place => isIdentity(world, place))),
 		...[...relevant.subjects.keys()].filter(noun => world.noun(noun) !== undefined && creatorsOf(world, noun).length > 0).map(noun => nounPlace(world, noun)),
+		// 以前挑過的 enum 也要避開（§1.1），不一定還存在哪裡；整數的另外列成限定（D559）。
+		...[...fresh].map(noun => nounPlace(world, noun)).filter(place => literalsIn(world, place.type) !== 'endless' && wordKind(world, place.type) === 'text'),
 	]
 	for (const parts of facts.parts) for (const outcome of parts.outcomes) for (const { noun, fresh: isFresh } of outcome.outcome.choices ?? []) {
 		const kind = kindOf(nounPlace(world, noun))
@@ -614,7 +625,14 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 		identities: identitiesOf(world, 'integer'),
 		sought: noun => soughtPicks.has(noun),
 	})
-	return { apart, soughtPicks, spent, sought, barred, word, clashes, related, fits, domain, group, groups, numbered, written, constant, initial, bounds, linear, settled, unsupported: [...unsupported].sort() }
+	const poolAt = poolsOf(world, fresh)
+	const pool: Values['pool'] = place => poolAt(typeof place === 'string' ? nounPlace(world, place) : place)
+	const spentKey: Values['spentKey'] = (type, value) => typeof value === 'boolean' ? `boolean ${value}` : word(type?.type === 'set' ? setElementType(type, world.universe, world.lists) as StoredFieldType | undefined : type, value)
+	const everyKey: Values['everyKey'] = (noun) => {
+		const { values: every, complete } = domain(noun)
+		return complete && !every.includes(UNKNOWN_VALUE) ? every.flatMap(value => spentKey(world.noun(noun)?.type, value) ?? []) : undefined
+	}
+	return { pool, spentKey, everyKey, apart, soughtPicks, spent, sought, barred, word, clashes, related, fits, domain, group, groups, numbered, written, constant, initial, bounds, linear, settled, unsupported: [...unsupported].sort() }
 }
 
 const isGiven = (source: Source, place: Place): boolean => source.context.given.has(place.noun) && place.fields.length === 0

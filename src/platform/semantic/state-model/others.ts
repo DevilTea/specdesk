@@ -1,5 +1,6 @@
 import { claimConditions, happensWith, mapHappens, type RuleClaim } from '../claim-format'
 import type { ExpressionWorld } from '../expression-world'
+import { flowsOf } from './flows'
 import { operationParts, type OperationParts, type OutcomePart } from './parts'
 import { wordKind, type Relevant } from './relevant'
 import { environmentTouches, lifecycleSubject, mayRunOut, operationTouches, ownerOf } from './subjects'
@@ -19,6 +20,8 @@ export function othersMatter(world: ExpressionWorld, relevant: Relevant, claim: 
 	const operations = [...relevant.operations.keys()].flatMap(id => operationParts(world, id) ?? [])
 	const read = namesRead(relevant, operations, claim)
 	const assumes = claimConditions(claim.claim).includes('assume')
+	/** 相關的操作用 `fresh` 挑、值用得完的那幾組裡的名詞。 */
+	const pooled = new Set(operations.flatMap(({ outcomes }) => outcomes.flatMap(({ outcome }) => outcome.choices ?? [])).filter(({ noun, fresh }) => fresh && mayRunOut(world, noun)).flatMap(({ noun }) => flowsOf(world).groupOf(noun)).map(place => place.noun))
 	if (about.size > 1) for (const subject of about) found.add(subject)
 
 	for (const noun of relevant.nouns.keys()) {
@@ -34,12 +37,12 @@ export function othersMatter(world: ExpressionWorld, relevant: Relevant, claim: 
 	for (const parts of operations) {
 		const { subjects } = operationTouches(world, parts.operation.id)
 		// `assume` 只說主張的那一個：它不會做的事，別的做得到，做了可能誰都不知道會變成什麼（§1.5）。沒有 `assume` 時每一個做得到的事都一樣，只看那一個就看得到。
-		for (const subject of subjects) if (about.has(subject) && (assumes || outside(world, relevant, parts, subject))) found.add(subject)
+		for (const subject of subjects) if (about.has(subject) && (assumes || outside(world, relevant, pooled, parts, subject))) found.add(subject)
 		// 建立一種主體，順便改到相關的資料，或用掉值：已經有了之後，還可以再建立。
 		for (const { outcome, changes } of parts.outcomes) {
 			const born = outcome.creates === undefined ? undefined : lifecycleSubject(world, outcome.creates)
 			if (born === undefined || about.has(born)) continue
-			if ([...changes.keys()].some(noun => placed(world, relevant, noun)) || (outcome.events ?? []).some(event => relevant.lifecycles.has(event.lifecycleId)) || usesUp(world, relevant, { outcome, changes })) found.add(born)
+			if ([...changes.keys()].some(noun => placed(world, relevant, noun)) || (outcome.events ?? []).some(event => relevant.lifecycles.has(event.lifecycleId)) || usesUp(world, relevant, pooled, { outcome, changes })) found.add(born)
 		}
 	}
 	for (const event of relevant.environment) {
@@ -56,18 +59,20 @@ const placed = (world: ExpressionWorld, relevant: Relevant, noun: string): boole
 /**
  * 用掉了值，別人就挑不到，又看得出來（17 §1.1、D585 (4)）：
  *
- * - 用 `fresh` 挑值用得完的。
+ * - 用 `fresh` 挑值用得完的，改到和它同一組的名詞或清單，或建立名字在那一組的主體（D556）。
  * - 用不完的，被用掉就看得出來時（`relevant.ts` 的 `spent`）：用 `fresh` 挑、放進清單的識別欄位、當成建立的主體的名字，都算用掉。
  *   照字面比，所以 enum 和文字算同一種（D587 (1)）。
  */
-function usesUp(world: ExpressionWorld, { spent }: Relevant, { outcome, changes }: Pick<OutcomePart, 'outcome' | 'changes'>): boolean {
+function usesUp(world: ExpressionWorld, { spent }: Relevant, pooled: ReadonlySet<string>, { outcome, changes }: Pick<OutcomePart, 'outcome' | 'changes'>): boolean {
 	const counted = (type: unknown): boolean => {
 		const kind = wordKind(world, type)
 		return kind !== undefined && spent.has(kind)
 	}
 	const counts = (noun: string | undefined): boolean => noun !== undefined && counted(world.noun(noun)?.type)
+	const born = outcome.creates === undefined ? undefined : lifecycleSubject(world, outcome.creates)
+	if ([...changes.keys(), ...born === undefined ? [] : [born]].some(noun => pooled.has(noun))) return true
 	return (outcome.choices ?? []).some(({ noun, fresh }) => fresh && (mayRunOut(world, noun) || counts(noun)))
-		|| (outcome.creates !== undefined && counts(lifecycleSubject(world, outcome.creates)))
+		|| counts(born)
 		|| [...changes.keys()].some(noun => placesIn(nounPlace(world, noun)).some(place => isIdentity(world, place) && counted(place.type)))
 }
 
@@ -82,7 +87,7 @@ function usesUp(world: ExpressionWorld, { spent }: Relevant, { outcome, changes 
  *
  * 和 `relevant.ts` 的每一種關係對應：讀到的（條件、決策表、`effect`、`choices` 的限制、清單）只決定做不做得到和改成什麼，經過上面幾種才看得到；`whenUnavailable`、`whenExists` 換過去的是同一個操作的另一個結果，每一個結果都看。
  */
-function outside(world: ExpressionWorld, relevant: Relevant, parts: OperationParts, subject: string): boolean {
+function outside(world: ExpressionWorld, relevant: Relevant, pooled: ReadonlySet<string>, parts: OperationParts, subject: string): boolean {
 	const own = (noun: string): boolean => {
 		const owner = ownerOf(world, noun)
 		return owner.kind === 'subject' && owner.subject === subject
@@ -92,7 +97,7 @@ function outside(world: ExpressionWorld, relevant: Relevant, parts: OperationPar
 		return [...changes.keys()].some(noun => placed(world, relevant, noun) && !own(noun))
 			|| (outcome.events ?? []).some(event => relevant.lifecycles.has(event.lifecycleId) && lifecycleSubject(world, event.lifecycleId) !== subject)
 			|| (outcome.creates !== undefined && born !== subject)
-			|| usesUp(world, relevant, { outcome, changes })
+			|| usesUp(world, relevant, pooled, { outcome, changes })
 	})
 }
 

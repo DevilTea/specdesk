@@ -42,7 +42,7 @@ export type Call = Readonly<{
  *
  * 有挑得到的、又沒有全部列出來時，**沒列的值會走到哪裡不會出現在答案裡**，也沒有標：由呼叫端記住少試了值（17 §5.1「只試了幾個值」），不能當成全部的走法。
  */
-export type Picks = Readonly<{ options: readonly Pick[]; complete: boolean }>
+export type Picks = Readonly<{ options: readonly Pick[]; complete: boolean; /** 一個確定挑得到的都沒有時，不知道挑不挑得到的原因；沒有給是 `choice_impossible`。 */ short?: readonly Reason[] }>
 /** 挑的一組值。`moment` 是挑了之後才知道碰到誰時，限制和 `effect` 讀到的時刻；`doubts` 是這一組能不能挑本來就不確定的原因。 */
 export type Pick = Readonly<{ values: ReadonlyMap<string, unknown>; moment?: Moment; doubts?: readonly Reason[] }>
 
@@ -124,7 +124,7 @@ export function createStepper(world: ExpressionWorld, { nouns, evaluator = creat
 			const make = (more: readonly Reason[], picked: ReadonlyMap<string, unknown>, moment: Moment) => done({ part, doubts: distinctReasons([...doubts, ...more]), picked, view: { moment, given: new Map([...call.params, ...picked]) }, created })
 			const pick = (more: readonly Reason[]): readonly Finished[] => {
 				if (choices.length === 0) return make(more, NOTHING, call.moment)
-				const { options, complete } = call.picks?.(outcome) ?? NO_PICKS
+				const { options, complete, short }: Picks = call.picks?.(outcome) ?? NO_PICKS
 				/** 挑的是清單現在有的一筆；`fresh` 是還沒有的，不看清單。 */
 				const stored = choices.filter(choice => !choice.fresh).map(choice => choice.noun)
 				let sure = false
@@ -140,7 +140,7 @@ export function createStepper(world: ExpressionWorld, { nouns, evaluator = creat
 					return byPick ? unlessExists(option.values.get(named!), open, option.values, go) : go(open)
 				})
 				const impossible: readonly Reason[] = choices.map(({ noun }) => ({ code: 'choice_impossible', ...at, noun }))
-				return sure ? found : [...found, lost(impossible, unsure ? [...more, ...impossible] : more)]
+				return sure ? found : [...found, unsure ? lost(short ?? impossible, [...more, ...short ?? impossible]) : lost(impossible, more)]
 			}
 			return named !== undefined && !byPick ? unlessExists(call.params.get(named), [], NOTHING, pick) : known(pick([]))
 		}

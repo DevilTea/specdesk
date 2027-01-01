@@ -270,10 +270,10 @@ function compile(world: ExpressionWorld, { op, args, scopes }: Comparison): Patc
 }
 
 /** 會改到這些名詞的操作，一路往上算（D571 (2)）：存進它的式子和條件讀到的、狀態由誰觸發、碰到的主體由誰建立。 */
-function affecting(world: ExpressionWorld, facts: Facts, relevant: Relevant, start: ReadonlySet<string>): ReadonlySet<string> {
+export function affecting(world: ExpressionWorld, facts: Facts, relevant: Relevant, start: ReadonlySet<string>, from: ReadonlySet<string> = new Set()): ReadonlySet<string> {
 	const nouns = new Set(start)
 	const lifecycles = new Set<string>()
-	const operations = new Set<string>()
+	const operations = new Set(from)
 	const take = (reads: Pick<Reads, 'nouns' | 'lifecycles'>) => {
 		for (const noun of reads.nouns) nouns.add(noun)
 		for (const lifecycle of reads.lifecycles) lifecycles.add(lifecycle)
