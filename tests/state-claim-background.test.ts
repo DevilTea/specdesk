@@ -22,7 +22,7 @@ import { claimsWorkspace, CLAIMS_WORKSPACE_INDEX, cmp, FEATURE, int, type Json, 
 
 // 狀態模型的主張接到背景檢查（D499，計畫 4a (3)），但是還沒有開放（17 §9.1）。驗收：
 // (B1) 沒有開關時什麼都不變：檔案裡寫了 `claims` 也不列、不算，診斷和多寫這幾條之前相同。
-// (B2) 開關打開時，還沒有結果的列給背景算，算完就有結果；不產生診斷，要等結果的驗證也不等它。
+// (B2) 開關打開時，還沒有結果的列給背景算，算完就有結果；要等結果的驗證會等它。診斷在 `state-claim-findings.test.ts`。
 // (B3) 只看幾個資源的驗證不問：它的索引只有一部分的規格。
 // (B4) 有 A、B 級的錯時照 17 §5.4：牽連到的是 `spec_invalid`，無關的不影響；看不出有沒有關的當成有關（D591）。
 // (B5) 比對兩份內容時，沒有改到的狀態主張認得出來，不用等它；規格的錯改變了問題時也認得出來。
@@ -97,7 +97,7 @@ describe('沒有開關時（B1）', () => {
 })
 
 describe('開關打開時', () => {
-	it('還沒有結果的列給背景，算完就有；不產生診斷（B2）', async () => {
+	it('還沒有結果的列給背景，算完就有診斷（B2）', async () => {
 		const space = await workspace()
 		const index = await stateIndex(space)
 		const asked = counted()
@@ -107,7 +107,7 @@ describe('開關打開時', () => {
 		const after = await looked(index)
 		expect(after.open).toEqual([])
 		expect(after.gate.seen.filter(item => item.subject.kind === 'stateClaim')).toHaveLength(2)
-		expect(after.found.filter(item => item.path.startsWith('/expression/claims'))).toEqual([])
+		expect(after.found.filter(item => item.path.startsWith('/expression/claims')).map(item => item.code)).toEqual(['claim.check_incomplete', 'claim.check_incomplete'])
 		expect(found.filter(item => item.path.startsWith('/expression/claims'))).toEqual([])
 		// 結果拿得到，不再算一次。
 		const count = asked.length
@@ -116,11 +116,11 @@ describe('開關打開時', () => {
 		expect(asked).toHaveLength(count)
 	})
 
-	it('要等結果的驗證不等它（B2）', async () => {
+	it('要等結果的驗證也算它（B2）', async () => {
 		const index = await stateIndex(await workspace())
 		const asked = counted()
 		await validateDerivedIndex(index)
-		expect(asked.filter(item => item.kind === 'stateClaim')).toEqual([])
+		expect(asked.filter(item => item.kind === 'stateClaim')).toHaveLength(2)
 	})
 
 	it('數量的上限：排在最後面，有沒有錯都照同一條算（B2）', async () => {

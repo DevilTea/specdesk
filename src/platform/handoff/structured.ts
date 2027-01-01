@@ -12,7 +12,7 @@ import { exampleColumnInfo, storedToKeyValue } from '../semantic/examples-column
 import { nounView } from '../semantic/expression-reads'
 import type { ExpressionWorld, WorldNoun } from '../semantic/expression-world'
 import { INITIAL_FIELD, type StoredOutside, type StoredPer } from '../semantic/noun-state'
-import { initialUnknown } from '../semantic/state-model-views'
+import { initialUnknown } from '../semantic/noun-start'
 import { dataVersionsOf, expressionPatterns, typePatterns, type DataVersions, type PatternView } from '../semantic/text-patterns'
 import type { FragmentDisplay } from '../semantic/fragment-display'
 import { indexWorld } from '../semantic/index-contributors'

@@ -21,7 +21,7 @@ import { firstExampleRowSteps } from '../../platform/semantic/gherkin'
 import { SCENARIO_SECTIONS, type ScenarioSection } from '../../platform/semantic/schema'
 import { validateWith } from '../../platform/derived-index/validate'
 import { waiverEvaluator } from '../../platform/handoff/waivers'
-import { claimGate, onlyClaims, type ClaimGate } from '../../platform/semantic/claim-plan'
+import { claimGate, claimsAbout, onlyClaims, type ClaimGate } from '../../platform/semantic/claim-plan'
 import { sourceOwner } from './claim-owners'
 import { isCurrent, requestOpen } from './claim-wait'
 import { completeNodeRead, readNodeContentById, readSemanticNodeById, semanticOutline, SemanticReadError, type OutlineEntry, type OutlineOptions, type RuleSummary, type SemanticNodeReadOptions, type SemanticNodeView } from '../../platform/semantic/reads'
@@ -231,7 +231,7 @@ async function readingTextOf(index: DerivedIndex, source: SemanticSource, view: 
 
 /** 一個節點自己的已知矛盾和覆蓋缺口（和 validate 同一份檢查，只看位置在這個節點的主張），以及已知矛盾的清單（挑要豁免的那一個）。沒有結果的主張記在 `gate`。 */
 async function problemsOf(index: DerivedIndex, policy: ImpactPolicy, id: string, gate: ClaimGate): Promise<Readonly<{ problems?: Readonly<{ knownContradiction: number; coverageGap: number }>; contradictions?: readonly NodeContradictionView[] }>> {
-	const diagnostics = await validateWith(index, onlyClaims(gate, (_, place) => place.node === id))
+	const diagnostics = await validateWith(index, onlyClaims(gate, claimsAbout(indexWorld(index), id)))
 	const contradictions = nodeContradictions(diagnostics, id, waiverEvaluator(index, policy).stablePath)
 	return { ...problemCounts(diagnostics, id), ...(contradictions.length > 0 ? { contradictions } : {}) }
 }

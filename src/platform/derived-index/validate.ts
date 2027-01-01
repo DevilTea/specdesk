@@ -5,6 +5,7 @@ import { breather } from '../semantic/breather'
 import { specErrors } from '../semantic/claim-errors'
 import { claimGate, claimMarks, type ClaimGate } from '../semantic/claim-plan'
 import { indexWorld } from '../semantic/index-contributors'
+import { CLAIM_OUT_OF_RANGE, withoutRepeatedRange } from '../semantic/state-claim-findings'
 import type { DerivedIndex, IndexedNode, ValidationContext, ValidationDiagnostic, ValidationLevel } from './index'
 import { sha256Digest } from './snapshot'
 
@@ -96,7 +97,7 @@ export async function claimDiagnostics(index: DerivedIndex, gate: ClaimGate, opt
 			await breathe()
 		}
 	}
-	return found
+	return found.some(item => item.code === CLAIM_OUT_OF_RANGE) ? withoutRepeatedRange(index, found, await contentDiagnostics(index)) : found
 }
 
 /** 一份索引要檢查的主張（`claim-plan.ts` 的 `claimMarks`）；狀態模型的主張帶上和 {@link claimDiagnostics} 一樣的錯。沒有這種主張時不看規格的錯。 */
@@ -107,7 +108,7 @@ export function indexClaimMarks(index: DerivedIndex): Promise<ReadonlySet<string
 const contents = new WeakMap<DerivedIndex, Promise<readonly ValidationDiagnostic[]>>()
 
 /** 不是主張的檢查，每份索引算一次；失敗的不留著。Asset 的內容還沒有比對時少了那幾筆，只有 {@link claimDiagnostics} 可以用。 */
-function contentDiagnostics(index: DerivedIndex): Promise<readonly ValidationDiagnostic[]> {
+export function contentDiagnostics(index: DerivedIndex): Promise<readonly ValidationDiagnostic[]> {
 	let found = contents.get(index)
 	if (!found) {
 		found = checkContent(index)

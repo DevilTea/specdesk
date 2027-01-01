@@ -73,15 +73,18 @@ export async function refusedState(cleanup: string[], operations: readonly Seman
 /** 這個 Workspace 現在的衍生索引（開放主張的用開放的設定）。 */
 export const stateIndex = ({ engine, claims }: StateSpace): Promise<DerivedIndex> => engine.withReadLock(async () => buildDerivedIndex(engineSnapshot(engine), claims ? CLAIMS_WORKSPACE_INDEX : PRODUCT_WORKSPACE_INDEX))
 
+/** 走狀態才有的診斷（17 §9.2 標 4a (3) 的，`state-claim-findings.ts`）。 */
+export const STATE_CLAIM_CODES: ReadonlySet<string> = new Set(['claim.counterexample', 'claim.out_of_range_reached', 'claim.check_incomplete', 'claim.vacuous', 'operation.creates_and_changes', 'operation.subject_unclear', 'operation.exists_unhandled', 'noun.initial_missing', 'noun.per_missing'])
+
 /**
- * 整個 Workspace 的診斷，順便確認每個檔案各自驗證（寫入時的回應）的答案一樣。`whole` 不比各自驗證：只有一個操作觸發事件、那個結果又沒有 Rule 給出時，Lifecycle 的
+ * 整個 Workspace 的診斷，不含走狀態才有的（只看幾個資源的驗證不走狀態，`state-claim-findings.test.ts` 另外測），順便確認每個檔案各自驗證（寫入時的回應）的答案一樣。`whole` 不比各自驗證：只有一個操作觸發事件、那個結果又沒有 Rule 給出時，Lifecycle 的
  * `lifecycle.state_unreachable_under_guards` 本來就只有整個驗證時才報（和狀態模型無關，加上這些欄位之前也是）。
  */
 export async function findings(space: StateSpace, options?: Readonly<{ whole: true }>): Promise<readonly ValidationDiagnostic[]> {
 	const { engine, claims } = space
 	const config = claims ? CLAIMS_WORKSPACE_INDEX : PRODUCT_WORKSPACE_INDEX
 	const index = await stateIndex(space)
-	const full = claims ? await validateDerivedIndex(index) : await validate(engine)
+	const full = (claims ? await validateDerivedIndex(index) : await validate(engine)).filter(item => !STATE_CLAIM_CODES.has(item.code))
 	if (options?.whole) return full
 	for (const file of new Set(index.resources.map(item => item.file))) {
 		clearFocusedCache()
