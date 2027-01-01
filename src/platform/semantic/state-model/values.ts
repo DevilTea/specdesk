@@ -365,7 +365,7 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 	}
 	/** 找字的時候不認得的寫法。 */
 	const unclear: string[] = []
-	/** 規格裡任何地方寫出來的字，和別的值有限、全部列得出來的文字的每一個值。 */
+	/** 規格裡任何地方寫出來的字，和別的值有限、全部列得出來的文字的每一個值。後面那些現在多半用不到：會存進同一個地方的已經在同一組裡試了，寫法不同的比較整條沒有查完；留著，是為了那種比較以後只當成不知道時不會少試。 */
 	const spokenTexts = (): ReadonlySet<string> => {
 		if (!anywhere) {
 			const small = new Map([...known.values()].flatMap((place) => {
@@ -559,7 +559,7 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 		const own = sought.has(integers ? 'integer' : 'text') ? places.filter(place => place.fields.length === 0 && fresh.has(place.noun)).map(place => place.noun).sort() : []
 		const classes = new Map<string, string[]>()
 		for (const value of [...new Set(own.flatMap(noun => [...barred(noun)]))].sort()) if (!reserved.includes(value)) {
-			// 放得進的型別不同的，不能互相對調。
+			// 放得進的型別不同的，不能互相對調。多一層保險：`namesFor` 和 `groups` 挑代表時還會照要放的名詞再看一次放不放得進。
 			const by = [...own.filter(noun => barred(noun).has(value)), ...new Map(formats.map(format => [format.key, format])).values().map(format => String(fitsText(format, value)))].join()
 			classes.set(by, [...classes.get(by) ?? [], value])
 		}

@@ -858,7 +858,10 @@ function mostPicks(size: number): number {
 
 /** 值用得完的一組裡挑過的一個值，和 {@link nameKey} 分得開。 */
 const poolKey = ({ index }: Pool, key: string): string => `pool${index} ${key}`
-/** 值有限、不在哪一組裡的文字。 */
+/**
+ * 值有限、不在哪一組裡的文字。只在先只放主張說的那一個時才會記到：名字是沒有放進來的主體用掉的，碰到它的那一步本來就不確定，不會單靠這一筆說出確定的答案；
+ * 真的放進來之後，名字在 `others` 裡看得到。仍然照字面記對，不靠別的地方擋住。
+ */
 const LOOSE = 'pool- '
 /** {@link poolKey} 裡的值；不是的是 undefined。 */
 const wordInPool = (key: string): string | undefined => key.startsWith('pool') ? key.slice(key.indexOf(' ') + 1) : undefined
