@@ -1,9 +1,9 @@
-// 跑一段：segment.mjs <輸出的 jsonl> <組:從:到,…>。組是 g（compare/ 的產生器，編號照舊）、s（寫死的集合）、d（D566 的比較）。
+// 跑一段：segment.mjs <輸出的 jsonl> <組:從:到,…>。組是 g（compare/ 的產生器，編號照舊）、s（寫死的集合）、d（D566 的比較）、x（第 1 輪引擎答錯的三類）。
 // 編號除以 8 餘 4–7 的那一半把產品算的清單筆數和主體個數交給驗算，餘 0–3 的什麼都不交。已經在輸出檔裡的跳過，所以停了可以接著跑。
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { make } from '../compare/gen-subjects.mjs'
 import { both } from './both.mjs'
-import { KINDS, makeCompares, makeSets } from './gen-formal.mjs'
+import { KINDS, makeCompares, makeSets, makeWrong } from './gen-formal.mjs'
 import { to4a } from './spec.mjs'
 import { split } from './split.mjs'
 /* `@<檔案> <第幾份> <共幾份>`：清單從檔案的最後一行讀，照 split.mjs 分。命令列參數太長（約 4,000 個字元以上）時，這台機器會直接把程序砍掉。 */
@@ -23,9 +23,9 @@ for (const part of wanted.split(',')) {
 		writeFileSync(doing, id)
 		let r
 		try {
-			const { batch, tags } = set === 'g' ? make(s, kind) : set === 's' ? makeSets(s) : makeCompares(s)
+			const { batch, tags, kind: own } = set === 'g' ? make(s, kind) : set === 's' ? makeSets(s) : set === 'x' ? makeWrong(s) : makeCompares(s)
 			/* 種類和交不交的奇偶錯開，四種主張各有一半 */
-			r = { give: Math.floor(s / 4) % 2 === 1, tags: [...tags], ...await both(to4a(batch), { give: Math.floor(s / 4) % 2 === 1 }) }
+			r = { ...(own ? { kind: own } : {}), give: Math.floor(s / 4) % 2 === 1, tags: [...tags], ...await both(to4a(batch), { give: Math.floor(s / 4) % 2 === 1 }) }
 		} catch (e) { r = { class: '工具丟出', why: e.stack.split('\n').slice(0, 3).join(' | ') } }
 		appendFileSync(file, JSON.stringify({ id, kind, ...r }) + '\n')
 		rmSync(doing)

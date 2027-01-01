@@ -71,7 +71,7 @@ const plain = (names, x) => x instanceof Map ? Object.fromEntries([...x].map(([k
 /** 一條主張：`verdict` 是 `holds`、`fails`、`undecided`；`constructs` 是牽連到的寫法。 */
 export function ask(space, key = 'c', options = {}) {
 	const claim = space.claims.get(key), relevant = relevantTo(space.world, claim), constructs = [...constructsUsed(space.world, relevant, claim, space.rule).keys()], t = process.cpuUsage()
-	const a = checkClaim(space.world, claim, space.rule, { compared: new Set(constructs), invalid: new Set(space.errors.ids(space.rule, claim.id)), ...options }), u = process.cpuUsage(t)
+	const { engine = checkClaim, ...rest0 } = options, a = engine(space.world, claim, space.rule, { compared: new Set(constructs), invalid: new Set(space.errors.ids(space.rule, claim.id)), ...rest0 }), u = process.cpuUsage(t)
 	const { status, ...rest } = a
 	return { verdict: status, ...plain(space.names, rest), constructs, ms: Math.round((u.user + u.system) / 1000) }
 }

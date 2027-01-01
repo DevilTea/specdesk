@@ -71,3 +71,47 @@ export function makeCompares(seed) {
 	bad ??= set.x && p(60) ? op(less(), n('x'), some()) : yes(n('flag'))
 	return { batch: w.done(claimOf(kind, r, bad, not(yes(n('flag'))), q)), tags }
 }
+
+/** 第 1 輪引擎答錯的三類，每一類一個骨架，數字、型別、寫法和主張隨機。三類照編號除以 4 之後輪流，四種主張都有。 */
+export const WRONG = ['參數連著差一個數', '挑的值存進比較窄的型別', '別的主體會走到不知道']
+export function makeWrong(seed) {
+	const family = Math.floor(seed / 8) % 3, r = rng(seed * 19 + 3), one = a => a[r(a.length)], p = x => r(100) < x, w = builder(r), tags = ['第 1 輪答錯的', WRONG[family]], int = v => ({ literal: { type: 'integer', value: String(v) } }), on = yes(n('flag')), less = () => one(['lt', 'lte', 'gt', 'gte', 'eq', 'neq'])
+	/* 第三類只有走不到、回不去才會答錯；第二類要說成立才會 */
+	const kind = family === 2 ? ['reachability', 'recoverability'][seed % 2] : KINDS[seed % 4]
+	w.N('flag', B, { initial: false, ...sys })
+	if (family === 0) {
+		const range = one([{}, {}, { min: '0' }, { min: '0', max: '1000000' }]), I = { type: 'integer', ...range }, names = ['a', 'b', 'd'].slice(0, 2 + r(2)), k = () => one([0, 7, 40, 500, 4096, 77777]), put = one(names), gate = one([12, 300, 4099, 50000])
+		for (const x of names) w.N(x, I)
+		w.N('x', I, { initial: '0', ...sys })
+		const links = names.slice(1).map((x, i) => op(i || p(60) ? one(['eq', 'gte', 'gt', 'lte']) : 'eq', n(x), op(p(75) ? 'add' : 'sub', n(names[i]), int(k()))))
+		w.O('go', names, { cond: op('all', ...links), set: { flag: T, x: n(put) } })
+		if (p(30)) w.O('back', [], { set: { x: int(0) } })
+		const bad = op(one(['gte', 'gt', 'eq', 'gte']), n('x'), p(30) ? w.formula({ type: 'integer' }, op('add', int(gate - 5), int(5))) : int(gate))
+		return { kind, batch: w.done(claimOf(kind, r, bad, op('lt', n('x'), int(gate)))), tags }
+	}
+	if (family === 1) {
+		const whole = one(['整數', '整數', '文字']), low = 1 + r(6), pick = whole === '整數' ? { type: 'integer', ...(p(80) ? { min: '0' } : {}) } : { type: 'text' }, kept = whole === '整數' ? { type: 'integer', ...one([{ min: String(low) }, { min: '0', max: String(low + 3) }, { min: '0' }]) } : { type: 'text', ...one([{ maxLength: 1 + r(2) }, { pattern: '[a-c]{2}' }, {}]) }, start = whole === '整數' ? String(kept.max ? 1 : low) : kept.pattern ? 'ab' : 'a'
+		w.N('v', pick); w.N('last', kept, { initial: start, ...sys })
+		const limit = p(25) && whole === '整數' ? op('gte', n('v'), int(r(3))) : undefined
+		w.O('save', [], { pick: ['v', true, limit], ...(p(40) ? { cond: not(on) } : {}), set: { last: n('v'), ...(p(50) ? { flag: T } : {}) } })
+		if (p(40)) w.O('mark', [], { set: { flag: { literal: { type: 'boolean', value: p(50) } } } })
+		const has = op('isPresent', n('last')), bad = one([not(has), op('all', on, not(has)), op('all', on, not(on))])
+		return { kind, batch: w.done(claimOf(kind, r, kind === 'invariant' || kind === 'absence' ? bad : has, has)), tags }
+	}
+	/* 主體：狀態圖或帳號；每一個有自己的 km，做幾次就超出型別。主張說的那一個停了就回不來。 */
+	const by = one(['car', 'car', 'acc']), top = r(4), life = { key: 'car', initial: 'idle', states: { idle: { on: { drive: 'idle', park: 'off', ...(p(30) ? { rest: 'nap' } : {}) } }, nap: { on: { drive: 'nap', park: 'off' } }, off: { on: {} } } }
+	const each = by === 'car' ? { per: { lifecycleId: 'car' } } : { per: { noun: 'acc' } }, ps = by === 'acc' ? ['acc'] : []
+	if (by === 'acc') w.N('acc', one([{ type: 'text' }, { type: 'enum', values: ['A', 'B', 'C'] }]))
+	w.b.push({ kind: 'lifecycle', data: { ...life, ...(by === 'acc' ? { per: { noun: 'acc' } } : {}) } })
+	w.N('km', { type: 'integer', min: '0', ...(p(80) ? { max: String(top) } : {}) }, { initial: '0', ...each })
+	const shared = p(30)
+	if (shared) w.N('tot', { type: 'integer', min: '0' }, { initial: '0', ...sys })
+	const fire = (key, event, set = {}, cond) => { w.O(key, ps, { cond: cond ?? undefined, set }); const o = w.b.findLast(x => x.data.key === key).data; if (!o.outcomes.some(q => q.key === 'no')) o.outcomes.unshift({ key: 'no', kind: 'failure', changes: [] }); o.outcomes.at(-1).events = [{ lifecycleId: 'car', event, whenUnavailable: 'no' }] }
+	const plus = k => op('add', n(k), int(1))
+	fire('drive', 'drive', { km: plus('km'), ...(shared ? { tot: plus('tot') } : {}) }, p(20) ? op('lt', n('km'), int(top)) : undefined)
+	fire('park', 'park')
+	if (p(25)) w.O('reset', ps, { set: { km: int(0) } })
+	const off = { state: { lifecycleId: 'car' }, in: ['off'] }, idle = { state: { lifecycleId: 'car' }, in: ['idle'] }
+	const claim = kind === 'reachability' ? { kind, assert: one([op('all', off, op('gt', n('km'), int(top + 1))), op('gte', n('km'), int(top + 2)), op('all', idle, off)]) } : { kind, ...(p(60) ? { when: off } : {}), assert: one([idle, idle, op('gte', n('km'), int(top + 1))]) }
+	return { kind, batch: w.done(claim), tags }
+}
