@@ -10,7 +10,7 @@ import { claimDiagnostics, validateDerivedIndex, validateWith } from '../src/pla
 import { setCheckLimits } from '../src/platform/semantic/check-limits'
 import { claimInSlice } from '../src/platform/semantic/claim-job'
 import { claimGate, claimsIn, type OpenClaim } from '../src/platform/semantic/claim-plan'
-import { claimsSettled, requestClaims, runClaim, setClaimExecutor } from '../src/platform/semantic/claim-runner'
+import { claimMayDiffer, claimsSettled, requestClaims, runClaim, setClaimExecutor } from '../src/platform/semantic/claim-runner'
 import type { AskedSubject } from '../src/platform/semantic/claim-slice'
 import { indexWorld } from '../src/platform/semantic/index-contributors'
 import { readStateClaim, type StateClaimSubject, stoppedStateClaim } from '../src/platform/semantic/state-claim'
@@ -26,7 +26,7 @@ import { claimsWorkspace, CLAIMS_WORKSPACE_INDEX, cmp, FEATURE, int, type Json, 
 // (B3) 只看幾個資源的驗證不問：它的索引只有一部分的規格。
 // (B4) 有 A、B 級的錯時照 17 §5.4：牽連到的是 `spec_invalid`，無關的不影響；看不出有沒有關的當成有關（D591）。
 // (B5) 比對兩份內容時，沒有改到的狀態主張認得出來，不用等它；規格的錯改變了問題時也認得出來。
-// (B6) 用完 CPU 時間的結果隨機器快慢不同：有人要再算一次時才重算，不會自己一直重算。
+// (B6) 用完 CPU 時間的結果隨機器快慢不同：等結果時最多自動再算一次，再多要有人要求；再算的時候舊的結果照樣在。
 
 vi.setConfig({ testTimeout: 60_000 })
 
@@ -250,15 +250,19 @@ describe('改到了哪些（B5）', () => {
 })
 
 describe('用完 CPU 時間而沒有查完的（B6）', () => {
-	it('有人要等結果時才再算一次，平常看不重算；別的結果不重算', async () => {
-		const index = await stateIndex(await workspace())
+	/** 一個變更集的驗證服務，內容固定是 `index`，base 沒有主張。 */
+	async function validator(index: DerivedIndex, waitMs = 20_000) {
 		const base = { commit: 'base', index: await stateIndex(await claimsWorkspace(cleanup, [FEATURE])) }
-		const service = createWorkspaceValidationService({ waitMs: 20_000, changeSets: () => ({
+		const service = createWorkspaceValidationService({ waitMs, changeSets: () => ({
 			read: async (_project: string, _id: string, _actor: unknown, run: (reader: unknown) => Promise<unknown>) => run({ origin: { projectId: 'project' }, derivedIndex: async () => index, headIndex: async () => index, uncommittedIndex: async () => undefined }),
 			compareIndexes: async () => ({ head: { commit: 'head', index }, base }),
 			view: async () => ({ state: 'open', baseCommit: 'base', headCommit: 'head' }),
 		}) as never })
-		const validate = async (wait: boolean) => (await service.validate('project', 'change-set', { kind: 'user', id: 'u' } as never, { wait })).checks
+		return async (input: Readonly<{ wait?: boolean; recheck?: boolean }>) => (await service.validate('project', 'change-set', { kind: 'user', id: 'u' } as never, input)).checks
+	}
+
+	it('等結果時自動再算一次，平常看不重算；別的結果不重算', async () => {
+		const validate = await validator(await stateIndex(await workspace()))
 		// 第一次：`one` 用完 CPU 時間，`two` 用完狀態數；之後都查得完。
 		const asked: string[] = []
 		setClaimExecutor(async (job) => {
@@ -268,34 +272,70 @@ describe('用完 CPU 時間而沒有查完的（B6）', () => {
 			asked.push(which)
 			return { rows: new Map(), states: 0, ...(first ? { status: 'undecided', reasons: [{ code: 'budget', detail: which === 'one' ? 'cpu' : 'states' }] } : { status: 'holds', limits: [] }) }
 		})
-		expect(await validate(true)).toMatchObject({ complete: true })
+		expect(await validate({ wait: true })).toMatchObject({ complete: true })
 		expect(asked.toSorted()).toEqual(['one', 'two'])
-		// 平常看、要算還沒有結果的，都不重算。
-		for (let at = 0; at < 3; at++) expect(await validate(false)).toMatchObject({ complete: true })
+		for (let at = 0; at < 3; at++) expect(await validate({})).toMatchObject({ complete: true })
 		expect(asked).toHaveLength(2)
-		expect(await validate(true)).toMatchObject({ complete: true })
+		expect(await validate({ wait: true })).toMatchObject({ complete: true })
 		expect(asked.slice(2)).toEqual(['one'])
-		// 這次查完了：不再重算。
-		expect(await validate(true)).toMatchObject({ complete: true })
+		// 這次查完了：有人要求也不再重算。
+		for (const recheck of [false, true]) expect(await validate({ wait: true, recheck })).toMatchObject({ complete: true })
 		expect(asked).toHaveLength(3)
 	})
 
-	it('看的時候還沒有結果、現在剛好算完了的，不算再算一次', async () => {
+	it('很多條都用完、等不到全部算完時，舊的結果一直都在，每一條最多自動再算一次；有人要求才再算', async () => {
+		const COUNT = 8
+		const space = await claimsWorkspace(cleanup, [FEATURE, number('a', 0), ...does('add', { a: plus('a', 1) }), rule('tmp:claims', { expression: { claims: Object.fromEntries(Array.from({ length: COUNT }, (_, at) => [`c${at}`, { kind: 'invariant', assert: cmp('lte', n('a'), int(at)) }])) } })])
+		const validate = await validator(await stateIndex(space), 150)
+		const runs = new Map<string, number>()
+		let line: Promise<unknown> = Promise.resolve()
+		// 一次算一條，每條 50 毫秒：一次等待算不完 8 條。沒有人要的停掉，不算算過。
+		setClaimExecutor((job, control) => {
+			if (job.subject.kind !== 'stateClaim') return claimInSlice(structuredClone(job)).then(value => structuredClone(value))
+			let stopped = false
+			control!.cancelled(() => { stopped = true })
+			const result = line.then(async () => {
+				if (!stopped) await new Promise(resolve => setTimeout(resolve, 50))
+				if (stopped) throw new Error('停掉了')
+				runs.set(job.key, (runs.get(job.key) ?? 0) + 1)
+				return stoppedStateClaim('cpu')
+			})
+			line = result.catch(() => {})
+			return result
+		})
+		const total = () => [...runs.values()].reduce((sum, count) => sum + count, 0)
+		await vi.waitFor(async () => expect(await validate({ wait: true })).toMatchObject({ complete: true }), { timeout: 20_000 })
+		// 中間夾著平常看的，也不會打斷正在再算的。
+		await vi.waitFor(async () => {
+			for (const wait of [true, false]) expect((await validate({ wait })).complete || 'incomplete').toBe(true)
+			expect(total()).toBe(COUNT * 2)
+		}, { timeout: 20_000 })
+		for (let at = 0; at < 3; at++) expect(await validate({ wait: true })).toMatchObject({ complete: true })
+		expect([...runs.values()]).toEqual(Array.from({ length: COUNT }, () => 2))
+		expect(await validate({ recheck: true })).toMatchObject({ complete: true })
+		await vi.waitFor(() => expect([...runs.values()]).toEqual(Array.from({ length: COUNT }, () => 3)), { timeout: 20_000 })
+	})
+
+	it('看的時候算過幾次和現在不同時用新的，不再算；再算時算不出來也照舊用之前的', async () => {
 		const index = await stateIndex(await workspace())
 		let count = 0
+		let broken = false
 		setClaimExecutor(async () => {
 			count++
+			if (broken) throw new Error('壞了')
 			return stoppedStateClaim('cpu')
 		})
 		const { open } = await looked(index)
-		const settled = async (items: Parameters<typeof requestClaims>[1], retry: boolean) => claimsSettled(await requestClaims('test', items, { retry }), new Promise(() => {}))
-		await settled(open, true)
-		await settled(open, true)
-		expect(count).toBe(2)
-		const again = open.map(({ world, subject }) => ({ world, subject }))
-		await settled(again, false)
-		expect(count).toBe(2)
-		await settled(again, true)
-		expect(count).toBe(4)
+		const settled = async (again?: number) => claimsSettled(await requestClaims('test', open.map(({ world, subject }) => ({ world, subject, ...(again === undefined ? {} : { again }) }))), new Promise(() => {}))
+		await settled()
+		await settled()
+		expect([count, claimMayDiffer(open[0]!.key)]).toEqual([2, { runs: 1, running: false }])
+		await settled(1)
+		await settled(1)
+		expect([count, claimMayDiffer(open[0]!.key)]).toEqual([4, { runs: 2, running: false }])
+		broken = true
+		await settled(2)
+		expect([count, claimMayDiffer(open[0]!.key)]).toEqual([6, { runs: 3, running: false }])
+		expect((await looked(index)).open).toEqual([])
 	})
 })
