@@ -1,0 +1,73 @@
+狀態模型 4a 正式對照，第 2 步：小量試跑（2027-01-01）
+引擎和驗算都是 origin/main 64f447d9f；驗算每份 5 秒、引擎 5 秒。種子（都沒有用過，這一批只用來找工具的問題）：
+g:17001:17020,g:22001:22008,g:27001:27008,g:32001:32008,g:37001:37008,g:41001:41008,g:47001:47008,g:52001:52008,g:57001:57008,g:62001:62008,g:72001:72008,g:117101:117120,g:680001:680006,g:681001:681006,g:682001:682006,g:683001:683006,g:684001:684006,g:685001:685006,g:686001:686006,g:687001:687006,g:688001:688006,g:689001:689006,g:690001:690006,g:691001:691006,g:692001:692006,g:693001:693006,g:694001:694006,g:695001:695006,g:696001:696006,g:697001:697006,g:698001:698006,g:699001:699006,g:796001:796006,g:797001:797006,g:798001:798006,s:1001:1030,d:1001:1030
+
+318 份
+
+分類（沒有交範圍｜交了）
+     59 ｜   66  相同：成立
+     52 ｜   42  相同：不成立
+     26 ｜   30  都沒有查完
+     13 ｜    7  規格有錯
+      3 ｜    6  都說沒有寫屬於誰
+      4 ｜    3  驗算沒有確認：用完預算
+      2 ｜    2  寫不進去
+      0 ｜    2  驗算沒有確認：走完了，沒有結論
+      0 ｜    1  漏報
+
+種類（沒有交範圍｜交了）
+     46 ｜   46  reachability
+     46 ｜   46  recoverability
+     46 ｜   21  absence
+     21 ｜   46  invariant
+
+限定的層級不同（沒有交範圍｜交了）
+      5 ｜    3  只有引擎標證明（有原因：走得到，有走法）
+      1 ｜    1  只有驗算標證明
+      1 ｜    1  只有引擎標證明（有原因：驗算只列主體個數）
+      1 ｜    0  只有引擎標證明
+
+產品沒有查完的原因（沒有交範圍｜交了）
+     13 ｜    7  spec_invalid
+      3 ｜    6  owner_missing
+      3 ｜    5  value_out_of_type
+      4 ｜    3  subject_unclear
+      4 ｜    2  values_not_covered
+      2 ｜    3  choice_impossible
+      0 ｜    5  threshold_not_reached
+      2 ｜    2  not_found_in_range
+      3 ｜    0  unavailable_unhandled、value_out_of_type
+      1 ｜    1  external_after_failed_condition、value_out_of_type
+      1 ｜    1  not_found_in_range、value_out_of_type
+      0 ｜    2  exists_unhandled
+      0 ｜    2  budget
+      1 ｜    0  external_after_failed_condition、not_found_in_range、values_not_covered
+      1 ｜    0  subject_unclear、unavailable_unhandled
+      0 ｜    1  value_unknown
+      0 ｜    1  choice_impossible、value_out_of_type、effect_missing
+      1 ｜    0  start_guessed、unavailable_unhandled
+      1 ｜    0  outcome_undecided、start_guessed、unavailable_unhandled、value_out_of_type
+      0 ｜    1  value_out_of_type、start_guessed
+      0 ｜    1  not_found_in_range、outcome_undecided、subject_unclear
+      0 ｜    1  exists_unhandled、not_found_in_range、start_guessed、unavailable_unhandled、value_out_of_type、values_not_covered
+      1 ｜    0  not_found_in_range、subject_unclear
+      1 ｜    0  fresh_not_exhausted、values_not_covered
+
+寫不進去、規格有錯（沒有交範圍｜交了）
+      8 ｜    3  規格有錯：operation.choice_unconstrained
+      1 ｜    2  寫不進去：semantic.defined_by_invalid external is not a field of definedBy; definedBy is exactly one of { formula }, { predicate } or { outp
+      0 ｜    2  規格有錯：operation.creates_unnamed
+      1 ｜    1  規格有錯：claim.assume_changes
+      1 ｜    1  規格有錯：anchor.operation_reads_chosen_noun
+      1 ｜    0  寫不進去：semantic.claim_invalid SHAPE_INVALID: Unknown or malformed expression (17 §2, §9.1).
+      1 ｜    0  規格有錯：operation.choice_unconstrained,expression.composition_invalid
+      1 ｜    0  規格有錯：expression.composition_invalid
+      1 ｜    0  規格有錯：lifecycle.per_duplicate
+
+要一份一份看的 6 份
+  g52006 recoverability 交 相同：成立（只有驗算標證明：引擎 max；驗算 ）  
+  g695002 recoverability 不交 相同：成立（只有驗算標證明：引擎 setting,size；驗算 ）  
+  g695004 invariant 交 漏報 value_unknown 
+  g696006 recoverability 交 驗算沒有確認：走完了，沒有結論  試過的走法到不了 assert
+  g685006 recoverability 交 驗算沒有確認：走完了，沒有結論  碰不到門檻：每一種主體最多 3 個，少放一個時比的兩邊沒有剛好相等過
+  g796002 recoverability 不交 相同：成立（只有引擎標證明：引擎 ；驗算 numbers,numbers/start）  

@@ -22,7 +22,7 @@ export async function both(batch, { give = false, key = 'c', space, written = fa
 	try { globalThis.DEADLINE = undefined; o = truth(structuredClone(batch), key, {}, { maxMs: LIMITS.maxMs, ...(LIMITS.maxStates ? { maxStates: LIMITS.maxStates } : {}), ...range }) } catch (e) { o = { verdict: '丟出', reason: e.stack.split('\n').slice(0, 4).join(' | ') } }
 	const u = process.cpuUsage(t), a = brief(p)
 	const b = { verdict: o.verdict, reason: o.reason?.slice(0, 300), limits: o.limits, assumes: o.assumes, vacuous: o.vacuous, unborn: o.unborn?.length, complete: o.complete, chosen: o.chosen, states: o.states, cex: o.verdict === 'fails' ? o.cex : undefined, ms: Math.round((u.user + u.system) / 1000) }
-	return { class: classify(a, b), level: level(a, b), given: Object.keys(range), product: a, oracle: b }
+	return { class: classify(a, b), level: level(a, b, batch.findLast(x => x.data.expression?.claims).data.expression.claims[key].kind), given: Object.keys(range), product: a, oracle: b }
 }
 const brief = p => ({ verdict: p.verdict, ...(p.why ? { why: p.why } : {}), ...(p.reasons ? { reasons: p.reasons } : {}), ...(p.limits ? { limits: [...new Set(p.limits.map(l => KIND[l.kind] ?? l.kind))], named: p.limits } : {}), vacuous: p.vacuous, excluded: p.excluded?.length, rows: p.rows, states: p.states, ms: p.ms, trace: p.verdict === 'fails' ? p.trace : undefined, asked: p.asked, constructs: p.constructs })
 
@@ -34,9 +34,14 @@ function classify({ verdict: a, reasons }, { verdict: b, complete }) {
 	if (definite(b)) return reasons.every(r => r.code === 'budget') ? '漏報：引擎用完預算' : '漏報'
 	return b === 'unfinished' ? '都沒有查完' : reasons.some(r => r.code === 'owner_missing') && b === 'undeclared' ? '都說沒有寫屬於誰' : `引擎沒有查完，驗算說規格不對：${b}`
 }
-/** 一邊標證明（沒有任何限定）、另一邊列了限定。 */
-function level(a, b) {
+/**
+ * 一邊標證明、另一邊列了限定。看得出原因、不算不同的三種另外標：引擎的「設定的值」（驗算沒有這一項，兩邊都只看寫出來的那個值）、
+ * 驗算只列主體個數（計畫 §3.3）、走得到（附了走法，範圍多大都成立）。
+ */
+export function level(a, b, kind) {
 	if (a.verdict !== 'holds' || b.verdict !== 'holds') return undefined
-	const p = a.limits.length === 0, o = (b.limits ?? []).length === 0 && !(b.assumes ?? []).length
-	return p === o ? undefined : p ? '只有引擎標證明' : '只有驗算標證明'
+	const p = a.limits.filter(x => x !== 'setting'), o = [...b.limits ?? [], ...(b.assumes ?? []).length ? ['assumes'] : []]
+	if ((p.length === 0) === (o.length === 0)) return undefined
+	const why = kind === 'reachability' ? '走得到，有走法' : p.length === 0 && o.every(x => x === 'subjects') ? '驗算只列主體個數' : undefined
+	return `${p.length === 0 ? '只有引擎標證明' : '只有驗算標證明'}${why ? `（有原因：${why}）` : ''}`
 }
