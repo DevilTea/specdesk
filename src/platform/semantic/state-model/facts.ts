@@ -283,6 +283,23 @@ export function amountsOf(world: ExpressionWorld, value: unknown, given: Readonl
 	return listed(left.found.flatMap(one => right.found.flatMap(other => op === 'add' ? [plus(one, other)] : op === 'sub' ? [plus(one, minus(other))] : op === 'mul' ? rounded(times(one, other)) : other.top === 0n ? [] : rounded(over(one, other)))), false, many)
 }
 
+/**
+ * 給出來的是不是算出來的數，而且說不出是哪幾個：`count`、`sum`，和讀到別的東西的加減。不是哪一個名詞存著的，也沒有寫在規格裡，可能剛好等於任何一個整數的編號。
+ */
+export function computesNumber(world: ExpressionWorld, value: unknown, given: ReadonlySet<string>, seen: ReadonlySet<string> = new Set()): boolean {
+	if (Array.isArray(value)) return value.some(item => computesNumber(world, item, given, seen))
+	if (!isRecord(value) || isRecord(value.literal)) return false
+	const within = (item: unknown) => computesNumber(world, item, given, seen)
+	if (isRecord(value.record)) return Object.values(value.record).some(within)
+	if (value.op === undefined) {
+		const to = value.follow === undefined ? referenceOf(world, value, given) : undefined
+		return to?.kind === 'formula' && !seen.has(to.target) && computesNumber(world, bodyOf(world, to.target), given, new Set([...seen, to.target]))
+	}
+	if (value.op === 'count' || value.op === 'sum' || ARITHMETIC_OPS.has(value.op)) return amountsOf(world, value, given).open
+	// 給出來的是其中一個；`if` 的條件只決定選哪一支。
+	return [value.then, value.else, value.args, value.of].some(within)
+}
+
 /** 決策表的一個輸出，每一列寫死的值。 */
 export function outputValues(world: ExpressionWorld, id: string): readonly Fixed[] {
 	const output = worldOutputs(world).get(id)

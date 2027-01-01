@@ -9,7 +9,7 @@ import { INITIAL_FIELD, initialSchemaValue, OUTSIDE_FIELD } from '../noun-state'
 import { fieldValueType, mayLack, setElementType, type StoredFieldType, type StoredNounType } from '../noun-type'
 import { valueSupply } from '../operation-choices'
 import { comparedPlaces } from './compared'
-import { amountsOf, ARITHMETIC_OPS, fixedValues, givenRead, isSetting, outputValues, readPlaces, referenceOf, visitThrough, type Comparison, type Facts, type Source } from './facts'
+import { amountsOf, ARITHMETIC_OPS, computesNumber, fixedValues, givenRead, isSetting, outputValues, readPlaces, referenceOf, visitThrough, type Comparison, type Facts, type Source } from './facts'
 import { eachScalar, isDecimal, linkNames, nameKind, relatedPlaces, writtenTexts } from './links'
 import { boundsOf, difference, isNumeric, largest, linearOf, minus, numberOf, order, over, plus, smallest, spanOf, stepOf, times, whole, wholeText, writeNumber, ZERO, type Linear, type NumericType, type Rational } from './numbers'
 import { limited, wordKind, type Relevant, type SpentKind } from './relevant'
@@ -285,6 +285,9 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 		else calculated(source.value, source.items, source.context)
 	}
 	for (const key of links.uncertain) counted.add(key)
+	// 和算出來的數（`count`）比、存進算出來的數：那個數不在寫出來的裡面，當成名字就試不到剛好一樣的時候。
+	for (const { args, items, context } of facts.comparisons) if (computesNumber(world, args, context.given)) for (const arg of args) calculated(arg, items, context)
+	for (const [key, sources] of facts.sources) if (sources.some(source => source.by === 'value' && computesNumber(world, source.value, source.context.given))) counted.add(key)
 	const given = new Set(facts.parts.flatMap(({ params, outcomes }) => [...params, ...outcomes.flatMap(({ outcome }) => (outcome.choices ?? []).map(choice => choice.noun))]))
 	for (const noun of [...given, ...relevant.nouns.keys(), ...relevant.claim.named, ...relevant.subjects.keys()]) for (const place of placesIn(nounPlace(world, noun))) touch(place)
 	const fresh = new Set(facts.parts.flatMap(({ outcomes }) => outcomes.flatMap(({ outcome }) => (outcome.choices ?? []).filter(choice => choice.fresh).map(choice => choice.noun))))

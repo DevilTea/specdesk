@@ -281,3 +281,34 @@ describe('整數的識別值和算得出來的固定的數', () => {
 		expect(space.limits('never')).toEqual(['names_apart'])
 	})
 })
+
+describe('整數的編號和算出來的數比', () => {
+	const BOOLEAN = { type: 'boolean' }
+	const rows = (key: string, initial: readonly string[]) => noun(key, { type: 'list', identity: 'id', fields: [field('id', ID)] }, { ...SYSTEM, initial: initial.map(id => ({ id })) })
+	// `us` 一直只有一筆。
+	const count: Json = { op: 'count', list: 'us', as: 'u' }
+	const last = n('last')
+	const SAME = cmp('eq', last, count)
+	const cases: Readonly<Record<string, readonly [more: readonly SemanticOperation[], clash: unknown]>> = {
+		直接比: [[], SAME],
+		加減: [[], cmp('eq', last, cmp('sub', int(2), count))],
+		公式: [[formulas(ID, ['size', count])], cmp('eq', last, { formula: 'size' })],
+		'`if` 的一支': [[], cmp('eq', last, { op: 'if', condition: yes(n('did')), then: count, else: int(5) })],
+		Predicate: [[rule('tmp:sizes', { expression: { predicates: { clash: { predicate: SAME } } } })], { predicate: 'clash' }],
+		挑了之後才把筆數存起來: [[noun('size', ID, { ...SYSTEM, initial: '7' }), flag('measured'), ...does('measure', { size: count, measured: TRUE }, { when: yes(n('did')) })], all(yes(n('measured')), cmp('eq', last, n('size')))],
+		決策表: [[formulas(BOOLEAN, ['gap', { op: 'if', condition: SAME, then: TRUE, else: FALSE }]), noun('clashing', BOOLEAN, { definedBy: { formula: 'gap' } }), rule('tmp:sorted', { decisionTable: { key: 'sorted', inputs: ['clashing'], outputs: [{ key: 'bad', type: BOOLEAN }], hitPolicy: 'first', rules: [{ key: 'on', when: { clashing: true }, then: { bad: true } }, { key: 'off', when: {}, then: { bad: false } }] } })], yes({ output: 'sorted.bad' })],
+	}
+
+	it.each(Object.entries(cases))('%s：編號剛好是 1 時相等，不能說一直不同', async (_, [more, clash]) => {
+		const base = [noun('id', ID), noun('last', ID, { ...SYSTEM, initial: '9' }), rows('us', ['50']), flag('did'), ...more]
+		const claims = { never: { kind: 'invariant', assert: not(clash) }, reach: { kind: 'reachability', assert: clash } }
+		// 編號是參數給的，放進清單當識別值：找得到那一步。
+		const given = await claimSpace(cleanup, [...base, rows('keys', []), ...does('order', { last: n('id'), did: TRUE, keys: { edit: { add: [{ record: { id: n('id') } }] } } }, { params: ['id'], when: not(yes(n('did'))) })], claims)
+		expect(given.ask('never')).toMatch(/^fails .*order\(id=1\):done(?: |$)/u)
+		expect(given.ask('reach')).toMatch(/^holds/u)
+		// 用 `fresh` 挑的：照數字處理，還沒有查完；就是不能說成立。
+		const picked = await claimSpace(cleanup, [...base, ...does('order', { last: n('id'), did: TRUE }, { when: not(yes(n('did'))), extra: { choices: [{ noun: 'id', fresh: true }] } })], claims)
+		expect(picked.ask('never')).toMatch(/^(?:fails|undecided) /u)
+		expect(picked.ask('reach')).toMatch(/^(?:holds|undecided)/u)
+	})
+})
