@@ -11,6 +11,7 @@ import { constructsUsed, notCompared, type Construct } from './constructs'
 import { coverageOf, type Coverage } from './coverage'
 import { createEvaluator, type Evaluator } from './evaluate'
 import { factsOf, givenRead, readPlaces, type Facts } from './facts'
+import { nameKind } from './links'
 import type { View } from './moment'
 import { largest, minus as negated, order, over, plus, smallest, stepOf, whole, type NumericType } from './numbers'
 import { FIXED_FROM, mapNames, nameOf, NO_NAMES, normalise, rename, sameGroup, textOf, type Names, type Renaming } from './names'
@@ -31,7 +32,7 @@ import { identitiesOf, valuesOf, type Bounds, type Values } from './values'
  *
  * 別的主體做的事有關係時分兩段（17 §5.1「要放幾個主體」）：先只放主張說的那一個，別的主體的資料當成不知道；查不出來時每一種真的放 2 個，再不行放 3 個。
  *
- * 還沒有做的（計畫 §3.3，後面的 PR）：`fresh` 的值用完、封頂、先少放資料、文字的樣式、「編號當成不會重複」的完整規則。碰到時都是沒有查完。
+ * 還沒有做的（計畫 §3.3，後面的 PR）：`fresh` 的值用完、封頂、先少放資料、文字的樣式。碰到時都是沒有查完。
  */
 
 /** 結論只在哪個範圍裡算數（17 §5.1）；一項都沒有才是證明。 */
@@ -45,8 +46,8 @@ export type Limit =
 	| Readonly<{ kind: 'values'; noun: string; operation?: string }>
 	| Readonly<{ kind: 'setting'; noun: string }>
 	| Readonly<{ kind: 'start'; noun: string }>
-	/** 整數的編號之間當成不會重複（D559）。 */
-	| Readonly<{ kind: 'names_apart' }>
+	/** 編號之間當成不會重複，和是哪幾種編號（`placeKey`）：整數的（D559），或文字的可能被看不到的地方用掉（D585 (6)(7)）。 */
+	| Readonly<{ kind: 'names_apart'; nouns: readonly string[] }>
 
 export type Trace = Readonly<{
 	start: State
@@ -260,13 +261,11 @@ class Search {
 				bounds.push({ code: 'values_not_covered', noun })
 			}
 		}
-		// 完整的規則（哪兩種編號有比）在後面的 PR；這裡只要有整數的編號就列，只會多說限定。照數字處理的也一樣：挑不挑得到靠編號之間不會重複（D587 (7)）。
-		if (values.groups.some(group => group.integers) || values.sought.has('integer')) {
-			limits.push({ kind: 'names_apart' })
-			bounds.push({ code: 'not_found_in_range', detail: 'names_apart' })
-		}
 		// 文字的編號可能已經用掉，這裡看不到（D585 (6)(7)）：被和主張無關的操作，或一開始就在、沒有寫起始值的清單。少看到的只會讓路變少，所以不影響「沒有路」的反例。
-		else if (values.sought.has('text') && (textsSpentUnseen(world, relevant, values.spent.has('text') ? undefined : 'relevant') || this.startUnseen())) limits.push({ kind: 'names_apart' })
+		const unseen = values.sought.has('text') && (textsSpentUnseen(world, relevant, values.spent.has('text') ? undefined : 'relevant') || this.startUnseen())
+		const apart = [...values.apart, ...(unseen ? [...values.soughtPicks].filter(noun => nameKind(world, world.noun(noun)?.type) === 'text') : [])].sort()
+		if (apart.length > 0) limits.push({ kind: 'names_apart', nouns: apart })
+		if (values.apart.length > 0) bounds.push({ code: 'not_found_in_range', detail: 'names_apart', nouns: values.apart })
 		return [limits, bounds]
 	}
 

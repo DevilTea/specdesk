@@ -3017,6 +3017,7 @@ class Model extends Shape {
     const preds = m.choicePreds.get(key) ?? []
     let limited = false, more = false
     const bans = new Map() // 每一個 fresh 的名詞 → 不能用的值
+    const shut = [] // 要建立的主體，整數的名字因為 fresh 要避開才不能用的
     const cand = cs.map(c => {
       const bt = this.base(this.nounType(c.noun))
       // fresh 的 ref：不可能是清單裡已經有的，照識別欄位的底層型別挑（文字沒有寫）
@@ -3027,10 +3028,14 @@ class Model extends Shape {
       if (!c.fresh) return r.values
       const ban = this.freshBan(data, m, params, c.noun)
       bans.set(c.noun, ban)
+      if (bt.type === 'integer' && m.mades.has(`N:${c.noun}`)) for (const v of r.values) if (v !== null && ban.has(v)) shut.push([c.noun, v])
       const left = r.values.filter(v => v !== null && !ban.has(v))
       if (!left.length && bt.type === 'integer' && (bt.min == null || bt.max == null)) more = true // 沒有上下限的不會用完，只是試的值用完了
       return left
     })
+    // 其中限制也不讓它過的不算：不靠「不同的編號之間不會重複」（D592、§5.3）
+    for (const [n, v] of shut) { const tag = `N:${n} ${v}`; if (this.shunned?.has(tag)) continue
+      for (const combo of product(cand.map((vs, i) => cs[i].noun === n ? [v] : vs))) if (this.testChoices(data, preds, params, Object.fromEntries(cs.map((c, i) => [c.noun, combo[i]])), who) !== false) { (this.shunned ??= new Set()).add(tag); break } }
     if (more) return { list: [], none: 'more' }
     const list = [], passed = []
     for (const combo of product(cand)) {
@@ -4029,7 +4034,9 @@ class Judge {
     if (r.verdict !== 'holds' || r.edges || !Object.keys(this.ids).some(k => m.kinds.get(k).made)) return r
     const { order } = this.reach(this.allStarts, false)
     if (order.some(n => m.claimed(n.data, this.ids) !== null)) return r
-    const full = uniq(order.flatMap(n => [...n.full])), cut = order.some(n => n.cut)
+    // 一開始就全部都在的主體沒有全部放進來時，要動到放不下的那一個也是被個數擋下來的一步（stopsOf）；只放一個時分不出是哪一步，有關就算
+    const crowd = (m.cfg.subjects ?? 1) < 2 ? m.crowdMore(this.g.nodes).map(k => `主體 ${k}`) : []
+    const full = uniq([...order.flatMap(n => [...n.full, ...this.stopsOf(n).flatMap(s => s.by)]), ...crowd]), cut = order.some(n => n.cut)
     return { ...r, touched: false, thr: [...r.thr ?? [], ...(cut || full.length ? [{ id: '沒有建立過', rows: full.filter(l => m.nounType(l)?.type === 'list'), met: false, stopped: true, why: `${Object.keys(this.ids).filter(k => m.kinds.get(k).made).join('、')} 從來沒有建立過，有步驟被擋下來，不知道做不做得到：${full.join('、')}` }] : [])] }
   }
   // §2「永遠不會存在的那一個」（D588、D592）：問的這一組主體會不會在每一種走法上都不可能都存在。不分怎麼建立、為什麼建立不了，只看有沒有出現過。
@@ -5348,7 +5355,7 @@ function truthIn(batch, claimKey, options, range, shape, all = new Set()) { // a
     if (r.skipped) { try { tried?.take(g, f, null) } catch (e) { if (!(e instanceof Exhausted)) throw e; spent(e.message, f) } if (!g.startsDone) spent(g.why ?? '起點太多', f); continue }
     if (!all.has(forKey(f))) try {
       const gone = judge.unborn()
-      if (gone === 'yes') { unborn.push(f); if (Object.entries(judge.ids).some(([k]) => k[0] === 'N' && m.openInt(k.slice(2)) || (k[0] === 'N' && m.base(m.nounType(k.slice(2)))?.type === 'integer' && m.nameN(k.slice(2))))) limits.add('ids'); continue }
+      if (gone === 'yes') { unborn.push(f); if (Object.entries(judge.ids).some(([k, id]) => m.shunned?.has(`${k} ${id}`))) limits.add('ids'); continue } // 整數的名字因為 fresh 要避開才沒有的，靠編號不會重複；只被條件或限制擋掉的不靠
       if (gone === 'unsure' && claim.kind === 'reachability' && r.verdict === 'fails') r = { verdict: 'unfinished', reason: '沒有建立過這一個，可是看不出是不是永遠建立不了', touched: true }
     } catch (e) { if (!(e instanceof Exhausted)) throw e; judged.add(fi); spent(e.message, f); continue }
     judged.add(fi); alive.add(forKey(f))

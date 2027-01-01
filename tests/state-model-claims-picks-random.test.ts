@@ -43,7 +43,7 @@ describe('用 fresh 挑走值的隨機規格不說錯', () => {
 				const { counter, open, unseen } = verdicts[index]!
 				all++
 				if (!answer.startsWith('undecided')) concluded++
-				if ((answer.startsWith('holds') && counter) || (answer.startsWith('fails') && !counter && !open) || answer.includes('replay_mismatch') || (answer.startsWith('holds') && unseen && !space.limits(`c${index}`, { maxTime: 3_000, maxStates: 30_000 }).includes('names_apart'))) found.push(`${seed}/c${index} ${kind}: ${answer}`)
+				if ((answer.startsWith('holds') && counter) || (answer.startsWith('fails') && !counter && !open) || answer.includes('replay_mismatch') || (answer.startsWith('holds') && unseen && !space.limits(`c${index}`, { maxTime: 3_000, maxStates: 30_000 }).some(limit => limit.startsWith('names_apart')))) found.push(`${seed}/c${index} ${kind}: ${answer}`)
 			}
 		}
 		expect(found).toEqual([])

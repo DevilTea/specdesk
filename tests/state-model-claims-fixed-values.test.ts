@@ -278,6 +278,88 @@ describe('整數的識別值和算得出來的固定的數', () => {
 	it('換不成整數的不會相等', async () => {
 		const space = await at(spec(lit('decimal', '5.5')), { never: { kind: 'invariant', assert: not(G) } })
 		expect(space.ask('never')).toBe('holds')
-		expect(space.limits('never')).toEqual(['names_apart'])
+		// 識別值是參數給的，沒有用 `fresh` 挑，不用靠「編號之間不會重複」。
+		expect(space.limits('never')).toEqual([])
+	})
+})
+
+describe('整數的編號和算出來的數比', () => {
+	const BOOLEAN = { type: 'boolean' }
+	const rows = (key: string, initial: readonly string[]) => noun(key, { type: 'list', identity: 'id', fields: [field('id', ID)] }, { ...SYSTEM, initial: initial.map(id => ({ id })) })
+	// `us` 一直只有一筆。
+	const count: Json = { op: 'count', list: 'us', as: 'u' }
+	const last = n('last')
+	const SAME = cmp('eq', last, count)
+	const cases: Readonly<Record<string, readonly [more: readonly SemanticOperation[], clash: unknown]>> = {
+		直接比: [[], SAME],
+		加減: [[], cmp('eq', last, cmp('sub', int(2), count))],
+		公式: [[formulas(ID, ['size', count])], cmp('eq', last, { formula: 'size' })],
+		'`if` 的一支': [[], cmp('eq', last, { op: 'if', condition: yes(n('did')), then: count, else: int(5) })],
+		Predicate: [[rule('tmp:sizes', { expression: { predicates: { clash: { predicate: SAME } } } })], { predicate: 'clash' }],
+		挑了之後才把筆數存起來: [[noun('size', ID, { ...SYSTEM, initial: '7' }), flag('measured'), ...does('measure', { size: count, measured: TRUE }, { when: yes(n('did')) })], all(yes(n('measured')), cmp('eq', last, n('size')))],
+		決策表: [[formulas(BOOLEAN, ['gap', { op: 'if', condition: SAME, then: TRUE, else: FALSE }]), noun('clashing', BOOLEAN, { definedBy: { formula: 'gap' } }), rule('tmp:sorted', { decisionTable: { key: 'sorted', inputs: ['clashing'], outputs: [{ key: 'bad', type: BOOLEAN }], hitPolicy: 'first', rules: [{ key: 'on', when: { clashing: true }, then: { bad: true } }, { key: 'off', when: {}, then: { bad: false } }] } })], yes({ output: 'sorted.bad' })],
+	}
+
+	it.each(Object.entries(cases))('%s：編號剛好是 1 時相等，不能說一直不同', async (_, [more, clash]) => {
+		const base = [noun('id', ID), noun('last', ID, { ...SYSTEM, initial: '9' }), rows('us', ['50']), flag('did'), ...more]
+		const claims = { never: { kind: 'invariant', assert: not(clash) }, reach: { kind: 'reachability', assert: clash } }
+		// 編號是參數給的，放進清單當識別值：找得到那一步。
+		const given = await claimSpace(cleanup, [...base, rows('keys', []), ...does('order', { last: n('id'), did: TRUE, keys: { edit: { add: [{ record: { id: n('id') } }] } } }, { params: ['id'], when: not(yes(n('did'))) })], claims)
+		expect(given.ask('never')).toMatch(/^fails .*order\(id=1\):done(?: |$)/u)
+		expect(given.ask('reach')).toMatch(/^holds/u)
+		// 用 `fresh` 挑的：照數字處理，還沒有查完；就是不能說成立。
+		const picked = await claimSpace(cleanup, [...base, ...does('order', { last: n('id'), did: TRUE }, { when: not(yes(n('did'))), extra: { choices: [{ noun: 'id', fresh: true }] } })], claims)
+		expect(picked.ask('never')).toMatch(/^(?:fails|undecided) /u)
+		expect(picked.ask('reach')).toMatch(/^(?:holds|undecided)/u)
+	})
+})
+
+/**
+ * 編號由參數給、放進清單當識別值，所以剛好是 1（`us` 一直只有一筆）的那一步一定做得到。比的、存的是整筆 `record` 時，要走進欄位才看得到是哪兩個值在比。
+ */
+describe('整數的編號在整筆 `record` 裡和算出來的數、小數比', () => {
+	const record = (...keys: readonly string[]) => ({ type: 'record', fields: keys.map(key => field(key, { type: 'integer' })) })
+	const A = record('a')
+	const count: Json = { op: 'count', list: 'us', as: 'u' }
+	const FIRST = cmp('eq', { op: 'count', list: 'keys', as: 'k' }, int(0))
+	const keep = { keys: { edit: { add: [{ record: { id: n('id') } }] } } }
+	const base = [noun('id', ID), noun('us', { type: 'list', identity: 'id', fields: [field('id', TEXT)] }, { ...SYSTEM, initial: [{ id: 'a' }] }), noun('keys', { type: 'list', identity: 'id', fields: [field('id', ID)] }, { ...SYSTEM, initial: [] }), flag('h'), ...does('turn', { h: TRUE })]
+	const order = (set: Json, when: Json = FIRST) => does('order', { ...set, ...keep }, { params: ['id'], when })
+	const holder = (type: Json, initial: Json, set: Json) => [...base, noun('rec', type, { ...SYSTEM, initial }), ...order({ rec: set })]
+	const inA = holder(A, { a: '-9' }, { record: { a: n('id') } })
+	const last = [...base, noun('last', { type: 'integer' }, { ...SYSTEM, initial: '-9' }), ...order({ last: n('id') })]
+	const same = (left: unknown, right: unknown) => cmp('eq', left, right)
+	const at5 = noun('weight', { type: 'decimal', scale: 1 }, { ...SYSTEM, initial: '4.0' })
+	const formula = (expression: Json) => formulas(A, ['f', { record: { a: expression } }])
+	const inner = { formula: 'f', follow: ['a'] }
+	const chosen = [...base, noun('last', { type: 'integer' }, { ...SYSTEM, initial: '-9' }), flag('did'), flag('measured'), noun('size', A, { ...SYSTEM, initial: { a: '-1' } }), ...order({ last: n('id'), did: TRUE }, all(FIRST, not(yes(n('did'))))), ...does('measure', { size: { op: 'if', condition: yes(n('h')), then: { record: { a: count } }, else: { record: { a: int(-2) } } }, measured: TRUE }, { when: all(yes(n('did')), yes(n('h'))) })]
+	const rows = { type: 'list', identity: 'id', fields: [field('id', TEXT), field('r', A)] }
+
+	const cases: Readonly<Record<string, readonly [operations: readonly SemanticOperation[], clash: unknown, id: number]>> = {
+		和筆數比: [inA, same(n('rec'), { record: { a: count } }), 1],
+		'寫在右邊': [inA, same({ record: { a: count } }, n('rec')), 1],
+		和讀小數的比: [[...inA, at5, ...does('weigh', { weight: lit('decimal', '6.0') })], same(n('rec'), { record: { a: n('weight') } }), 4],
+		條件裡比: [[...inA, flag('lit'), ...does('light', { lit: TRUE }, { when: same(n('rec'), { record: { a: count } }) })], yes(n('lit')), 1],
+		'由 `if` 選出來的整筆存進去，之後讀欄位': [chosen, all(yes(n('measured')), same(n('last'), { noun: 'size', follow: ['a'] })), 1],
+		巢狀: [holder({ type: 'record', fields: [field('o', A)] }, { o: { a: '-9' } }, { record: { o: { record: { a: n('id') } } } }), same(n('rec'), { record: { o: { record: { a: count } } } }), 1],
+		兩個欄位: [holder(record('a', 'b'), { a: '-9', b: '5' }, { record: { a: n('id'), b: int(5) } }), same(n('rec'), { record: { a: count, b: int(5) } }), 1],
+		清單的一欄: [[...base, noun('ls', rows, { ...SYSTEM, initial: [{ id: 'a', r: { a: '-9' } }] }), ...order({ ls: { edit: { change: { set: { r: { record: { a: n('id') } } } } } } })], { op: 'exists', list: 'ls', as: 'x', holds: same({ field: 'r', of: 'x' }, { record: { a: count } }) }, 1],
+		從公式算出來的整筆讀一個欄位: [[...last, formula(count)], same(n('last'), inner), 1],
+		'從公式算出來的整筆讀一個欄位，是算出來的固定的數': [[...last, formula(cmp('add', int(2000), int(3000)))], same(n('last'), inner), 5000],
+	}
+	it.each(Object.entries(cases))('%s：不能說一直不同', async (_, [operations, clash, id]) => {
+		const space = await at(operations, { never: { kind: 'invariant', assert: not(clash) }, reach: { kind: 'reachability', assert: clash } })
+		expect(space.ask('never')).toMatch(new RegExp(`^fails .*order\\(id=${id}\\):done(?: |$)`, 'u'))
+		expect(space.ask('reach')).toMatch(/^holds/u)
+	})
+
+	it('只試了幾個的參數算過之後、由 `if` 選出來的整筆存進去：和直接存一樣，不能說成立', async () => {
+		const tripled = cmp('mul', n('p'), int(3))
+		const choose = (then: Json, other: Json) => ({ op: 'if', condition: yes(n('h')), then, else: other })
+		const turn = [noun('p', { type: 'integer' }), flag('h'), ...does('turn', { h: TRUE })]
+		const inside = await at([...turn, noun('rec', A, { ...SYSTEM, initial: { a: '0' } }), ...does('put', { rec: choose({ record: { a: tripled } }, { record: { a: int(0) } }) }, { params: ['p'] })], { c: { kind: 'invariant', assert: not(same({ noun: 'rec', follow: ['a'] }, int(3000))) } })
+		expect(inside.ask('c')).toMatch(/^(?:fails|undecided) /u)
+		const straight = await at([...turn, noun('v', { type: 'integer' }, { ...SYSTEM, initial: '0' }), ...does('put', { v: choose(tripled, int(0)) }, { params: ['p'] })], { c: { kind: 'invariant', assert: not(same(n('v'), int(3000))) } })
+		expect(straight.ask('c')).toMatch(/^(?:fails|undecided) /u)
 	})
 })
