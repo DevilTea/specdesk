@@ -264,3 +264,57 @@ describe('永遠不會有的那一個不問（17 §2〔共識：D588、D592〕�
 		expect((await at(spec, gone)).ask()).toMatch(/^(?:fails|undecided)/u)
 	})
 })
+
+describe('`for` 的值和主體（17 §2〔共識：D592〕）', () => {
+	const NUMBER = { type: 'integer' }
+	const life = lamp('carLife', { per: { nounId: 'tmp:car' } })
+	const held = listed('o', TEXT, { initial: [{ id: 'ab' }] })
+	const make = operation('add', [outcome('done', { creates: 'tmp:carLife', ...fresh('car') })])
+	const drive = [flag('gone', false, { per: { nounId: 'tmp:car' } }), ...does('drive', { gone: TRUE }, { params: ['car'] })]
+
+	it('`for` 列的名詞自己就是主體時，每一個值照舊要問', async () => {
+		const space = await at([noun('car', TEXT), life, ...drive, held, make], { every: reach(yes(n('gone'))), listed: reach(yes(n('gone')), { for: ['car'] }) })
+		expect(space.ask('every')).toMatch(/^holds/u)
+		expect(space.ask('listed')).toMatch(/^(?:fails|undecided)/u)
+	})
+
+	it('有 `for` 而一個主體都建立不了：那一組照 D570 (8)，走不到', async () => {
+		const none = await at([flag('off'), noun('q', enumOf('A', 'B')), noun('car', TEXT), life, ...drive, operation('add', [failure('no'), outcome('done', { creates: 'tmp:carLife', ...fresh('car') })]), predicated('condition', 'tmp:never', 'add', 'no', NEVER)], { c: reach(all(yes(n('gone')), cmp('eq', n('q'), letter('A'))), { for: ['q'] }) })
+		expect(none.ask()).toMatch(/^fails/u)
+	})
+
+	it('要試很多個數時，幾步就找得到的反例不會等前面的走完', async () => {
+		const spec = [noun('z', NUMBER), noun('q', NUMBER), number('last', 77), flag('hit'), flag('tied'), ...does('pick', { last: n('z') }, { when: yes(n('hit')), extra: fresh('z') }), noun('other', { type: 'list', fields: [field('x', NUMBER)] }, { ...SYSTEM, initial: Array.from({ length: 12 }, (_, index) => ({ x: String(index + 100) })) }), ...does('lay', { hit: TRUE }, { when: not(yes(n('hit'))) }), ...does('tie', { tied: TRUE }, { when: { op: 'exists', list: 'other', as: 'r', holds: cmp('eq', { field: 'x', of: 'r' }, n('last')) } })]
+		const space = await at(spec, { c: always(any(not(same('last', 'q')), cmp('eq', n('q'), int(77))), { for: ['q'] }) })
+		const found = space.answer('c', { maxTime: 20_000 })
+		expect(found.status).toBe('fails')
+		expect(found.states).toBeLessThan(5_000)
+	})
+})
+
+describe('整數的編號要剛好是某一個數，而那個數被別的名詞占住（17 §1.1〔共識：D556、D590〕）', () => {
+	const last = n('last')
+	const ONE = { op: 'count', list: 'us', as: 'u' }
+	/** `us` 一直只有一筆。`tie` 和主張無關，但是拿 `other` 和 `last` 比，所以還存著的挑不到。 */
+	const spec = (other: number, more: readonly SemanticOperation[] = []) => [noun('z', { type: 'integer' }), number('last', 77), number('other', other), noun('us', { type: 'list', fields: [field('id', TEXT)] }, { ...SYSTEM, initial: [{ id: 'a' }] }), flag('tied'), flag('mark'), ...does('pick', { last: n('z') }, { extra: fresh('z') }), ...does('tie', { tied: TRUE }, { when: same('last', 'other') }), ...does('note', { mark: TRUE }, { when: cmp('eq', last, ONE) }), ...more]
+	const WAYS: Readonly<Record<string, Json>> = {
+		和筆數比: cmp('eq', last, ONE),
+		和小數比: cmp('eq', last, lit('decimal', '1.0')),
+		比大小: all(cmp('gt', last, int(0)), cmp('lt', last, int(2))),
+		加過再比: cmp('eq', cmp('add', last, int(1)), int(2)),
+		寫在條件裡: yes(n('mark')),
+	}
+
+	it.each(Object.entries(WAYS))('%s', async (_, hit) => {
+		const claims = { never: always(not(hit)), reach: reach(hit) }
+		const stays = await at(spec(1), claims)
+		expect(stays.ask('never')).toMatch(/^(?:holds|undecided)/u)
+		expect(stays.ask('reach')).toMatch(/^(?:fails|undecided)/u)
+		// 沒有占住；和一開始占住、改掉之後就挑得到（D590）。
+		for (const free of [spec(50), spec(1, does('wipe', { other: int(50) }))]) {
+			const space = await at(free, claims)
+			expect(space.ask('never')).toMatch(/^fails .*pick\(z=1\)/u)
+			expect(space.ask('reach')).toMatch(/^holds/u)
+		}
+	})
+})

@@ -307,10 +307,10 @@ describe('整數的編號和算出來的數比', () => {
 		const given = await claimSpace(cleanup, [...base, rows('keys', []), ...does('order', { last: n('id'), did: TRUE, keys: { edit: { add: [{ record: { id: n('id') } }] } } }, { params: ['id'], when: not(yes(n('did'))) })], claims)
 		expect(given.ask('never')).toMatch(/^fails .*order\(id=1\):done(?: |$)/u)
 		expect(given.ask('reach')).toMatch(/^holds/u)
-		// 用 `fresh` 挑的：照數字處理，還沒有查完；就是不能說成立。
+		// 用 `fresh` 挑的：照數字處理，試得到剛好一樣的。
 		const picked = await claimSpace(cleanup, [...base, ...does('order', { last: n('id'), did: TRUE }, { when: not(yes(n('did'))), extra: { choices: [{ noun: 'id', fresh: true }] } })], claims)
-		expect(picked.ask('never')).toMatch(/^(?:fails|undecided) /u)
-		expect(picked.ask('reach')).toMatch(/^(?:holds|undecided)/u)
+		expect(picked.ask('never')).toMatch(/^fails /u)
+		expect(picked.ask('reach')).toMatch(/^holds/u)
 	})
 })
 
