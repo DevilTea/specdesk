@@ -93,6 +93,8 @@ export type Values = Readonly<{
 	tried: (noun: string) => boolean
 	/** 算不出有幾個值的文字（17 §1.1〔共識：D564 (4)〕）。`joined` 是和別的地方連在一起，沒有地方讀也算用到。 */
 	uncounted: readonly Readonly<{ place: Place; joined: boolean }>[]
+	/** 有樣式或長度的文字要試規格裡寫出來的每一個字；這些是不認得、裡面可能有字的寫法。 */
+	unclear: readonly string[]
 	/** 這個值合這個名詞的型別。 */
 	fits: (noun: string, value: string) => boolean
 	/** 這個名詞裡放整數編號的地方；沒有的是 undefined。 */
@@ -361,6 +363,8 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 		}
 		return plans.get(root)
 	}
+	/** 找字的時候不認得的寫法。 */
+	const unclear: string[] = []
 	/** 規格裡任何地方寫出來的字，和別的值有限、全部列得出來的文字的每一個值。 */
 	const spokenTexts = (): ReadonlySet<string> => {
 		if (!anywhere) {
@@ -368,7 +372,9 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 				const format = textFormat(world, place.type)
 				return format?.supply === 'runsOut' ? [[format.key, format] as const] : []
 			}))
-			anywhere = new Set([...writtenAnywhere(world, claim, initial), ...[...small.values()].flatMap((format) => {
+			const written = writtenAnywhere(world, claim, initial)
+			unclear.push(...written.unclear)
+			anywhere = new Set([...written.texts, ...[...small.values()].flatMap((format) => {
 				const own = planTexts([format], new Set())?.finite.get(format.key)
 				return own?.complete ? own.values : []
 			})])
@@ -727,7 +733,7 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 			if (!reads.some(item => flows.has(placeKey(item)))) continue
 			const found = linear(comparison)
 			if (found) for (const by of found.terms.values()) against.push(over(minus(found.constant), by), over(found.constant, by))
-			visitThrough(world, comparison.args, comparison.items, comparison.context.given, 'value', node => void (isRecord(node.literal) && against.push(...[numberOf(node.literal.value)].flatMap(item => item ?? []))))
+			visitThrough(world, comparison.args, comparison.items, comparison.context.given, 'value', (node, own) => void (isRecord(node.literal) && against.push(...fixedValues(world, node, own, comparison.context.given).flatMap(item => numberOf(item.value) ?? []))))
 			visitThrough(world, comparison.args, comparison.items, comparison.context.given, 'value', (node) => {
 				const to = referenceOf(world, node, comparison.context.given)
 				if (to?.kind === 'output') against.push(...outputNumbers(to.target))
@@ -764,7 +770,7 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 		return complete && !every.includes(UNKNOWN_VALUE) ? every.flatMap(value => spentKey(world.noun(noun)?.type, value) ?? []) : undefined
 	}
 	const tried: Values['tried'] = noun => group(noun) ? !partial.has(noun) : domain(noun).complete
-	return { tried, uncounted, pool, spentKey, everyKey, apart, soughtPicks, spent, sought, barred, word, clashes, related, fits, domain, group, groups, numbered, written, constant, initial, bounds, linear, settled, unsupported: [...unsupported].sort() }
+	return { tried, uncounted, unclear, pool, spentKey, everyKey, apart, soughtPicks, spent, sought, barred, word, clashes, related, fits, domain, group, groups, numbered, written, constant, initial, bounds, linear, settled, unsupported: [...unsupported].sort() }
 }
 
 const isGiven = (source: Source, place: Place): boolean => source.context.given.has(place.noun) && place.fields.length === 0

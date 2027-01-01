@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { all, any, claimSpace, does, flag, happens, n, not, SYSTEM, TRUE } from './support/state-claim'
-import { cmp, field, int, type Json, lamp, lit, noun, rule, TEXT, yes } from './support/state-model'
+import { cmp, effect, failure, field, int, type Json, lamp, lit, noun, operation, outcome, rule, TEXT, yes } from './support/state-model'
 
 // 有樣式、有長度的文字（17 §1.1、§5.1〔共識：D564 (4)(5)、D579〕；計畫 §3.3）。答案照 17 章手推。
 
@@ -265,6 +265,25 @@ describe('照字面和 `fresh` 挑的一樣（D587 (1)）', () => {
 		const spent = [noun('codes', { type: 'list', identity: 'id', fields: [field('id', TEXT)] }, { ...SYSTEM, initial: [{ id: 'AAA' }, { id: 'zzz' }] })]
 		const spec = [...spent, noun('z', TEXT), noun('q', like('[a-z]+')), noun('last', TEXT, { ...SYSTEM, initial: 'start' }), noun('copy', like('[a-z]+'), { ...SYSTEM, initial: 'start' }), ...does('pick', { last: n('z') }, { extra: fresh('z') }), ...does('move', { copy: n('last') })]
 		expect((await at(spec, { c: reach(same('copy', 'q'), { for: ['q'] }) })).ask()).not.toMatch(/^holds/u)
+	})
+
+	// 值只有 `ab` 的參數或主體一定是 `ab`，`z` 就挑不到它：`q` 是 `ab` 時走不到。規格裡沒有寫出 `ab`，要從型別看出來。
+	const only = { c: reach(all({ op: 'isPresent', args: [n('last')] }, same('last', 'q')), { for: ['q'] }) }
+	it.each([['樣式', 'ab', /^fails$/u], ['樣式', 'ab|cd', /^holds /u], ['enum', 'ab', /^fails$/u]])('參數的值只有幾個（%s %s）', async (name, values, answer) => {
+		const p: Json = name === 'enum' ? { type: 'enum', values: [values] } : like(values)
+		for (const z of [TEXT, like('[a-z]+')]) {
+			const spec = [noun('p', p), noun('z', z), noun('q', z), kept('last', z), ...does('pick', { last: n('z') }, { params: ['p'], extra: fresh('z') })]
+			expect((await at(spec, only)).ask()).toMatch(answer)
+		}
+	})
+
+	it('用掉名字的主體沒有放進來看，也記得用過', async () => {
+		for (const z of [TEXT, like('[a-z]+')]) for (const [values, answer] of [['ab', /^fails$/u], ['ab|cd', /^holds /u]] as const) {
+			const spec = [noun('car', like(values)), lamp('carLife', { per: { nounId: 'tmp:car' } }), flag('made'), noun('z', z), noun('q', z), kept('last', z),
+				operation('add', [failure('there'), outcome('done', { creates: 'tmp:carLife', whenExists: 'there', changes: ['made'] })], ['car']), effect('tmp:addMade', 'add', 'done', { made: TRUE }),
+				...does('pick', { last: n('z') }, { when: yes(n('made')), extra: fresh('z') })]
+			expect((await at(spec, only)).ask()).toMatch(answer)
+		}
 	})
 
 	it.each(Object.entries(types))('%s當參數', async (_, [p]) => {

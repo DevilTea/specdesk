@@ -137,6 +137,7 @@ export function checkClaim(world: ExpressionWorld, claim: RuleClaim, rule: strin
 	// 型別的寫法不同的兩個文字比不出相不相等（D564 (5)）。一碰到就整條沒有查完：比 RFC 寫的保守，不會說錯。
 	const unlike = unlikeTexts(world, facts).map(({ comparison: { context, claim: field }, places }): Reason => ({ code: 'value_unknown', ...context.at, nouns: places.map(placeKey).sort(), detail: UNLIKE_TEXTS, ...field ? { comparison: field } : {} }))
 	if (unlike.length > 0) return undecided(distinctReasons(unlike))
+	if (values.unclear.length > 0) return undecided(values.unclear.map(detail => ({ code: 'construct_not_compared', detail })))
 	if (values.unsupported.length > 0) return undecided(values.unsupported.map(noun => ({ code: 'values_not_covered', noun })))
 	const search = new Search({ world, claim, kind, relevant, facts, evaluator, conditions: conditions!, values }, options)
 	const uncounted = search.uncounted()

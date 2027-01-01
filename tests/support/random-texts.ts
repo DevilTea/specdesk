@@ -49,6 +49,11 @@ export function randomTexts({ pick, chance, n: roll }: Rng, count = 4): TextSpec
 		written.add(text)
 		return { json: cmp('eq', n(at), lit('text', text)), holds: now => readAt(now, at) === text, asks: at === 'q' }
 	}
+	/** 寫死的集合裡的其中一個。 */
+	const among = (at: Where): Test => {
+		const texts = [...new Set(Array.from({ length: 1 + roll(3) }, () => wordFor(formats[at])))]
+		return { json: cmp('contains', { literal: { type: 'set', of: 'text', values: texts } }, n(at)), holds: now => texts.includes(readAt(now, at)), asks: at === 'q' }
+	}
 	/** 多半挑寫法一樣的來比。 */
 	const partner = (at: Where, from: readonly Where[]): Where | undefined => {
 		const alike = from.filter(other => other !== at && formats[other] === formats[at])
@@ -63,7 +68,7 @@ export function randomTexts({ pick, chance, n: roll }: Rng, count = 4): TextSpec
 	const atom = (from: readonly Where[]): Test => {
 		const at = pick(from)
 		const other = partner(at, from)
-		return pick<() => Test>([() => is, () => empty, () => literal(at), () => literal(at), () => inside(at), () => other ? same(at, other) : literal(at), () => other ? same(at, other) : literal(at)])()
+		return pick<() => Test>([() => is, () => empty, () => literal(at), () => among(at), () => inside(at), () => other ? same(at, other) : literal(at), () => other ? same(at, other) : literal(at)])()
 	}
 	const maybe = (test: Test) => chance(0.5) ? test : no(test)
 
