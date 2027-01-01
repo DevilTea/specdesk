@@ -39,6 +39,9 @@ export type Source = Readonly<{ context: Context; items: Item | undefined; value
 /** 整筆 `record` 或整份清單的式子裡，一個欄位的值：原封不動來自哪些地方，和寫死、算出來的式子。`computed` 是有這種式子，或由條件決定用哪一支。 */
 export type Part = Readonly<{ places: readonly Place[]; written: readonly Readonly<{ value: unknown; items: Item | undefined }>[]; computed: boolean }>
 
+/** 一個式子的值從哪裡算出來；`arithmetic` 是加減乘除過的。 */
+export type Parent = Readonly<{ place: Place; arithmetic: boolean }>
+
 export type Facts = Readonly<{
 	comparisons: readonly Comparison[]
 	/** 地方（`placeKey`）→ 存進去的每一個式子。 */
@@ -55,8 +58,8 @@ export type Facts = Readonly<{
 	parts: readonly OperationParts[]
 	/** 一個讀值的節點讀到的地方；`given` 是這次給的。讀不出是哪裡的是空的。 */
 	placesOf: (node: unknown, items: Item | undefined, context: Context) => readonly Place[]
-	/** 一個式子的值由哪些地方的值算出來：`arithmetic` 是加減乘除過的，其他是原封不動。`if` 的條件不算。 */
-	parents: (value: unknown, items: Item | undefined, context: Context) => readonly Readonly<{ place: Place; arithmetic: boolean }>[]
+	/** 一個式子的值由哪些地方的值算出來，可能重複。`if` 的條件不算。 */
+	parents: (value: unknown, items: Item | undefined, context: Context) => readonly Parent[]
 }>
 
 export const COMPARISON_OPS: ReadonlySet<unknown> = new Set(['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'in', 'contains', 'subset'])
@@ -194,9 +197,10 @@ export function factsOf(world: ExpressionWorld, relevant: Pick<Relevant, 'operat
 		if (typeof node.noun === 'string' && context.given.has(node.noun) && node.follow === undefined) return [nounPlace(world, node.noun)]
 		return origins(world, node, items)
 	}
-	const parents = (value: unknown, items: Item | undefined, context: Context, arithmetic = false, seen: readonly string[] = []): readonly Readonly<{ place: Place; arithmetic: boolean }>[] => {
+	/** `known` 是這一題走過的公式：每一個只走一次、重複的地方只留一個，不然一串公式各讀前一個兩次時，每一層多一倍。繞圈的是 B 級的錯，不往下走。 */
+	const parents = (value: unknown, items: Item | undefined, context: Context, arithmetic = false, known = new Map<string, readonly Parent[]>()): readonly Parent[] => {
 		if (!isRecord(value) || isRecord(value.literal)) return []
-		const into = (item: unknown, computed: boolean, inner = items) => parents(item, inner, context, arithmetic || computed, seen)
+		const into = (item: unknown, computed: boolean, inner = items) => parents(item, inner, context, arithmetic || computed, known)
 		if (typeof value.op === 'string') {
 			if (value.op === 'if') return [...into(value.then, false), ...into(value.else, false)]
 			// 筆數有上限，不會自己一直變大。
@@ -206,7 +210,16 @@ export function factsOf(world: ExpressionWorld, relevant: Pick<Relevant, 'operat
 			return args.flatMap(item => into(item, ARITHMETIC_OPS.has(value.op)))
 		}
 		const own = referenceOf(world, value, context.given)
-		if (own?.kind === 'formula' && value.follow === undefined) return seen.includes(own.target) ? [] : parents(bodyOf(world, own.target), undefined, context, arithmetic, [...seen, own.target])
+		if (own?.kind === 'formula' && value.follow === undefined) {
+			const key = `${arithmetic} ${own.target}`
+			let found = known.get(key)
+			if (!found) {
+				known.set(key, [])
+				found = [...new Map(parents(bodyOf(world, own.target), undefined, context, arithmetic, known).map(item => [`${item.arithmetic} ${placeKey(item.place)}`, item])).values()]
+				known.set(key, found)
+			}
+			return found
+		}
 		return placesOf(value, items, context).map(place => ({ place, arithmetic }))
 	}
 	return { comparisons, sources, places, bodies, sourced, columns, outputs: [...outputs.values()].flat(), parts, placesOf, parents }

@@ -15,13 +15,38 @@ import { nounPlace, placeField, type Place } from './terms'
  * 整數算出範圍（`if` 的條件會縮小它），其他有限制的型別只認得原封不動搬過來、寫死的值，和 enum 的值。沒有限制的型別什麼值都合，只要一定有值。算不出值的組合（沒給的值拿去算、除以零）不算不合型別。
  */
 export function alwaysFits(world: ExpressionWorld, part: OutcomePart, noun: string): boolean {
+	let known = answers.get(part)
+	if (!known) answers.set(part, known = new Map())
+	let answer = known.get(noun)
+	if (answer === undefined) {
+		try { answer = judge(world, part, noun) }
+		catch (error) {
+			if (!(error instanceof TooManySteps)) throw error
+			answer = false
+		}
+		known.set(noun, answer)
+	}
+	return answer
+}
+
+const answers = new WeakMap<OutcomePart, Map<string, boolean>>()
+
+/**
+ * 一題最多算幾步。公式一個讀一個、每一個的條件又都縮小最裡面讀到的名詞時，要分開算的情況是公式個數的 2 的次方；超過時是看不出來。
+ * 一題的步數只由寫法決定：算過的公式只在同一題裡共用，不然先問過哪幾題會改變答案。
+ */
+const MAX_STEPS = 20_000
+class TooManySteps extends Error {}
+
+function judge(world: ExpressionWorld, part: OutcomePart, noun: string): boolean {
+	const scope = newScope()
 	const target = world.noun(noun)?.type
 	const effects = part.changes.get(noun) ?? []
 	if (effects.length === 0) return true
 	if (!target) return false
 	if (borrowedRefs(world, noun, effects).size > 0) return false
-	if (target.type !== 'list') return effects.every(({ entry }) => fits(world, target, evaluate(world, entry, NO_SCOPE)))
-	return listFits(world, noun, target, part, effects.map(effect => effect.entry))
+	if (target.type !== 'list') return effects.every(({ entry }) => fits(world, target, evaluate(world, entry, scope)))
+	return listFits(world, noun, target, part, effects.map(effect => effect.entry), scope)
 }
 
 /**
@@ -43,7 +68,7 @@ export function borrowedRefs(world: ExpressionWorld, noun: string, effects: read
 }
 
 /** 清單的欄位各自合型別之外，識別值不能重複，也不能超過筆數。 */
-function listFits(world: ExpressionWorld, noun: string, type: StoredListType, part: OutcomePart, entries: readonly unknown[]): boolean {
+function listFits(world: ExpressionWorld, noun: string, type: StoredListType, part: OutcomePart, entries: readonly unknown[], outside: Scope): boolean {
 	const changes = entries.map(listChange)
 	const fresh = new Set((part.outcome.choices ?? []).filter(choice => choice.fresh).map(choice => choice.noun))
 	const added: string[] = []
@@ -52,14 +77,14 @@ function listFits(world: ExpressionWorld, noun: string, type: StoredListType, pa
 		if (!change) return false
 		const { set } = change.change ?? { set: {} }
 		if (type.identity !== undefined && Object.hasOwn(set, type.identity)) return false
-		const scope: Scope = { ...NO_SCOPE, item: nounPlace(world, noun) }
+		const scope: Scope = { ...outside, item: nounPlace(world, noun) }
 		if (!Object.entries(set).every(([id, value]) => fieldFits(world, type.fields, id, change.change?.where === undefined ? evaluate(world, value, scope) : evaluate(world, value, narrowed(world, change.change.where, true, scope))))) return false
 		// 別的欄位的 `onlyIf` 看著改到的欄位時，那個欄位該不該有值跟著變。
 		if (type.fields.some(field => Object.keys(field.type.onlyIf ?? {}).some(id => Object.hasOwn(set, id)))) return false
 		for (const item of change.add) {
 			if (!isRecord(item) || !isRecord(item.record) || type.maxItems !== undefined) return false
 			const { record } = item
-			if (!type.fields.every(field => fieldFits(world, type.fields, field.id, Object.hasOwn(record, field.id) ? evaluate(world, record[field.id], NO_SCOPE) : ABSENT))) return false
+			if (!type.fields.every(field => fieldFits(world, type.fields, field.id, Object.hasOwn(record, field.id) ? evaluate(world, record[field.id], outside) : ABSENT))) return false
 			if (type.identity === undefined) continue
 			const identity = record[type.identity]
 			// 只認得直接寫 `fresh` 挑的那一個，而且一個只能用一次。
@@ -92,9 +117,14 @@ const ABSENT: Value = { absent: true, any: [] }
 const OTHER: Value = { absent: true, any: [{ kind: 'other' }] }
 const SOMETHING: Value = { absent: false, any: [{ kind: 'other' }] }
 
+/** 一題裡算過的公式，照條件縮小成什麼樣子分開記，和走了幾步。繞圈（B 級）的不記，答案和從哪裡走進來有關。 */
+type Work = { readonly values: Map<string, Value>; cut: number; steps: number }
 /** `item` 是正在改的那一筆；`known` 是 `if` 的條件已經縮小過的讀法（寫成 JSON）。`seen` 是走過的公式。 */
-type Scope = Readonly<{ item?: Place | undefined; known: ReadonlyMap<string, Value>; seen: readonly string[] }>
-const NO_SCOPE: Scope = { known: new Map(), seen: [] }
+type Scope = Readonly<{ item?: Place | undefined; known: ReadonlyMap<string, Value>; seen: readonly string[]; work: Work }>
+const newScope = (): Scope => ({ known: new Map(), seen: [], work: { values: new Map(), cut: 0, steps: 0 } })
+const step = ({ work }: Scope): void => {
+	if (++work.steps > MAX_STEPS) throw new TooManySteps()
+}
 
 /** 有值就一定合的型別。 */
 function unrestricted(type: StoredFieldType | StoredNounType): boolean {
@@ -136,6 +166,7 @@ const anyOf = (type: StoredFieldType | StoredNounType | undefined): Value => {
 }
 
 function evaluate(world: ExpressionWorld, node: unknown, scope: Scope): Value {
+	step(scope)
 	if (!isRecord(node)) return OTHER
 	const known = scope.known.get(JSON.stringify(node))
 	if (known) return known
@@ -155,7 +186,7 @@ function evaluate(world: ExpressionWorld, node: unknown, scope: Scope): Value {
 		case 'if': return either([evaluate(world, node.then, narrowed(world, node.condition, true, scope)), evaluate(world, node.else, narrowed(world, node.condition, false, scope))])
 		case 'coalesce': {
 			const values = all()
-			return { absent: values.every(value => value.absent), any: values.flatMap(value => value.any) }
+			return { absent: values.every(value => value.absent), any: merged(values.flatMap(value => value.any)) }
 		}
 		case 'add': return arithmetic(all(), (left, right) => ({ min: plus(left.min, right.min), max: plus(left.max, right.max) }))
 		case 'sub': return arithmetic(all(), (left, right) => ({ min: plus(left.min, negative(right.max)), max: plus(left.max, negative(right.min)) }))
@@ -189,36 +220,81 @@ function hull({ any }: Value): Bounds | undefined {
 	return { min: ranges.map(range => range.min).reduce(least), max: ranges.map(range => range.max).reduce(greatest) }
 }
 
-const either = (values: readonly Value[]): Value => ({ absent: values.some(value => value.absent), any: values.flatMap(value => value.any) })
+const either = (values: readonly Value[]): Value => ({ absent: values.some(value => value.absent), any: merged(values.flatMap(value => value.any)) })
+
+/**
+ * 重複的可能併成一個，不然一串公式各讀前一個兩次時，個數每一層多一倍。合不合型別和範圍都和沒有併的時候一樣：整數只看最小和最大的，`record` 一格一格看。
+ */
+function merged(values: readonly Present[]): readonly Present[] {
+	if (values.length < 2) return values
+	const found = new Map<string, Present>()
+	for (const value of values) {
+		const key = value.kind === 'type' ? `type ${shape(value.type)}` : value.kind === 'literal' ? `literal ${JSON.stringify(value.value)}` : value.kind
+		const same = found.get(key)
+		found.set(key, same === undefined ? value : both(same, value))
+	}
+	return [...found.values()]
+}
+
+function both(left: Present, right: Present): Present {
+	if (left.kind === 'integer' && right.kind === 'integer') return { kind: 'integer', min: least(left.min, right.min), max: greatest(left.max, right.max) }
+	if (left.kind !== 'record' || right.kind !== 'record') return left
+	return { kind: 'record', fields: Object.fromEntries([...new Set([...Object.keys(left.fields), ...Object.keys(right.fields)])].map(id => [id, either([left.fields[id] ?? ABSENT, right.fields[id] ?? ABSENT])])) }
+}
 
 function literal(value: Readonly<Record<string, unknown>>): Value {
 	if (value.type === 'integer' && typeof value.value === 'string' && /^-?\d+$/.test(value.value)) return { absent: false, any: [{ kind: 'integer', min: BigInt(value.value), max: BigInt(value.value) }] }
 	return { absent: false, any: [{ kind: 'literal', value: value.value }] }
 }
 
-/** 算過的公式，照條件縮小成什麼樣子分開記。繞圈（B 級）的不記，答案和從哪裡走進來有關。 */
-type Known = { readonly values: Map<string, Value>; cut: number }
-const formulas = new WeakMap<ExpressionWorld, Known>()
-const written = new WeakMap<ReadonlyMap<string, Value>, string>()
+/** 一個公式（連同它讀到的公式和 Predicate）裡寫到的讀法，寫成 `known` 的鍵。 */
+const readings = new WeakMap<ExpressionWorld, Map<string, ReadonlySet<string>>>()
+function readingsOf(world: ExpressionWorld, id: string): ReadonlySet<string> {
+	let cache = readings.get(world)
+	if (!cache) readings.set(world, cache = new Map())
+	const known = cache.get(id)
+	if (known) return known
+	const found = new Set<string>()
+	const visited = new Set<string>()
+	const follow = (target: unknown): void => {
+		if (typeof target !== 'string' || visited.has(target)) return
+		visited.add(target)
+		const element = world.definition(target)?.element
+		visit(element?.formula?.expression)
+		visit(element?.predicate?.predicate)
+	}
+	const visit = (node: unknown): void => {
+		if (Array.isArray(node)) return node.forEach(visit)
+		if (!isRecord(node)) return
+		if (typeof node.noun === 'string' || typeof node.field === 'string') found.add(JSON.stringify(node))
+		if (typeof node.noun === 'string') follow(definitionGraph(world).computed(node.noun)?.target)
+		follow(node.formula)
+		follow(node.predicate)
+		Object.values(node).forEach(visit)
+	}
+	follow(id)
+	cache.set(id, found)
+	return found
+}
 
 function formula(world: ExpressionWorld, id: string, scope: Scope): Value {
 	const definition = world.definition(id)
 	if (!definition?.element.formula) return OTHER
-	let cache = formulas.get(world)
-	if (!cache) formulas.set(world, cache = { values: new Map(), cut: 0 })
+	const { work } = scope
 	if (scope.seen.includes(id)) {
-		cache.cut++
+		work.cut++
 		return OTHER
 	}
-	let narrow = written.get(scope.known)
-	if (narrow === undefined) written.set(scope.known, narrow = JSON.stringify([...scope.known].sort(([left], [right]) => left < right ? -1 : 1), (_, value: unknown) => typeof value === 'bigint' ? `${value}n` : value))
-	const key = `${id} ${narrow}`
-	const found = cache.values.get(key)
+	// 條件縮小了公式讀不到的名詞時，算出來的一樣，不用分開算。
+	const readable = readingsOf(world, id)
+	const known = new Map([...scope.known].filter(([node]) => readable.has(node)).sort(([left], [right]) => left < right ? -1 : 1))
+	const key = `${id} ${JSON.stringify([...known], (_, value: unknown) => typeof value === 'bigint' ? `${value}n` : value)}`
+	const found = work.values.get(key)
 	if (found) return found
-	const before = cache.cut
+	const before = work.cut
 	// 公式讀到的名詞和外面的是同一個值，條件縮小過的照樣算；讀不到外面那一筆。
-	const value = evaluate(world, definition.element.formula.expression, { ...scope, item: undefined, seen: [...scope.seen, id] })
-	if (cache.cut === before) cache.values.set(key, value)
+	const value = evaluate(world, definition.element.formula.expression, { ...scope, known, item: undefined, seen: [...scope.seen, id] })
+	if (work.cut === before) work.values.set(key, value)
 	return value
 }
 
@@ -237,6 +313,7 @@ function along(world: ExpressionWorld, start: Place, follow: unknown): Value {
 
 /** 條件成立（或不成立）時，直接讀到的整數的範圍，和一定有值的讀法。看不懂的條件不縮小。 */
 function narrowed(world: ExpressionWorld, condition: unknown, holds: boolean, scope: Scope): Scope {
+	step(scope)
 	if (!isRecord(condition)) return scope
 	const args = Array.isArray(condition.args) ? condition.args : []
 	if (typeof condition.predicate === 'string') {

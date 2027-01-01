@@ -33,6 +33,8 @@ export type Coverage = Readonly<{
 
 /** 一個比較最多搭配幾次。 */
 const MOST = 40_000
+/** 一個式子把讀到的定義都展開，最多幾個節點。一串公式各讀前一個兩次時，展開後每一層多一倍；超過的當成看不懂，只會多說沒有查完。 */
+const MOST_NODES = 20_000
 
 type Slot = Readonly<{ name: string; place: Place | undefined; given: boolean; from?: Readonly<{ noun: string; operation: string | undefined }>; counted?: string; written?: readonly unknown[] }>
 
@@ -51,6 +53,7 @@ export function coverageOf(world: ExpressionWorld, facts: Facts, values: Values,
 		const slots = new Map<string, Slot>()
 		const holes: Record<string, HoleType> = {}
 		let failed = false
+		let nodes = 0
 		const slot = (key: string, type: unknown, rest: Omit<Slot, 'name'>): unknown => {
 			let known = slots.get(key)
 			if (!known) {
@@ -66,6 +69,8 @@ export function coverageOf(world: ExpressionWorld, facts: Facts, values: Values,
 		const change = (node: unknown, own: Item | undefined, seen: readonly string[]): unknown => {
 			if (Array.isArray(node)) return node.map(item => change(item, own, seen))
 			if (!isRecord(node) || isRecord(node.literal) || Object.hasOwn(node, 'absent')) return node
+			if (++nodes > MOST_NODES) failed = true
+			if (failed) return node
 			if (typeof node.with === 'string') {
 				const place: Place = { noun: node.with, fields: [], type: world.noun(node.with)?.type }
 				return slot(`with/${node.with}/${String(node.operation)}`, typeOf(place.type), { place, given: true, from: { noun: node.with, operation: node.operation as string | undefined } })
@@ -221,10 +226,15 @@ export function coverageOf(world: ExpressionWorld, facts: Facts, values: Values,
 
 	// ---- 當成不知道 ----
 	const bodies = new Map<string, Patched | undefined>()
-	const mask = (value: unknown, items: Item | undefined, context: Context, seen: readonly string[]): unknown => {
-		if (Array.isArray(value)) return value.map(item => mask(item, items, context, seen))
+	/** `seen` 是走進來的定義，`work` 是展開了幾個節點：超過的 Predicate 整個當成不知道。 */
+	const mask = (value: unknown, items: Item | undefined, context: Context, seen: readonly string[], work = { nodes: 0 }): unknown => {
+		if (Array.isArray(value)) return value.map(item => mask(item, items, context, seen, work))
 		if (!isRecord(value) || isRecord(value.literal) || Object.hasOwn(value, 'state')) return value
-		if (typeof value.predicate === 'string') return seen.includes(value.predicate) ? value : mask(bodyOf(world, value.predicate), undefined, context, [...seen, value.predicate])
+		work.nodes++
+		if (typeof value.predicate === 'string') {
+			if (seen.includes(value.predicate)) return value
+			return work.nodes > MOST_NODES ? truthHole('unknown') : mask(bodyOf(world, value.predicate), undefined, context, [...seen, value.predicate], work)
+		}
 		if (COMPARISON_OPS.has(value.op) && Array.isArray(value.args)) {
 			const comparison: Comparison = { op: String(value.op), args: value.op === 'in' ? value.args.flat() as readonly unknown[] : value.args, items, scopes: [], context }
 			if (partial.reads(comparison).length > 0) {
@@ -234,9 +244,9 @@ export function coverageOf(world: ExpressionWorld, facts: Facts, values: Values,
 		}
 		// 由 Predicate 算出的名詞，編譯時會換成原本的定義：先換成遮過的。
 		const to = typeof value.noun === 'string' ? referenceOf(world, value, context.given) : undefined
-		if (to?.kind === 'predicate' && !seen.includes(to.target)) return asValue(mask(bodyOf(world, to.target), undefined, context, [...seen, to.target]))
+		if (to?.kind === 'predicate' && !seen.includes(to.target)) return asValue(work.nodes > MOST_NODES ? truthHole('unknown') : mask(bodyOf(world, to.target), undefined, context, [...seen, to.target], work))
 		const listed = readsList(value)
-		return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, mask(item, listed && key !== 'list' && key !== 'limit' ? enter(world, value, items) : items, context, seen)]))
+		return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, mask(item, listed && key !== 'list' && key !== 'limit' ? enter(world, value, items) : items, context, seen, work)]))
 	}
 	/** 同一個名字在不同操作裡是不是參數，看這次給了什麼。 */
 	const contextOf = (view: View): Context => ({
