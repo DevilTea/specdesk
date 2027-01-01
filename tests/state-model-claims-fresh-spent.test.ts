@@ -158,6 +158,11 @@ describe('要看到用完過才能說成立（17 §5.1）', () => {
 		expect((await at(spec(9), claims)).ask()).toMatch(/^undecided .*fresh_not_exhausted\(take done room .*acc\)/u)
 	})
 
+	it('主體由操作建立：放滿才剛好用完的不算，下一個會不會挑不到看不到', async () => {
+		const spec = (most: number) => [noun('acc', TEXT), lamp('member', { per: { nounId: 'tmp:acc' } }), operation('join', [failure('there'), outcome('done', { creates: 'tmp:member', whenExists: 'there' })], ['acc']), noun('room', within(1, most)), flag('has', false, ACCOUNT), noun('mine', { ...within(1, most), optional: true }, { ...ACCOUNT, initial: null }), ...does('take', { mine: n('room'), has: TRUE }, { params: ['acc'], when: not(yes(n('has'))), extra: fresh('room') })]
+		for (const most of [2, 3, 4]) expect((await at(spec(most), { c: back(yes(n('has'))) })).ask(), String(most)).toMatch(/^undecided .*(?:fresh_not_exhausted|choice_impossible)\(take done room/u)
+	})
+
 	it('主體由操作建立、又沒有因為放滿被擋下來時，不用看', async () => {
 		const CAR = { per: { lifecycleId: 'tmp:car' } }
 		const spec = (most: number, rooms: number) => [lamp('car'), number('made', 0), noun('room', within(1, rooms)), flag('has', false, CAR), noun('mine', { ...within(1, rooms), optional: true }, { ...CAR, initial: null }), operation('make', [failure('full'), outcome('done', { creates: 'tmp:car', changes: ['made'] })]), effect('tmp:makeEffect', 'make', 'done', { made: plus('made', 1) }), predicated('condition', 'tmp:makeCheck', 'make', 'full', cmp('lt', n('made'), int(most))), ...does('take', { mine: n('room'), has: TRUE }, { when: not(yes(n('has'))), extra: fresh('room') })]
@@ -222,6 +227,11 @@ describe('永遠不會有的那一個不問（17 §2〔共識：D588、D592〕�
 	it.each(KINDS)('%s：一開始就存著，要兩個數差很多才清得掉', async (name, type, held, start) => {
 		const spec = [...car(type, not(cmp('eq', n('car'), value(type, held)))), ...create('car'), noun('q', NUMBER), noun('r', NUMBER), noun('other', type, { ...SYSTEM, initial: held }), ...does('wipe', { other: value(type, start) }, { params: ['q', 'r'], when: cmp('gt', cmp('sub', n('q'), n('r')), int(17)) }), flag('tied'), ...does('tie', { tied: TRUE }, { params: ['car'], when: same('car', 'other') })]
 		expect((await at(spec, gone)).ask()).toMatch(name === '文字' ? /^holds/u : /^(?:fails|undecided)/u)
+	})
+
+	it('有關的名詞每個人一份：全部的人都清掉之後才建立得了的那一台走不到，不能說成立', async () => {
+		const spec = [...car(NUMBER, cmp('neq', n('car'), int(5))), noun('who', enumOf('A', 'B')), noun('kept', NUMBER, { per: { nounId: 'tmp:who' }, initial: '5' }), ...does('wipe', { kept: int(0) }, { params: ['who'] }), flag('tied'), ...does('tie', { tied: TRUE }, { params: ['car', 'who'], when: same('car', 'kept') }), ...create('car')]
+		expect((await at(spec, gone)).ask()).toMatch(/^(?:fails|undecided)/u)
 	})
 
 	it('因為筆數上限才挑不到的，沒有查完', async () => {
