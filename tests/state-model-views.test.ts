@@ -235,6 +235,33 @@ describe('Impact 和 digest', () => {
 		expect(await affectedBy({ type: { ...INTEGER, max: '8' } })).toEqual(['tmp:direct', 'tmp:reads', 'tmp:through'])
 	})
 
+	it('沒有直接讀到、但是會影響主張的，另外標間接；和主張無關的不列', async () => {
+		const space = await claimsWorkspace(cleanup, [
+			FEATURE, noun('a', INTEGER, { initial: '0', per: 'system' }), noun('limit', INTEGER, { initial: '2', per: 'system' }), noun('b', INTEGER, { initial: '0', per: 'system' }),
+			operation('add', [failure('full'), outcome('done', { changes: ['a'] })]), effect('tmp:set', 'add', 'done', { a: cmp('add', { noun: 'a' }, int(1)) }),
+			rule('tmp:check', { expression: { predicates: { room: { predicate: cmp('lt', { noun: 'a' }, { noun: 'limit' }) } } }, anchors: [{ operationId: 'add', kind: 'condition', outcome: 'full', predicate: 'room' }] }),
+			operation('bump', [outcome('done', { changes: ['b'] })]), effect('tmp:setB', 'bump', 'done', { b: int(0) }),
+			rule('tmp:c', { expression: { claims: { c: { kind: 'invariant', assert: cmp('lte', { noun: 'a' }, int(2)) } } } }),
+		])
+		const claimAfter = async (kind: string, alias: string, change: (before: Json) => Json) => {
+			const id = space.ids[alias]!
+			const base = await stateIndex(space)
+			const original = await read(space, id)
+			await update(space, kind, id, change(original))
+			const found = computeImpact(await stateIndex(space), [id], PRODUCT_IMPACT_POLICY, new Set(), base).find(item => item.id === space.ids['tmp:c'])
+			await update(space, kind, id, original)
+			return found && [found.indirect ?? false, [...new Set(found.via.map(via => via.relation))]]
+		}
+		const indirect = [true, ['claim.indirect']]
+		expect(await claimAfter('operation', 'tmp:add', before => ({ ...before, outcomes: [...before.outcomes as Json[], failure('other')] }))).toEqual(indirect)
+		expect(await claimAfter('operation', 'tmp:add', before => ({ ...before, title: '別的名稱' }))).toBeUndefined()
+		expect(await claimAfter('noun', 'tmp:limit', before => ({ ...before, initial: '3' }))).toEqual(indirect)
+		expect(await claimAfter('rule', 'tmp:set', before => ({ ...before, expression: { effects: [{ ...(before.expression as { effects: Json[] }).effects[0], set: { a: cmp('add', { noun: 'a' }, int(2)) } }] } }))).toEqual(indirect)
+		expect(await claimAfter('rule', 'tmp:set', before => ({ ...before, statement: '別的說明' }))).toBeUndefined()
+		expect(await claimAfter('operation', 'tmp:bump', before => ({ ...before, outcomes: [...before.outcomes as Json[], failure('other')] }))).toBeUndefined()
+		expect((await claimAfter('noun', 'tmp:a', before => ({ ...before, initial: '1' })))?.[0]).toBe(false)
+	})
+
 	it('主張寫的操作改了，持有主張的 Rule 受影響', async () => {
 		const space = await claimsWorkspace(cleanup, [FEATURE, operation('go', [outcome('done')]), rule('tmp:c', { expression: { claims: { a: { kind: 'reachability', assert: { happens: { operationId: 'go' } } } } } })])
 		const index = await stateIndex(space)

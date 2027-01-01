@@ -4,11 +4,13 @@ import { UNKNOWN_VALUE } from 'bedrock/expression'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { DerivedIndex } from '../src/platform/derived-index/index'
+import { buildHandoffContext } from '../src/platform/handoff/context'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { setCheckLimits } from '../src/platform/semantic/check-limits'
 import type { ClaimPath, ClaimResultView, Named, NounValue, ShownValue } from '../src/platform/semantic/claim-evidence'
 import { claimResultView } from '../src/platform/semantic/claim-evidence'
 import { ruleClaims } from '../src/platform/semantic/claim-format'
+import { computeCoverage } from '../src/platform/semantic/coverage'
 import { claimInSlice, claimWorld } from '../src/platform/semantic/claim-job'
 import { claimGate } from '../src/platform/semantic/claim-plan'
 import { ruleClaimResults, type ClaimCheckView } from '../src/platform/semantic/claim-results'
@@ -18,6 +20,7 @@ import { answerStateClaim, askedClaim, type StateClaimAnswer } from '../src/plat
 import { constructsUsed } from '../src/platform/semantic/state-model/constructs'
 import { relevantTo } from '../src/platform/semantic/state-model/relevant'
 import { checkedStateModelViews } from '../src/platform/semantic/state-model-views'
+import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { useSlicedClaims } from './support/expressions'
 import { does, flag, n, number, plus, TRUE } from './support/state-claim'
 import { claimsWorkspace, cmp, effect, failure, FEATURE, int, type Json, lamp, noun, operation, outcome, rule, stateIndex, type StateSpace, TEXT } from './support/state-model'
@@ -177,4 +180,40 @@ it('認不得的限定照樣列出來，不問的主體寫出名字（E4）', as
 	expect([found.level, found.limits?.map(item => [item.kind, item.noun?.key, keys(item.nouns)]), found.excluded?.map(given)]).toEqual(['bounded', [['later', 'a', undefined], ['names_apart', undefined, ['a', 'acc']]], ['acc="ab"']])
 	const unsure = claimResultView(world, claim!, { rows: new Map(), states: 0, status: 'undecided', reasons: [{ code: 'budget', detail: 'cpu' }], possible: { start: { exists: new Map(), nouns: new Map([[space.ids['tmp:a']!, UNKNOWN_VALUE]]), lifecycles: new Map(), others: new Map(), picked: [], happened: undefined }, steps: [], asked: { names: new Map(), given: new Map() } } }, new Map())
 	expect([unsure.reasons, lines(unsure.possiblePath!)]).toEqual([[{ code: 'budget', detail: 'cpu' }], ['start a=null?']])
+})
+
+describe('覆蓋和交接', () => {
+	// (E5) 覆蓋：每一條主張是一個目標，標結論和層級；沒有查完、前提碰不到、不成立的都不算有覆蓋（§9.3）。
+	// (E6) 交接：會被範圍裡的操作影響的主張列參照，附結論、限定和原因（§9.4）。
+	const claims: Json = {
+		proved: atMost('a', 2), fails: atMost('a', 1), other: atMost('b', 0),
+		empty: { kind: 'absence', after: cmp('gt', n('a'), int(7)), never: cmp('gt', n('a'), int(9)) },
+	}
+	const spec = [...capped, number('b', 0), ...does('bump', { b: int(0) })]
+	const openedWith = async () => {
+		compared()
+		const space = await workspace(spec, claims)
+		return { space, index: await stateIndex(space) }
+	}
+
+	it('成立而且前提碰得到的才算有覆蓋，標層級；不改變 Rule 的覆蓋（E5）', async () => {
+		const { space, index } = await openedWith()
+		const report = await computeCoverage(index)
+		const row = report.rows.find(item => item.nodeId === space.ids['tmp:claims'])!
+		expect([...row.claims!].sort((a, b) => a.key < b.key ? -1 : 1).map(({ key, conclusion, level, vacuous, covered }) => [key, conclusion, level, vacuous, covered])).toEqual([
+			['empty', 'holds', 'proved', 'premise', false], ['fails', 'fails', undefined, undefined, false], ['other', 'holds', 'proved', undefined, true], ['proved', 'holds', 'proved', undefined, true],
+		])
+		expect(row.status).toBe('gap')
+		expect(report.summary.claims).toEqual({ targets: 4, covered: 2, proved: 2, bounded: 0, unchecked: 0 })
+		// 還沒有開放時沒有這個欄位。
+		const closed = await computeCoverage(await stateIndex({ ...space, claims: undefined } as never))
+		expect([closed.summary.claims, closed.rows.some(item => 'claims' in item)]).toEqual([undefined, false])
+	})
+
+	it('只列相關的主張，不論寫在哪一條 Rule，不帶走法（E6）', async () => {
+		const { space, index } = await openedWith()
+		const context = await buildHandoffContext({ index, policy: PRODUCT_IMPACT_POLICY, source: { branch: 'main' }, scope: space.ids['tmp:addEffect']!, gitCommit: 'c', threads: async () => [] })
+		expect(context.affectedClaims?.map(item => [item.key, item.rule, item.operations, item.conclusion]).sort()).toEqual(['empty', 'fails', 'proved'].map(key => [key, space.ids['tmp:claims'], [space.ids['tmp:add']], key === 'fails' ? 'fails' : 'holds']))
+		expect(context.affectedClaims!.every(item => !('path' in item))).toBe(true)
+	})
 })

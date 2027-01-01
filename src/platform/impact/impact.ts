@@ -32,6 +32,8 @@ export type ImpactVia = Readonly<{
 	path: string
 	/** `referrer`：受影響的一方引用了被改的節點；`target`：被改的節點用兩個方向都算的關係引用了受影響的一方（`governedBy`）。 */
 	direction: 'referrer' | 'target'
+	/** 沒有引用、也沒有沿依賴讀到，只是會影響結論（17 §9.3：主張走狀態時會影響它的操作、名詞和 Lifecycle）；畫面預設收起來。 */
+	indirect?: true
 	/** 引用只在 base 裡（這次被拿掉，或持有它的節點整個不見了）：`file`、`path` 是 base 裡的位置。 */
 	removed?: true
 }>
@@ -51,6 +53,8 @@ export type AffectedNode = Readonly<{
 	changed: boolean
 	/** 例子列（W-03f，21 §5〔共識：D357〕）：持有它的 Scenario；Impact 以列為單位，列出受影響的列和它的 Scenario。 */
 	holder?: string
+	/** 每一筆原因都是間接的（{@link ImpactVia.indirect}）。 */
+	indirect?: true
 	via: readonly ImpactVia[]
 }>
 
@@ -109,7 +113,7 @@ export function computeImpact(head: DerivedIndex, sources: Iterable<string>, pol
 		// 已經因為同一個被改的資源直接受影響的一方，不再另外列遞移的理由。
 		const entry = affected.get(node.id)
 		if (entry?.via.some(via => via.changed === extra.changed && (via.relation !== extra.relation || via.path === extra.path))) continue
-		add(node, { changed: extra.changed, relation: extra.relation, category: 'structural', file: extra.file, path: extra.path, direction: 'referrer' })
+		add(node, { changed: extra.changed, relation: extra.relation, category: 'structural', file: extra.file, path: extra.path, direction: 'referrer', ...(extra.indirect ? { indirect: true as const } : {}) })
 	}
 	return [...affected.values()]
 		.map(({ node, via }) => Object.freeze({
@@ -120,6 +124,7 @@ export function computeImpact(head: DerivedIndex, sources: Iterable<string>, pol
 			deleted: node.deleted,
 			changed: changed.has(node.id),
 			...(node.holder === undefined ? {} : { holder: node.holder }),
+			...(via.every(item => item.indirect) ? { indirect: true as const } : {}),
 			via: via.sort((a, b) => compareCodeUnits(a.changed, b.changed) || compareCodeUnits(a.file, b.file) || compareCodeUnits(a.path, b.path)),
 		}))
 		.sort((a, b) => compareCodeUnits(a.file, b.file) || compareCodeUnits(a.id, b.id))

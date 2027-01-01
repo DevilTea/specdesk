@@ -4,10 +4,11 @@ import { activeClaimLimit } from './check-limits'
 import { specErrors } from './claim-errors'
 import { claimResultView, type ClaimResultView } from './claim-evidence'
 import type { RuleClaim } from './claim-format'
-import { withoutResult, type ClaimGate } from './claim-plan'
+import { onlyClaims, withoutResult, type ClaimGate } from './claim-plan'
 import { runClaim } from './claim-runner'
 import { indexWorld } from './index-contributors'
 import { readStateClaim, stateClaimsOf } from './state-claim'
+import { relevantTo } from './state-model/relevant'
 import { stateSubject } from './state-claim-findings'
 
 /**
@@ -22,6 +23,70 @@ export type ClaimCheckView =
 	| Readonly<{ checked: false; state?: 'running' | 'queued' | 'unavailable'; result?: ClaimResultView }>
 
 export const NOT_CHECKED: ClaimCheckView = Object.freeze({ checked: false })
+
+/** 一條主張和它檢查到哪裡，不含走法和全文。 */
+export type ClaimSummary = Readonly<{ id: string; key: string; title?: string; checked: boolean; state?: 'running' | 'queued' | 'unavailable' }> & Partial<Pick<ClaimResultView, 'conclusion' | 'level' | 'vacuous' | 'limits' | 'reasons'>>
+/** 覆蓋的一個目標（17 §9.3〔推得：D492 (1)、D563〕）：只有成立、而且前提碰得到的算有覆蓋。 */
+export type ClaimTarget = Omit<ClaimSummary, 'limits' | 'reasons'> & Readonly<{ covered: boolean }>
+/** 一份交接會影響到的主張（17 §9.4）：參照，附結論、每一項限定和沒有查完的原因。`operations` 是經由範圍裡的哪幾個操作。 */
+export type AffectedClaim = ClaimSummary & Readonly<{ rule: string; operations: readonly string[] }>
+
+function conclusionOf({ id, key, title }: RuleClaim, view: ClaimCheckView): Omit<ClaimSummary, 'limits' | 'reasons'> {
+	const { conclusion, level, vacuous } = view.result ?? {}
+	return {
+		id,
+		key,
+		...(title ? { title } : {}),
+		checked: view.checked,
+		...(!view.checked && view.state ? { state: view.state } : {}),
+		...(conclusion ? { conclusion } : {}),
+		...(level ? { level } : {}),
+		...(vacuous ? { vacuous } : {}),
+	}
+}
+function summaryOf(claim: RuleClaim, view: ClaimCheckView): ClaimSummary {
+	const { limits, reasons } = view.result ?? {}
+	return { ...conclusionOf(claim, view), ...(limits ? { limits } : {}), ...(reasons ? { reasons } : {}) }
+}
+
+/** 一條 Rule 的每一條主張各是一個覆蓋的目標；沒有開放時是空的。 */
+export async function claimTargets(index: DerivedIndex, ruleId: string, gate: ClaimGate): Promise<readonly ClaimTarget[]> {
+	const results = await ruleClaimResults(index, ruleId, gate)
+	if (results.size === 0) return []
+	const world = indexWorld(index)
+	return stateClaimsOf(world, world.rule(ruleId)!).map((claim) => {
+		const target = conclusionOf(claim, results.get(claim.id)!)
+		return { ...target, covered: target.checked && target.conclusion === 'holds' && target.vacuous === undefined }
+	})
+}
+
+/** 會被這幾個操作影響的主張（17 §6「哪些算相關」），不論寫在哪一條 Rule；沒有開放時是空的。 */
+export async function claimsAffectedBy(index: DerivedIndex, operations: ReadonlySet<string>, gate: ClaimGate): Promise<readonly AffectedClaim[]> {
+	const world = indexWorld(index)
+	const found: AffectedClaim[] = []
+	for (const rule of operations.size === 0 ? [] : world.rules()) {
+		if (world.ruleDeleted(rule.id)) continue
+		const related = stateClaimsOf(world, rule).flatMap((claim) => {
+			const through = [...operationsOf(claim)].filter(id => operations.has(id)).sort()
+			return through.length > 0 ? [{ claim, through }] : []
+		})
+		if (related.length === 0) continue
+		const wanted = new Set(related.map(item => item.claim.id))
+		const results = await ruleClaimResults(index, rule.id, onlyClaims(gate, subject => subject.kind === 'stateClaim' && wanted.has(subject.claim)))
+		for (const { claim, through } of related) found.push({ rule: rule.id, ...summaryOf(claim, results.get(claim.id)!), operations: through })
+	}
+	return found
+
+	function operationsOf(claim: RuleClaim): Iterable<string> {
+		try {
+			return relevantTo(world, claim).operations.keys()
+		}
+		catch {
+			// 繞過服務的內容可能錯到走不了；那一條主張自己會報。
+			return []
+		}
+	}
+}
 
 /** 一條 Rule 的每一條主張現在的結果，依主張的 ID；`gate` 決定等不等，沒有結果的記在裡面。沒有開放時是空的。 */
 export async function ruleClaimResults(index: DerivedIndex, ruleId: string, gate: ClaimGate): Promise<ReadonlyMap<string, ClaimCheckView>> {
