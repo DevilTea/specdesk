@@ -1067,6 +1067,7 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
           <SpecClaims
             :claims="view.claims"
             :link-to="props.linkTo"
+            :reading="reading"
           />
         </SpecSection>
         <!-- Rule：效果把名詞改成什麼（D463） -->
