@@ -4,6 +4,7 @@ import type { DerivedIndex, ValidationDiagnostic, WorkspaceIndexConfig } from '.
 import { SnapshotReadError } from '../../platform/derived-index/snapshot'
 import { checkedNow, compareForMerge, type MergeValidation } from '../../platform/derived-index/merge-check'
 import { changeSetOwner } from './claim-owners'
+import { ruleClaims } from '../../platform/semantic/claim-format'
 import { claimGate, claimMark, type ClaimGate, type OpenClaim, type SeenClaim } from '../../platform/semantic/claim-plan'
 import { claimMayDiffer, claimsSettled, releaseClaims, requestClaims } from '../../platform/semantic/claim-runner'
 import { preExistingIn } from '../../platform/derived-index/new-contradictions'
@@ -166,7 +167,7 @@ export type OpenCheckView = Readonly<{
 	node: string
 	path: string
 	target?: string
-	/** `definition`：公式、Predicate 或性質；`anchor`：在 `assume` 下抽樣的 invariant 錨點；`effect`：兩個 `effect` 的比對；`effectValues`：`effect` 會不會讀到沒給的值（D498 (1)）；`effectResult`：操作後的值合不合型別（D519）；`choice`：結果自己挑的值有沒有挑不到（D524）；`outcomeSelection`：有沒有輸入選得到一個操作的每個結果（D531）；`invariant`：`effect` 之後的 invariant。 */
+	/** `definition`：公式、Predicate 或性質；`anchor`：在 `assume` 下抽樣的 invariant 錨點；`effect`：兩個 `effect` 的比對；`effectValues`：`effect` 會不會讀到沒給的值（D498 (1)）；`effectResult`：操作後的值合不合型別（D519）；`choice`：結果自己挑的值有沒有挑不到（D524）；`outcomeSelection`：有沒有輸入選得到一個操作的每個結果（D531）；`invariant`：`effect` 之後的 invariant；`stateClaim`：狀態模型的主張（17 §2）。 */
 	claim: 'definition' | 'anchor' | 'effect' | 'effectValues' | 'effectResult' | 'choice' | 'outcomeSelection' | 'invariant' | 'stateClaim'
 	/** `running` 還在算、`queued` 排隊中、`unavailable` 算過沒有結果（檢查的 worker 中途死掉）。 */
 	state: 'running' | 'queued' | 'unavailable'
@@ -513,10 +514,11 @@ async function checksView(index: DerivedIndex, { open, done, skipped, baseOpen =
 	}
 }
 
-/** 公式、Predicate 和性質的位置換成 key 檢視的名稱（D353：寫入的回應一律用名稱位置）。 */
+/** 公式、Predicate、性質和狀態模型的主張的位置換成 key 檢視的名稱（D353：寫入的回應一律用名稱位置）。 */
 function atKey(claim: OpenClaim): OpenClaim {
-	if (claim.subject.kind !== 'definition') return claim
-	const key = claim.world.definition(claim.subject.id)?.element.key ?? claim.world.property(claim.subject.id)?.element.key
+	const { subject } = claim
+	if (subject.kind !== 'definition' && subject.kind !== 'stateClaim') return claim
+	const key = subject.kind === 'stateClaim' ? ruleClaims(claim.world.rule(subject.rule)?.data.expression).find(item => item.id === subject.claim)?.key : claim.world.definition(subject.id)?.element.key ?? claim.world.property(subject.id)?.element.key
 	return key === undefined ? claim : { ...claim, path: [...claim.path.split('/').slice(0, 3), key].join('/') }
 }
 
@@ -535,7 +537,8 @@ export async function writtenChecks(before: DerivedIndex, after: DerivedIndex, w
 	const gate = claimGate('now')
 	await claimDiagnostics(after, gate)
 	// 沒有鍵（沒有裝執行的地方）又不是超過上限的，看不出有沒有影響到：算進來，不能因為不知道就說一個都沒有。
-	const affected = ({ key, ...claim }: SeenClaim) => written.has(claim.node) || (key === undefined ? claim.skipped !== true : !known.has(claimMark({ ...claim, key })))
+	// 狀態模型的主張讀整份規格，改什麼都要重算：只列寫到的 Rule 自己的（17 §9.4〔共識：D593〕）。
+	const affected = ({ key, ...claim }: SeenClaim) => written.has(claim.node) || (claim.subject.kind !== 'stateClaim' && (key === undefined ? claim.skipped !== true : !known.has(claimMark({ ...claim, key }))))
 	const seen = gate.seen.filter(affected)
 	const open = gate.open.filter(affected)
 	const placeOf = (claim: OpenClaim) => JSON.stringify([claim.node, claim.path, claim.target ?? null])

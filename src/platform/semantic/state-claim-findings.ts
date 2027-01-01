@@ -1,8 +1,10 @@
 import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import type { DerivedIndex, ValidationContext, ValidationDiagnostic } from '../derived-index/index'
 import { breather } from './breather'
+import { claimNames, claimReason, type ClaimReason, type OutOfRangeView } from './claim-evidence'
 import type { RuleClaim } from './claim-format'
 import { specErrors, type SpecErrors } from './claim-errors'
+import { activeClaimLimit } from './check-limits'
 import { claimLimitText, withoutResult, type ClaimGate } from './claim-plan'
 import { runClaim } from './claim-runner'
 import { exampleColumnTarget, examplesOf } from './examples'
@@ -11,7 +13,6 @@ import type { ExpressionWorld } from './expression-world'
 import { indexWorld } from './index-contributors'
 import { lifecycleName } from './noun-state-check'
 import { readStateClaim, stateClaimsOf, type StateClaimAnswer, type StateClaimSubject } from './state-claim'
-import type { Reason } from './state-model/reasons'
 
 /**
  * 狀態模型的主張的診斷（17 §5.4、§9.2〔共識：D501、D560、D563〕，計畫 4a (3)），分級照那兩張表：
@@ -28,15 +29,13 @@ import type { Reason } from './state-model/reasons'
  *
  * - **只有主張牽連到才報**，所以沒有 `claims` 的規格一筆都不多（D560 (5)）。操作和名詞的提醒同一個地方只報一筆，列出牽連到它的主張（`claims`）；主張還沒有結果時先不算它。
  * - `operation.exists_unhandled` 看走到了沒有（原因裡有 `exists_unhandled`）：條件可能已經擋掉重複的，只看寫法分不出來。其他幾種看主張牽連到哪些（`state-claim.ts` 的 `ClaimGaps`）。
- * - 主張怎麼不成立、只在什麼範圍裡成立，這裡還不寫（計畫 4a (3) 的下一個 PR）。
+ * - 主張怎麼不成立、只在什麼範圍裡成立，寫在讀取的結果裡（`claim-evidence.ts`），診斷只帶原因。
  * - 只看幾個資源的驗證（`focused`）不問：索引只有一部分的規格，走狀態要看整份（`claim-slice.ts`）。
  */
 export const CLAIM_COUNTEREXAMPLE = 'claim.counterexample'
 export const CLAIM_OUT_OF_RANGE = 'claim.out_of_range_reached'
 export const CLAIM_CHECK_INCOMPLETE = 'claim.check_incomplete'
 
-/** 沒有查完的原因（17 §5.6）：代碼和位置（ID）。規格的錯寫的是哪個資源或元素，和它的錯誤碼。 */
-export type ClaimReason = Omit<Reason, 'code'> & Readonly<{ code: string; node?: string; errors?: readonly string[] }>
 /** 一條主張：在哪條 Rule，和它的元素 ID。 */
 export type NamedClaim = Readonly<{ rule: string; claim: string }>
 
@@ -70,7 +69,7 @@ async function collect(index: DerivedIndex, context: ValidationContext): Promise
 		if (!answer) continue
 		const base = { level: 'advisory' as const, file: rule.file, node: rule.id, path: claim.path }
 		if (answer === 'skipped') {
-			all.push({ ...base, kind: 'checkIncomplete', code: CLAIM_CHECK_INCOMPLETE, message: `${claimLimitText()}, so this claim was not checked (17 §5.6).` })
+			all.push({ ...base, kind: 'checkIncomplete', code: CLAIM_CHECK_INCOMPLETE, message: `${claimLimitText()}, so this claim was not checked (17 §5.6).`, reasons: [{ code: 'over_claim_limit', limit: activeClaimLimit() }] })
 			continue
 		}
 		all.push(...ownFindings(world, answer, errors.of(rule.id, claim.id)).map(item => ({ ...base, ...item })))
@@ -78,6 +77,8 @@ async function collect(index: DerivedIndex, context: ValidationContext): Promise
 			const key = JSON.stringify([item.code, item.node, item.path, item.target])
 			const merged = reminders.get(key) ?? { item, claims: [] }
 			merged.claims.push({ rule: rule.id, claim })
+			// 先看到的那一條主張沒有給走法時，用後面的。
+			if (!merged.item.reached?.path && item.reached?.path) merged.item = item
 			reminders.set(key, merged)
 		}
 	}
@@ -98,7 +99,7 @@ type Found = Readonly<{ kind: DiagnosticKind; code: string; message: string; rea
 function ownFindings(world: ExpressionWorld, answer: StateClaimAnswer, errors: ReadonlyMap<string, readonly ValidationDiagnostic[]>): readonly Found[] {
 	if (answer.status === 'fails') return [{ kind: 'knownContradiction', code: CLAIM_COUNTEREXAMPLE, message: answer.vacuous === 'subject' ? 'This claim does not hold: what it is about is never created, so it is never reached (17 §2, §5.4).' : 'This claim does not hold: the specification lets it be broken from the start (17 §5.4).' }]
 	if (answer.status === 'undecided') {
-		const reasons = answer.reasons.map(reason => reasonWith(reason, errors))
+		const reasons = answer.reasons.map(reason => claimReason(reason, errors))
 		return [{ kind: 'checkIncomplete', code: CLAIM_CHECK_INCOMPLETE, message: `Checking this claim did not finish: ${reasons.map(reason => reasonText(world, reason)).join('; ')} (17 §5.6).`, reasons }]
 	}
 	switch (answer.vacuous) {
@@ -107,14 +108,6 @@ function ownFindings(world: ExpressionWorld, answer: StateClaimAnswer, errors: R
 		case 'premise': return [{ kind: 'unfinished', code: 'claim.vacuous', message: `This claim checks nothing: its condition is never met${answer.limits.length > 0 ? ' within the range that was tried' : ''} (17 §2).` }]
 		case 'unsure': return [{ kind: 'checkIncomplete', code: 'claim.vacuous', message: 'This claim may check nothing: whether its condition is ever met is not certain (17 §2).' }]
 	}
-}
-
-/** `spec_invalid` 換成錯在哪裡和錯誤碼；其他照原樣。 */
-function reasonWith(reason: Reason, errors: ReadonlyMap<string, readonly ValidationDiagnostic[]>): ClaimReason {
-	const node = reason.noun ?? reason.rule
-	if (reason.code !== 'spec_invalid' || node === undefined) return reason
-	const codes = [...new Set((errors.get(node) ?? []).map(item => item.code))].sort()
-	return { code: reason.code, node, ...(codes.length > 0 ? { errors: codes } : {}) }
 }
 
 function reasonText(world: ExpressionWorld, { code, operation, outcome, noun, nouns = [], lifecycle, lifecycles = [], node, errors = [], detail }: ClaimReason): string {
@@ -131,7 +124,7 @@ function reasonText(world: ExpressionWorld, { code, operation, outcome, noun, no
 
 type Asked = Readonly<{ rule: string; claim: RuleClaim }>
 /** 主張以外的地方的一筆；`about` 是訊息的前半，後面接牽連到的主張。 */
-type Reminder = Readonly<{ kind: DiagnosticKind; code: string; node: string; path: string; target?: string; about: string }>
+type Reminder = Readonly<{ kind: DiagnosticKind; code: string; node: string; path: string; target?: string; about: string; reached?: OutOfRangeView }>
 
 /** 一條主張牽連到的提醒。 */
 function remindersOf(world: ExpressionWorld, answer: StateClaimAnswer): readonly Reminder[] {
@@ -154,9 +147,10 @@ function remindersOf(world: ExpressionWorld, answer: StateClaimAnswer): readonly
 			const at = operation === undefined || outcome === undefined ? undefined : outcomeAt(operation, outcome)
 			return at ? [{ kind: 'unfinished', code: 'operation.exists_unhandled', node: operation!, path: `${at.path}/creates`, about: `The subject that ${at.outcome.key} creates may already exist, and the outcome does not say what happens then. Add whenExists with the failure outcome to return (17 §1.2).` }] : []
 		}),
-		...(answer.outOfRange ?? []).flatMap(({ operation, outcome, noun }): Reminder[] => {
+		...(answer.outOfRange ?? []).flatMap((item): Reminder[] => {
+			const { operation, outcome, noun } = item
 			const at = outcomeAt(operation, outcome)
-			return at ? [{ kind: 'knownContradiction', code: CLAIM_OUT_OF_RANGE, node: operation, path: at.path, target: noun, about: `From the start, the specification can reach a call where ${at.outcome.key} gives ${name(noun)} a value that its type does not allow. Check the effect and the conditions of the operation first (17 §5.4).` }] : []
+			return at ? [{ kind: 'knownContradiction', code: CLAIM_OUT_OF_RANGE, node: operation, path: at.path, target: noun, about: `From the start, the specification can reach a call where ${at.outcome.key} gives ${name(noun)} a value that its type does not allow. Check the effect and the conditions of the operation first (17 §5.4).`, reached: claimNames(world).outOfRange(item) }] : []
 		}),
 	]
 }
@@ -168,14 +162,15 @@ function shownClaims(claims: readonly Asked[]): string {
 	return `the claim${claims.length === 1 ? '' : 's'} ${names.join(', ')}${claims.length > MAX_SHOWN ? ` and ${claims.length - MAX_SHOWN} more` : ''}`
 }
 
-/** 沒有列出來的 {@link CLAIM_OUT_OF_RANGE}，和說過同一件事的既有的診斷。 */
+/** 沒有列出來的 {@link CLAIM_OUT_OF_RANGE}，和說過同一件事的既有的診斷（已經附上走法的那一份）。 */
 export type CoveredRange = Readonly<{ item: ValidationDiagnostic; by: readonly ValidationDiagnostic[] }>
 
 /**
  * 拿掉已經有既有的診斷說過的 {@link CLAIM_OUT_OF_RANGE}（17 §9.2）：同一個結果和名詞已經有 `effect.result_out_of_range` 或 `example.effect_out_of_range`。例子列的診斷不寫是哪一個結果，只有一個結果用
  * `effect` 改那個名詞時才認得出來；認不出來就兩筆都留。
+ * 走法附在留下來的那幾筆上：`replaced` 是原本的那一筆換成哪一筆，在 `content` 裡的要呼叫端自己換。
  */
-export function withoutRepeatedRange(index: DerivedIndex, claims: readonly ValidationDiagnostic[], content: readonly ValidationDiagnostic[]): Readonly<{ kept: readonly ValidationDiagnostic[]; repeated: readonly CoveredRange[] }> {
+export function withoutRepeatedRange(index: DerivedIndex, claims: readonly ValidationDiagnostic[], content: readonly ValidationDiagnostic[]): Readonly<{ kept: readonly ValidationDiagnostic[]; repeated: readonly CoveredRange[]; replaced: ReadonlyMap<ValidationDiagnostic, ValidationDiagnostic> }> {
 	const world = indexWorld(index)
 	const place = (node: string | undefined, path: string, noun: string | undefined) => JSON.stringify([node, path, noun])
 	const said = new Map<string, ValidationDiagnostic[]>()
@@ -190,10 +185,13 @@ export function withoutRepeatedRange(index: DerivedIndex, claims: readonly Valid
 		const changing = (world.operation(example.operation)?.outcomes ?? []).flatMap((outcome, at) => outcome.changes?.includes(target) ? [at] : [])
 		if (changing.length === 1) say(place(example.operation, `/outcomes/${changing[0]}`, target), item)
 	}
+	const replaced = new Map<ValidationDiagnostic, ValidationDiagnostic>()
 	const repeated = claims.flatMap((item): CoveredRange[] => {
 		const by = item.code === CLAIM_OUT_OF_RANGE ? said.get(place(item.node, item.path, item.target)) : undefined
-		return by ? [{ item, by }] : []
+		if (!by) return []
+		for (const one of by) if (item.reached && !replaced.has(one)) replaced.set(one, { ...one, reached: item.reached })
+		return [{ item, by: by.map(one => replaced.get(one) ?? one) }]
 	})
 	const dropped = new Set(repeated.map(({ item }) => item))
-	return { kept: claims.filter(item => !dropped.has(item)), repeated }
+	return { kept: claims.filter(item => !dropped.has(item)).map(item => replaced.get(item) ?? item), repeated, replaced }
 }

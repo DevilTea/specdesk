@@ -15,6 +15,7 @@ import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { claimContentDigest } from '../src/platform/semantic/claim-format'
 import { answerStateClaim, askedClaim, stoppedStateClaim, type StateClaimAnswer, type StateClaimQuestion } from '../src/platform/semantic/state-claim'
 import { constructsUsed } from '../src/platform/semantic/state-model/constructs'
+import type { Trace } from '../src/platform/semantic/state-model/check-claim'
 import { relevantTo } from '../src/platform/semantic/state-model/relevant'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { useSlicedClaims } from './support/expressions'
@@ -46,6 +47,15 @@ function answered(world: ReturnType<typeof claimWorld>, question: StateClaimQues
 	const claim = askedClaim(question)
 	return answerStateClaim(world, question, { maxTime: 20_000, compared: new Set(constructsUsed(world, relevantTo(world, claim), claim, question.rule).keys()) })
 }
+
+/** 一步就走到不合型別的走法：最後一步之後沒有狀態。 */
+function wentOut(world: ReturnType<typeof claimWorld>): Trace {
+	const [made] = world.operations()
+	const start = { exists: new Map(), nouns: new Map([[world.nouns()[0]!.id, '0']]), lifecycles: new Map(), others: new Map(), picked: [], happened: undefined }
+	return { start, steps: [{ label: { kind: 'call', operation: made!.id, outcome: made!.outcomes[0]!.id, params: new Map(), picked: new Map() } }], asked: { names: new Map(), given: new Map() } } as unknown as Trace
+}
+/** 診斷附的走法：起點的值和幾步。 */
+const went = ({ reached }: ValidationDiagnostic) => reached && `${reached.operation.key}/${reached.outcome.key}/${reached.noun.key}: ${String(reached.path?.start.values?.[0]?.value)} +${reached.path?.steps.length}`
 
 const invariant = (assert: Json): Json => ({ kind: 'invariant', assert })
 const workspace = (spec: readonly SemanticOperation[], claims?: Json) => claimsWorkspace(cleanup, [FEATURE, ...spec, rule('tmp:claims', claims ? { expression: { claims } } : {})])
@@ -80,7 +90,7 @@ describe('會報和不會報（F1）', () => {
 		const spec = [number('a', 0), operation('add', [outcome('done', { changes: ['a'] })])]
 		expect(await findings(spec, { c: atMost('a', 2) })).toEqual(['claim.check_incomplete claims /expression/claims/c effect_missing'])
 		setCheckLimits({ lifecycleWork: 4_000_000, proofCases: 4096, claims: 0 })
-		expect(await findings(capped, { c: atMost('a', 2) })).toEqual(['claim.check_incomplete claims /expression/claims/c'])
+		expect(await findings(capped, { c: atMost('a', 2) })).toEqual(['claim.check_incomplete claims /expression/claims/c over_claim_limit'])
 	})
 
 	it('規格有錯時，原因寫錯在哪裡和錯誤碼', async () => {
@@ -139,6 +149,7 @@ describe('會報和不會報（F1）', () => {
 
 	describe('claim.out_of_range_reached（走狀態的那一邊還不會給，這裡用給的）', () => {
 		const stock = (min?: string) => [noun('stock', { type: 'integer', ...(min === undefined ? {} : { min }) }, { initial: '0', per: 'system' }), ...does('sell', { stock: cmp('sub', n('stock'), int(1)) })]
+		const WENT = 'sell/done/stock: 0 +1'
 		async function reached(spec: readonly SemanticOperation[], given: boolean) {
 			const space = await workspace(spec, { c: atMost('stock', 2), d: atMost('stock', 3) })
 			const index = await stateIndex(space)
@@ -147,18 +158,26 @@ describe('會報和不會報（F1）', () => {
 				const own = claimWorld(structuredClone(job))
 				const answer = answered(own, job.subject)
 				const made = own.operations()[0]!
-				return structuredClone({ ...answer, ...(given ? { outOfRange: [{ operation: made.id, outcome: made.outcomes[0]!.id, noun: own.nouns()[0]!.id }] } : {}) })
+				return structuredClone({ ...answer, ...(given ? { outOfRange: [{ operation: made.id, outcome: made.outcomes[0]!.id, noun: own.nouns()[0]!.id, trace: wentOut(own) }] } : {}) })
 			})
-			return (await validateDerivedIndex(index)).filter(item => item.code.endsWith('out_of_range_reached') || item.code.endsWith('result_out_of_range')).map(item => [item.code, item.kind, item.path, item.target === space.ids['tmp:stock'], item.claims?.length])
+			return (await validateDerivedIndex(index)).filter(item => item.code.endsWith('out_of_range_reached') || item.code.endsWith('_out_of_range')).map(item => [item.code, item.kind, item.path, item.target === space.ids['tmp:stock'], item.claims?.length, went(item)])
 		}
 
 		it('有就報一筆，沒有就不報', async () => {
-			expect(await reached(stock(), true)).toEqual([['claim.out_of_range_reached', 'knownContradiction', '/outcomes/0', true, 2]])
+			expect(await reached(stock(), true)).toEqual([['claim.out_of_range_reached', 'knownContradiction', '/outcomes/0', true, 2, WENT]])
 			expect(await reached(stock(), false)).toEqual([])
 		})
 
-		it('同一個結果和名詞已經有既有的診斷時只留那一筆', async () => {
-			expect(await reached(stock('0'), true)).toEqual([['effect.result_out_of_range', 'knownContradiction', '/outcomes/0', true, undefined]])
+		it('例子列說過的也附上走法，不改到共用的那一份', async () => {
+			const scenario = { op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: 'S', given: [], when: ['做 {{ref:sell}}'], then: ['完成'], demonstrates: ['tmp:sellEffect'], examples: { inputs: ['stock'], expects: [{ outcome: true }, { after: 'stock' }], rows: [{ title: '賣', source: 'requirement', values: { stock: '0' }, expect: { outcome: 'done', 'after.stock': '0' } }] } } } as unknown as SemanticOperation
+			const codes = async (given: boolean) => (await reached([...stock('0'), scenario], given)).map(item => [item[0], item.at(-1)]).sort()
+			expect(await codes(true)).toEqual([['effect.result_out_of_range', WENT], ['example.effect_out_of_range', WENT]])
+			expect(await codes(false)).toEqual([['effect.result_out_of_range', undefined], ['example.effect_out_of_range', undefined]])
+		})
+
+		it('同一個結果和名詞已經有既有的診斷時只留那一筆，走法附在上面', async () => {
+			expect(await reached(stock('0'), true)).toEqual([['effect.result_out_of_range', 'knownContradiction', '/outcomes/0', true, undefined, WENT]])
+			expect(await reached(stock('0'), false)).toEqual([['effect.result_out_of_range', 'knownContradiction', '/outcomes/0', true, undefined, undefined]])
 		})
 	})
 
@@ -262,7 +281,7 @@ describe('新造成的（F3）', () => {
 				const made = own.operations()[0]!
 				const state = states[side][JSON.stringify(job.subject.content).includes('"value":"2"') ? 0 : 1]!
 				if (state === 'none') return new Promise(() => {})
-				return { ...(state === 'cpu' ? stoppedStateClaim('cpu') : { rows: new Map(), states: 1, status: 'holds', limits: [] }), ...(reached.includes(side) && state === 'holds' ? { outOfRange: [{ operation: made.id, outcome: made.outcomes[0]!.id, noun: own.nouns()[0]!.id }] } : {}) }
+				return { ...(state === 'cpu' ? stoppedStateClaim('cpu') : { rows: new Map(), states: 1, status: 'holds', limits: [] }), ...(reached.includes(side) && state === 'holds' ? { outOfRange: [{ operation: made.id, outcome: made.outcomes[0]!.id, noun: own.nouns()[0]!.id, trace: wentOut(own) }] } : {}) }
 			})
 			for (const index of [base, result]) {
 				const gate = claimGate('now')
@@ -274,11 +293,12 @@ describe('新造成的（F3）', () => {
 			const replays = (await compareForMerge(own, await checkedNow(base))).open.filter(item => item.subject.kind !== 'stateClaim')
 			await claimsSettled(await requestClaims('replays', replays), DONE)
 			const merge = await compareForMerge(own, await checkedNow(base))
-			return { blocks: merge.contradictions.map(item => item.code), listed: merge.diagnostics.map(item => item.code).filter(code => code.includes('out_of_range')).sort(), open: merge.open.filter(item => item.subject.kind === 'stateClaim').length, waivable: knownContradictionsIn(own.diagnostics).map(item => item.code).filter(code => code.startsWith('claim.')) }
+			return { blocks: merge.contradictions.map(item => item.code), listed: merge.diagnostics.map(item => item.code).filter(code => code.includes('out_of_range')).sort(), shown: merge.diagnostics.filter(item => item.code.includes('out_of_range')).every(item => went(item) === WENT), open: merge.open.filter(item => item.subject.kind === 'stateClaim').length, waivable: knownContradictionsIn(own.diagnostics).map(item => item.code).filter(code => code.startsWith('claim.')) }
 		}
 		const BOTH = ['holds', 'holds'] as const
 		const REACHED = 'claim.out_of_range_reached'
 		const ALONE = 'effect.result_out_of_range'
+		const WENT = 'add/done/a: 0 +1'
 		it('有一條確定是新造成的就是，不管別條有沒有查完（D594 (2)）', async () => {
 			expect(await ranged({ base: ['cpu', 'holds'], result: BOTH })).toMatchObject({ blocks: [REACHED], open: 0 })
 			expect(await ranged({ base: ['none', 'holds'], result: BOTH })).toMatchObject({ blocks: [REACHED], open: 0 })
@@ -287,7 +307,7 @@ describe('新造成的（F3）', () => {
 			expect(await ranged({ base: ['cpu', 'cpu'], result: BOTH }, { added: true })).toMatchObject({ blocks: [REACHED], open: 0 })
 		})
 		it('既有的那一筆是本來就有的，走得到是新造成的：兩筆都留，走得到的擋（D594 (4)）', async () => {
-			expect(await ranged({ base: BOTH, result: BOTH }, { max: '9' })).toEqual({ blocks: [REACHED], listed: [REACHED, ALONE], open: 0, waivable: [REACHED] })
+			expect(await ranged({ base: BOTH, result: BOTH }, { max: '9' })).toEqual({ blocks: [REACHED], listed: [REACHED, ALONE], shown: true, open: 0, waivable: [REACHED] })
 			// 那裡也走得到，或分不出來：只留既有的。
 			expect(await ranged({ base: BOTH, result: BOTH }, { max: '9', reached: ['base', 'result'] })).toMatchObject({ blocks: [], listed: [ALONE], open: 0 })
 			expect(await ranged({ base: ['cpu', 'cpu'], result: BOTH }, { max: '9' })).toMatchObject({ blocks: [], listed: [ALONE], open: 0 })

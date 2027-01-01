@@ -24,6 +24,7 @@ import { choiceRules } from './operation-choices'
 import { operationAnchoredRules, operationTestDependencies, operationUnderTest, type OperationLookup } from './operation-under-test'
 import { lifecycleTriggers } from './operation-lifecycle'
 import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD } from './schema'
+import { relevantTo } from './state-model/relevant'
 
 /**
  * 公式和 Predicate 的遞移 Impact（W-03d；21 §5「值的語意改變沿依賴遞移」〔共識：D330〕〔推得：D330、D359〕，D147）。
@@ -42,7 +43,8 @@ import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD } from './schema'
  *   組合（ID、`when`）和 guard（不含 `key`、`title`、理由，11 §2〔推得：D147、D330〕、設計第三版 §4.2）；定義出現、消失，或實際的刪除狀態改變（Feature 軟刪除、復原時，它底下 Rule 的定義也算）。只改 `key`、`title`、statement 是說明文字，不在這裡：
  *   那照 D147 只讓直接引用的一方受影響（`impact.ts` 的反向查詢，包括引用這個資源裡的內嵌元素的一方）。
  * - **主張**（17 §9.3〔共識：D563〕）：和性質一樣是終點，依賴條件讀的名詞、定義和 Lifecycle，`happens` 的操作，`for` 和 `with` 的名詞；讀到的名詞（遞移）改了 `per`、`initial`、
- *   `outside` 時也受影響。這三個欄位不是名詞的值，不會讓別的引用方遞移受影響。「哪些算相關」（17 §6：會改到那些名詞的操作）是 4a (3)，現在只有直接讀到的和沿定義的。
+ *   `outside` 時也受影響。這三個欄位不是名詞的值，不會讓別的引用方遞移受影響。沒有直接讀到、但是走狀態時會影響它的（17 §6「哪些算相關」：操作和錨在上面的 Rule、名詞、Lifecycle）
+ *   relation 是 {@link CLAIM_INDIRECT_RELATION}，標 `indirect`；head 和 base 各算一次，拿掉的也看得到。
  * - **例子列**（W-03f；21 §5「依賴圖」〔推得：D330、D359〕、「以例子列為單位」〔共識：D357〕）：一列依賴它的 Scenario 例子表的欄的來源：輸入欄的名詞、預期欄的
  *   公式、Predicate，以及輸出所在的決策表（決策表的值包括輸出的型別）；`eventPath` 經過有 guard 的條件事件時，那條 condition Rule 的決策表〔推得：D330、D357〕；
  *   這一列給齊了全部輸入的決策表（D380 的不可能的組合的檢查讀它們，〔推得：D330、D357、D380〕）；`eventPath` 的 Lifecycle 和狀態欄的 Lifecycle（列的位置、
@@ -91,7 +93,10 @@ export const ANCHOR_DEPENDENCY_RELATION = 'anchors.dependency'
 /** 範例資料的名詞沿 ref、`set.of` 被波及（D330、D333、D467）。 */
 export const FIXTURE_DEPENDENCY_RELATION = 'fixture.dependency'
 
-export type ExpressionDependent = Readonly<{ affected: string; file: string; path: string; changed: string; relation: string; unit?: Readonly<{ id: string; kind: string; holder: string }> }>
+/** 主張走狀態時會影響它、但沒有直接讀到的（17 §9.3〔共識：D563〕）。 */
+export const CLAIM_INDIRECT_RELATION = 'claim.indirect'
+
+export type ExpressionDependent = Readonly<{ affected: string; file: string; path: string; changed: string; relation: string; indirect?: true; unit?: Readonly<{ id: string; kind: string; holder: string }> }>
 
 function sha256(value: unknown): string {
 	return createHash('sha256').update(canonicalJsonStringify(value ?? null)).digest('hex')
@@ -351,6 +356,7 @@ export function expressionDependents(head: DerivedIndex, base: DerivedIndex | un
 			queue.push([dependent, source])
 		}
 	}
+	const indirectChange = claimIndirectChanges(head, headWorld, base, baseWorld, changedBy, ruleSources, sources)
 	const result: ExpressionDependent[] = [...rows()]
 	// 持有錨點的 Rule（D383）：Predicate 或它的依賴值的語意改變；`assume` 引用的名詞、定義也算（D368，見檔頭）。head 和 base 的錨點都看（Predicate 刪除時錨點不在 head 的範圍裡）。
 	const seenAnchors = new Set<string>()
@@ -377,6 +383,10 @@ export function expressionDependents(head: DerivedIndex, base: DerivedIndex | un
 	for (const { rule, claim } of claims) {
 		const source = claimDependencies(headWorld, claim).map(id => changedBy(id) ?? changedState(headWorld, baseWorld, sources, id)).find(item => item !== undefined)
 		if (source !== undefined && rule.file) result.push({ affected: rule.id, file: rule.file, path: claim.path, changed: source, relation: EXPRESSION_DEPENDENCY_RELATION })
+		else if (rule.file) {
+			const through = indirectChange(rule.id, claim)
+			if (through !== undefined && through !== rule.id) result.push({ affected: rule.id, file: rule.file, path: claim.path, changed: through, relation: CLAIM_INDIRECT_RELATION, indirect: true })
+		}
 	}
 	// 錨在操作上的 Rule（見檔頭「操作」）：操作的值改變或被波及。
 	for (const [operation, anchored] of operationAnchoredNodes(head)) {
@@ -616,6 +626,55 @@ function conclusionDependents(head: DerivedIndex, world: ExpressionWorld, base: 
 		}
 	}
 	return result
+}
+
+/**
+ * 一條主張走狀態時會影響它、但沒有直接讀到的東西裡改了的那一個（見檔頭「主張」）：相關的名詞（值或狀態模型的欄位）、Lifecycle（行為、`per` 或錨在它上面的 Rule），操作和錨在它上面的 Rule、它們讀的定義。
+ */
+function claimIndirectChanges(head: DerivedIndex, world: ExpressionWorld, base: DerivedIndex | undefined, baseWorld: ExpressionWorld | undefined, changedBy: (id: string) => string | undefined, ruleSources: ReadonlyMap<string, string>, sources: ReadonlySet<string>): (rule: string, claim: RuleClaim) => string | undefined {
+	const first = <T>(items: Iterable<T>, of: (item: T) => string | undefined): string | undefined => {
+		for (const item of items) {
+			const found = of(item)
+			if (found !== undefined) return found
+		}
+		return undefined
+	}
+	const memo = (compute: (id: string) => string | undefined) => {
+		const known = new Map<string, string | undefined>()
+		return (id: string) => {
+			if (!known.has(id)) known.set(id, compute(id))
+			return known.get(id)
+		}
+	}
+	const worlds = baseWorld ? [world, baseWorld] : [world]
+	const ruleChange = (rule: string, part: (data: JsonObject | undefined) => string): string | undefined => {
+		const source = ruleSources.get(rule)
+		return source !== undefined && (!baseWorld || world.ruleDeleted(rule) !== baseWorld.ruleDeleted(rule) || part(world.rule(rule)?.data) !== part(baseWorld.rule(rule)?.data)) ? source : undefined
+	}
+	const operationChange = memo(id => changedBy(id) ?? first(worlds, (side) => {
+		const { rules, predicates, tables, effects } = operationTestDependencies(side, id)
+		return first(rules, rule => ruleChange(rule, data => operationPart(data, id))) ?? first([...predicates, ...tables, ...effects.flatMap(effect => referencedValues(side, effectReferences(effect)))], changedBy)
+	}))
+	const onLifecycle = (data: JsonObject | undefined, id: string) => data ? anchorsOf(data).filter(anchor => !isNounAnchor(anchor) && !isOperationAnchor(anchor) && anchor.lifecycleId === id) : []
+	const perOf = (index: DerivedIndex | undefined, id: string) => canonicalJsonStringify((index?.resources.find(item => item.id === id)?.data.per ?? null) as JsonObject)
+	const lifecycleChange = memo(id => changedBy(id) ?? (sources.has(id) && base && perOf(head, id) !== perOf(base, id) ? id : undefined) ?? first(worlds, side => first(side.rules(), (rule) => {
+		if (onLifecycle(rule.data, id).length === 0) return undefined
+		const table = side.decisionTableOf(rule.id)
+		return ruleChange(rule.id, data => canonicalJsonStringify({ anchors: onLifecycle(data, id), table: data?.decisionTable ?? null } as unknown as JsonObject)) ?? (table ? changedBy(table.id) : undefined)
+	})))
+	const nounChange = memo(id => changedBy(id) ?? (sources.has(id) && nounState(world, id) !== nounState(baseWorld, id) ? id : undefined))
+	return (rule, claim) => first(worlds, (side) => {
+		const own = side === world ? claim : ruleClaims(side.rule(rule)?.data.expression).find(item => item.id === claim.id)
+		if (!own) return undefined
+		try {
+			const relevant = relevantTo(side, own)
+			return first(relevant.operations.keys(), operationChange) ?? first([...relevant.nouns.keys(), ...relevant.unplaced], nounChange) ?? first(new Set([...relevant.lifecycles.keys(), ...relevant.subjects.keys()]), id => side.noun(id) ? nounChange(id) : lifecycleChange(id))
+		}
+		catch {
+			// 繞過服務的內容可能錯到走不了；那條主張自己會報。
+			return undefined
+		}
+	})
 }
 
 /** 錨點的識別（D383）：Rule 和錨點的內容，不含它在 `anchors` 裡的位置。 */

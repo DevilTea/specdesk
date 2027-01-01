@@ -82,16 +82,19 @@ export function validateDerivedIndex(index: DerivedIndex): Promise<readonly Vali
 export async function validateWith(index: DerivedIndex, gate: ClaimGate): Promise<readonly ValidationDiagnostic[]> {
 	if (index.pendingAssetContent.length > 0) throw new TypeError('The Asset contents of this index are not checked yet; call withAssetContent first.')
 	const claims = await claimDiagnostics(index, gate, { exampleRows: true })
-	const found = sortDiagnostics([...await contentDiagnostics(index), ...claims])
-	covered.set(found, coveredRanges(claims))
+	const { repeated, replaced } = covered.get(claims) ?? NOTHING_COVERED
+	const found = sortDiagnostics([...(await contentDiagnostics(index)).map(item => replaced.get(item) ?? item), ...claims])
+	covered.set(found, { repeated, replaced })
 	return found
 }
 
-/** 一份驗證結果裡沒有列出來的，{@link coveredRanges}。 */
-const covered = new WeakMap<readonly ValidationDiagnostic[], readonly CoveredRange[]>()
+/** 一份驗證結果裡沒有列出來的（{@link coveredRanges}），和因此附上走法的既有的診斷。 */
+type Covered = Pick<ReturnType<typeof withoutRepeatedRange>, 'repeated' | 'replaced'>
+const NOTHING_COVERED: Covered = { repeated: [], replaced: new Map() }
+const covered = new WeakMap<readonly ValidationDiagnostic[], Covered>()
 
 /** 走得到的不合型別，既有的診斷已經說過，所以 {@link validateWith} 沒有列出來的（17 §9.2），和說過的是哪幾筆。既有的是本來就有的、走得到卻是新造成的時，比對的那一邊把它列回來（`new-contradictions.ts`，D594）。 */
-export const coveredRanges = (found: readonly ValidationDiagnostic[]): readonly CoveredRange[] => covered.get(found) ?? []
+export const coveredRanges = (found: readonly ValidationDiagnostic[]): readonly CoveredRange[] => covered.get(found)?.repeated ?? []
 
 /** {@link validateWith} 只看主張的部分：不跑其他檢查，所以只想知道哪些主張還沒有結果時不必付整份驗證的時間（這時沒查完選不選得到的結果也不看例子列，D531，診斷會比 {@link validateWith} 多）。主張很多時分段做，中間讓別的請求做事。 */
 export async function claimDiagnostics(index: DerivedIndex, gate: ClaimGate, options: Pick<ValidationContext, 'exampleRows'> = {}): Promise<readonly ValidationDiagnostic[]> {
@@ -107,8 +110,8 @@ export async function claimDiagnostics(index: DerivedIndex, gate: ClaimGate, opt
 		}
 	}
 	if (!found.some(item => item.code === CLAIM_OUT_OF_RANGE)) return found
-	const { kept, repeated } = withoutRepeatedRange(index, found, await contentDiagnostics(index))
-	covered.set(kept, repeated)
+	const { kept, repeated, replaced } = withoutRepeatedRange(index, found, await contentDiagnostics(index))
+	covered.set(kept, { repeated, replaced })
 	return kept
 }
 

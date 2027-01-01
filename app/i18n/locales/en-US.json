@@ -2182,7 +2182,8 @@
         "titled": "Example row “{title}” of {holder}",
         "position": "Example row {n} of {holder}",
         "unknown": "An example row of {holder}"
-      }
+      },
+      "indirectCount": "{n} resource affected indirectly: it does not use what changed, but the result of its claims may change | {n} resources affected indirectly: they do not use what changed, but the results of their claims may change"
     },
     "readiness": {
       "title": "What is missing for handoff?",
@@ -2327,7 +2328,8 @@
           "whereAnchor": "An anchor of the Rule",
           "whereNode": "The whole node",
           "wherePath": "At {path}",
-          "count": "{n} finding at this place | {n} findings at this place"
+          "count": "{n} finding at this place | {n} findings at this place",
+          "reached": "The check really reached it"
         },
         "refusal": {
           "title": "The Decision was not recorded",
@@ -2835,6 +2837,131 @@
         "after": "After",
         "until": "Until",
         "never": "Never"
+      },
+      "separator": ", ",
+      "group": "; ",
+      "quoted": "“{name}”",
+      "field": " › ",
+      "is": "{noun} is {value}",
+      "state": {
+        "running": "Being checked",
+        "queued": "Waiting to be checked",
+        "unavailable": "The checker stopped before it had a result"
+      },
+      "conclusion": {
+        "proved": "Holds (proved)",
+        "bounded": "Holds, only within the limits below",
+        "empty": "Checks nothing",
+        "unsure": "May check nothing",
+        "fails": "Does not hold",
+        "undecided": "Not finished",
+        "overLimit": "Not checked"
+      },
+      "value": {
+        "unknown": "not known",
+        "none": "no value",
+        "empty": "empty"
+      },
+      "about": {
+        "each": "This is about every {subjects}.",
+        "system": "This is about the whole system."
+      },
+      "owned": {
+        "each": "Each {subject} has its own: {nouns}.",
+        "system": "The whole system shares one: {nouns}."
+      },
+      "vacuous": {
+        "subject": "What it is about is never created, so there is nothing to check.",
+        "premise": "Its condition never happens, so there is nothing to check.",
+        "unsure": "It is not certain that its condition ever happens, so there may be nothing to check."
+      },
+      "excluded": "Left out because they never exist: {values}.",
+      "limitsTitle": "The conclusion only counts within these limits",
+      "reasonsTitle": "Why it is not finished",
+      "limit": {
+        "rows": "{noun} has at most {most} items",
+        "subjects": "At most {most} of {subject} at the same time",
+        "number": "{noun} only up to a certain size",
+        "values": "Only some values of {noun} were tried",
+        "valuesIn": "Only some values of {noun} were tried in {operation}",
+        "setting": "With the current setting: {noun} is {value}",
+        "start": "The first value of {noun} is not written, and only some were tried",
+        "names_apart": "IDs of different kinds are taken to never be equal: {noun}",
+        "other": "Another limit ({kind}) {details}"
+      },
+      "extra": {
+        "most": "at most {most}",
+        "value": "value {value}",
+        "comparison": "comparison {comparison}",
+        "rule": "Rule {rule}",
+        "table": "decision table {table}",
+        "effects": "effects in Rule {effects}"
+      },
+      "where": {
+        "outcome": "the outcome “{outcome}” of “{operation}”"
+      },
+      "reasonAt": "{reason}: {where}",
+      "reasonDetail": "{reason} ({details})",
+      "reason": {
+        "spec_invalid": "The Spec it depends on has errors; fix them first",
+        "construct_not_compared": "It uses something this version does not check yet",
+        "owner_missing": "It is not written what these values belong to: one for each subject, or one for the whole system",
+        "start_guessed": "The first value is not known",
+        "assume_never_holds": "No starting state meets the assumption of this claim",
+        "effect_missing": "It is said to change, but not to what",
+        "effect_conflict": "One outcome has several effects that do not agree",
+        "value_unknown": "The value is not known",
+        "outcome_undecided": "Whether this happens, or with which outcome, is not clear",
+        "external_after_failed_condition": "Reached only when a condition fails and something outside fails too",
+        "unavailable_unhandled": "The event it triggers may not be possible, and what to return then is not written",
+        "exists_unhandled": "What it creates may already exist, and what to return then is not written",
+        "value_out_of_type": "The value afterwards may be outside its type",
+        "choice_impossible": "The system may find no value that meets the limits",
+        "subject_not_given": "Which one is meant may not be given",
+        "subject_unclear": "Which one it touches is not clear",
+        "subjects_too_few": "Too few subjects were looked at together",
+        "threshold_not_reached": "The sizes that were tried do not reach the point where the result may change",
+        "fresh_not_exhausted": "What happens when the values to pick run out was not seen",
+        "values_not_covered": "Not every value was tried, so it cannot be called impossible",
+        "not_found_in_range": "No way was found within the range; there may be one outside it",
+        "budget": "The check reached its limit",
+        "budget__cpu": "The check ran out of time",
+        "budget__states": "There are too many situations to look at all of them",
+        "budget__memory": "The check used too much memory",
+        "over_claim_limit": "There are more claims than the limit of {limit}, so this one was not checked",
+        "replay_mismatch": "An error in the tool: the path it found could not be repeated. Please report it",
+        "other": "Another reason ({code})"
+      },
+      "path": {
+        "given": "This time it is about {values}",
+        "start": "At the start",
+        "holds": "A way to get there",
+        "fails": "How it stops holding",
+        "possible": "A possible way to break it",
+        "reached": "Reached",
+        "broken": "Here the claim does not hold",
+        "maybe": "Here the claim may not hold",
+        "watched": "Watched from here",
+        "unsure": "This step is not certain"
+      },
+      "step": {
+        "call": "{operation}",
+        "outcome": "{operation}: {outcome}",
+        "event": "“{event}” happens in {lifecycle}",
+        "outside": "Something outside changes {noun} to {value}",
+        "idle": "Time passes and nothing is done",
+        "on": "On: {values}",
+        "params": "Given: {values}",
+        "picked": "Picked by the system: {values}",
+        "created": "Created {subjects}",
+        "changed": "{name}: {before} → {after}",
+        "member": "{lifecycle} ({member})",
+        "other": "For another one, {change}"
+      },
+      "outOfRange": {
+        "note": "The check reached a value that is not allowed.",
+        "title": "The outcome “{outcome}” of “{operation}” gives {noun} a value that is not allowed",
+        "end": "After this step, the value of {noun} is not allowed"
       }
     },
     "effects": {
@@ -2935,7 +3062,8 @@
       "operationOutcomeNoExpected": "Rows hit it, but none has an outcome column",
       "operationEnvironmentOutcomePassed": "Rows give this outcome, and the values they expect match",
       "operationEnvironmentOutcomeNoExpected": "Rows hit it, but none expects a value after the operation to compare",
-      "operationOutcomeGap": "coverage gap"
+      "operationOutcomeGap": "coverage gap",
+      "claims": "Claims that hold: {covered} of {total}"
     },
     "targetKind": {
       "formula": "Formula",

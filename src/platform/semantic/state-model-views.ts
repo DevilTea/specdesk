@@ -1,5 +1,7 @@
 import { isRecord } from '../../domain/validation'
 import { claimConditions, claimSubjects, happensWith, isHappens, ruleClaims, type ClaimCondition } from './claim-format'
+import type { ClaimGate } from './claim-plan'
+import { NOT_CHECKED, ruleClaimResults, type ClaimCheckView } from './claim-results'
 import type { DerivedIndex } from '../derived-index/index'
 import { storedExpressionText } from './expression-compile'
 import type { ExpressionWorld } from './expression-world'
@@ -12,7 +14,7 @@ import type { ReachedItem } from './noun-type'
  *
  * - 名詞的 {@link initialUnknown}：分出一開始「沒有值」（`initial: null`）和「不知道」。
  * - Rule 的主張（{@link ruleClaimViews}）：種類、`for` 的名詞和每一個條件的文字，由結構產生（D306，和公式的 `text` 同一套寫法）。`{ happens }` 和 `{ state, in }` 只有這裡寫得出文字。
- *   還沒有檢查，每一條都帶 `checked: false`，讀的人才不會以為沒有報錯就是成立。
+ *   檢查到哪裡是 {@link ClaimCheckView}：沒有結果的帶 `checked: false`，讀的人才不會以為沒有報錯就是成立；有結果的帶結論、限定和走法（{@link checkedStateModelViews}）。
  */
 export type StateModelViews = Readonly<{ initialUnknown?: true; claims?: readonly ClaimView[] }>
 
@@ -22,16 +24,22 @@ export function stateModelViews(index: DerivedIndex, node: Readonly<{ kind: stri
 	return claims.length > 0 ? { claims } : {}
 }
 
+/** {@link stateModelViews}，主張另外帶現在的結果；沒有結果的記在 `gate`。 */
+export async function checkedStateModelViews(index: DerivedIndex, node: Readonly<{ kind: string; id: string }>, gate: ClaimGate): Promise<StateModelViews> {
+	const views = stateModelViews(index, node)
+	if (!views.claims) return views
+	const results = await ruleClaimResults(index, node.id, gate)
+	return { ...views, claims: views.claims.map(claim => ({ ...claim, ...results.get(claim.id) ?? NOT_CHECKED })) }
+}
+
 export type ClaimView = Readonly<{
 	id: string
 	key: string
 	title?: string
 	kind: string
-	/** 還沒有檢查成不成立：檢查主張的程式還沒做（17 §9.1、§9.4）。 */
-	checked: false
 	for?: readonly Readonly<{ id: string; key: string; title?: string }>[]
 	conditions: readonly Readonly<{ field: ClaimCondition; text: string }>[]
-}>
+}> & ClaimCheckView
 
 /** 一條 Rule 的主張，依 ID 排序。 */
 export function ruleClaimViews(world: ExpressionWorld, ruleId: string): readonly ClaimView[] {
@@ -46,7 +54,7 @@ export function ruleClaimViews(world: ExpressionWorld, ruleId: string): readonly
 			key,
 			...(title === undefined ? {} : { title }),
 			kind: String(claim.kind),
-			checked: false as const,
+			...NOT_CHECKED,
 			...(subjects.length > 0 ? { for: subjects } : {}),
 			conditions: claimConditions(claim).map(field => ({ field, text: text.predicate(claim[field]) })),
 		}

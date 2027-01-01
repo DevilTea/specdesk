@@ -12,8 +12,9 @@ import { FragmentDisplay } from '../semantic/fragment-display'
 import { anchorsOf, isOperationAnchor } from '../semantic/anchors'
 import { ruleDecisionTableReport, type DecisionTableAnalysisView, type DecisionTableFinding } from '../semantic/decision-table-check'
 import { claimGate, onlyClaims, type ClaimGate } from '../semantic/claim-plan'
+import { claimsAffectedBy, type AffectedClaim } from '../semantic/claim-results'
 import { indexGuardAbstraction, indexLifecycleResolver, indexSemanticSource, indexWorld } from '../semantic/index-contributors'
-import { stateModelViews } from '../semantic/state-model-views'
+import { checkedStateModelViews } from '../semantic/state-model-views'
 import { completeNodeRead, readNodeContentById, type SemanticNodeView } from '../semantic/reads'
 import { ruleDataVersions, type DataVersions } from '../semantic/text-patterns'
 import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD, SCENARIO_SECTIONS } from '../semantic/schema'
@@ -219,6 +220,11 @@ export type HandoffContext = Readonly<{
 	nouns: readonly HandoffNoun[]
 	/** 遞移展開的公式、Predicate 和決策表（W-03h3，D362）；`detail: 'full'` 時附上內容。 */
 	definitions: readonly (HandoffDefinition & Readonly<{ content?: HandoffItemContent }>)[]
+	/**
+	 * 會被範圍裡的操作影響的主張（17 §9.4〔共識：D563〕）：範圍裡的 Rule 錨定的操作，經由「哪些算相關」（17 §6）影響到的，不論寫在哪一條 Rule。只列參照、結論、每一項限定和沒有查完的原因。
+	 * 沒有、或還沒有開放時沒有這個欄位。
+	 */
+	affectedClaims?: readonly AffectedClaim[]
 	/** 整份交接的假設說明（18 §2.1）。 */
 	assumptions: readonly string[]
 	/** 範圍內的 Rule（`items` 裡的 Rule）的正規化覆蓋率（W-07，D402 第 5 點：交接只放一行比例）。 */
@@ -593,6 +599,7 @@ async function assemble(input: HandoffInput): Promise<HandoffContext> {
 		...(base === undefined ? {} : { base }),
 	})
 	const preview = 'changeSetId' in source
+	const affectedClaims = selects(materials, 'readiness') ? await claimsAffectedBy(index, scopeOperations, gate, claims.rules) : []
 	return Object.freeze({
 		contextId,
 		scope: Object.freeze({ ref: expansion.scope.id, kind: expansion.scope.kind, title: titleOf(expansion.scope.kind, expansion.scope.id) }),
@@ -605,6 +612,7 @@ async function assemble(input: HandoffInput): Promise<HandoffContext> {
 		lifecycles: Object.freeze(handoffLifecycles(index, expansion, diagnostics, id => digests.get(id), uriOf, id => guards.get(id))),
 		nouns: Object.freeze(handoffNouns(index, expansion, display, uriOf)),
 		definitions: Object.freeze(handoffDefinitions(index, expansion, uriOf)),
+		...(affectedClaims.length > 0 ? { affectedClaims: Object.freeze(affectedClaims) } : {}),
 		assumptions: HANDOFF_ANALYSIS_ASSUMPTIONS,
 		normalization: Object.freeze(summarizeNormalization(expansion.nodes.flatMap(node => node.kind === 'rule' && rows.has(node.id) ? [rows.get(node.id)!.normalization] : []))),
 		decisions,
@@ -676,7 +684,7 @@ export function handoffContentReader(index: DerivedIndex, revisionOf?: (file: st
 			...(view.node.stepsText === undefined ? {} : { stepsText: view.node.stepsText }),
 			...(view.definitions === undefined ? {} : { definitions: view.definitions }),
 			...(view.properties === undefined ? {} : { properties: view.properties }),
-			...stateModelViews(index, { kind: resource.kind, id }),
+			...await checkedStateModelViews(index, { kind: resource.kind, id }, gate),
 			...(view.dataVersions === undefined ? {} : { dataVersions: view.dataVersions }),
 			...(view.replay === undefined ? {} : { replay: view.replay }),
 			...(view.examples === undefined ? {} : { examples: view.examples }),

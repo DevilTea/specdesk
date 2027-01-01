@@ -558,6 +558,13 @@ function details(row: TraceabilityRow): readonly Detail[] {
                   >
                     {{ item.row.exampleTargets.textOnly ? t('spec.matrix.textOnly') : t('spec.matrix.targets', { counts: targetCounts(item.row.exampleTargets.counts) }) }}
                   </p>
+                  <p
+                    v-if="item.row.claims?.length"
+                    class="mt-1.5 text-xs text-muted"
+                    data-spec-matrix-claims
+                  >
+                    {{ t('spec.matrix.claims', { covered: item.row.claims.filter(claim => claim.covered).length, total: item.row.claims.length }) }}
+                  </p>
                 </td>
                 <td
                   class="px-3 py-2"

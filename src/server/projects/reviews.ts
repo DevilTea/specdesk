@@ -317,6 +317,8 @@ export type ImpactConfirmationResource = Readonly<{
 	status: ImpactResourceStatus
 	/** 內嵌元素（例子列，D357）：持有它的資源，畫面用來寫出它屬於哪個 Scenario。 */
 	holder?: string
+	/** 只有間接的原因（17 §9.3：沒有讀到改了的東西，但是會影響主張的結論）；畫面預設收起來，要不要確認照舊。 */
+	indirect?: true
 	/** 涵蓋它的最新影響確認串。 */
 	thread: string | null
 	/** `stale` 時：確認之後又被修改的上游節點。 */
@@ -1980,6 +1982,7 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 						changed: item.node.changed,
 						status: item.status,
 						...(item.node.holder === undefined ? {} : { holder: item.node.holder }),
+						...(item.node.indirect ? { indirect: true as const } : {}),
 						thread: latestImpactThread(threads, item.node.id)?.id ?? null,
 						causes: item.pairs.map(pair => ({ upstream: pair.upstream, status: pair.status, ...(pair.reason ? { reason: pair.reason } : {}), thread: pair.thread?.id ?? null })),
 						...(modified.length > 0 ? { modifiedUpstream: modified } : {}),
