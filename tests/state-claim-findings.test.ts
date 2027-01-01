@@ -147,18 +147,20 @@ describe('會報和不會報（F1）', () => {
 		expect(await findings(spec(['acc']))).toEqual([])
 	})
 
-	describe('claim.out_of_range_reached（走狀態的那一邊還不會給，這裡用給的）', () => {
+	describe('claim.out_of_range_reached（給定的、沒有給的，和走狀態的那一邊真的算出來的）', () => {
 		const stock = (min?: string) => [noun('stock', { type: 'integer', ...(min === undefined ? {} : { min }) }, { initial: '0', per: 'system' }), ...does('sell', { stock: cmp('sub', n('stock'), int(1)) })]
 		const WENT = 'sell/done/stock: 0 +1'
-		async function reached(spec: readonly SemanticOperation[], given: boolean) {
+		async function reached(spec: readonly SemanticOperation[], given: boolean | 'walked') {
 			const space = await workspace(spec, { c: atMost('stock', 2), d: atMost('stock', 3) })
 			const index = await stateIndex(space)
 			setClaimExecutor(async (job) => {
 				if (job.subject.kind !== 'stateClaim') return structuredClone(await claimInSlice(structuredClone(job)))
 				const own = claimWorld(structuredClone(job))
 				const answer = answered(own, job.subject)
+				if (given === 'walked') return structuredClone(answer)
+				const rest = { ...answer, outOfRange: undefined }
 				const made = own.operations()[0]!
-				return structuredClone({ ...answer, ...(given ? { outOfRange: [{ operation: made.id, outcome: made.outcomes[0]!.id, noun: own.nouns()[0]!.id, trace: wentOut(own) }] } : {}) })
+				return structuredClone({ ...rest, ...(given ? { outOfRange: [{ operation: made.id, outcome: made.outcomes[0]!.id, noun: own.nouns()[0]!.id, trace: wentOut(own) }] } : {}) })
 			})
 			return (await validateDerivedIndex(index)).filter(item => item.code.endsWith('out_of_range_reached') || item.code.endsWith('_out_of_range')).map(item => [item.code, item.kind, item.path, item.target === space.ids['tmp:stock'], item.claims?.length, went(item)])
 		}
@@ -166,6 +168,11 @@ describe('會報和不會報（F1）', () => {
 		it('有就報一筆，沒有就不報', async () => {
 			expect(await reached(stock(), true)).toEqual([['claim.out_of_range_reached', 'knownContradiction', '/outcomes/0', true, 2, WENT]])
 			expect(await reached(stock(), false)).toEqual([])
+		})
+
+		it('走狀態真的走到時才報，附真的走法；走不到的不報', async () => {
+			expect(await reached(stock('0'), 'walked')).toEqual([['effect.result_out_of_range', 'knownContradiction', '/outcomes/0', true, undefined, WENT]])
+			expect(await reached(stock(), 'walked')).toEqual([])
 		})
 
 		it('例子列說過的也附上走法，不改到共用的那一份', async () => {

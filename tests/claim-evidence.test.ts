@@ -23,8 +23,8 @@ import { checkedStateModelViews } from '../src/platform/semantic/state-model-vie
 import { traceabilityView } from '../src/platform/semantic/traceability-view'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { useSlicedClaims } from './support/expressions'
-import { does, flag, n, number, plus, TRUE } from './support/state-claim'
-import { claimsWorkspace, cmp, effect, failure, FEATURE, int, type Json, lamp, noun, operation, outcome, rule, stateIndex, type StateSpace, TEXT } from './support/state-model'
+import { does, flag, n, number, plus, SYSTEM, TRUE } from './support/state-claim'
+import { claimsWorkspace, cmp, effect, failure, FEATURE, field, int, type Json, lamp, noun, operation, outcome, rule, stateIndex, type StateSpace, TEXT, yes } from './support/state-model'
 
 // 狀態模型的主張的結果怎麼寫給讀取、MCP 和 Workbench（17 §5.3、§5.6、§9.4，計畫 4a (3)），還沒有開放，只有測試的設定打得開。驗收：
 // (E1) 成立分得出證明和限定大小，列出每一項限定；說的是誰、每一份資料屬於誰照 `per` 寫出來。
@@ -184,6 +184,20 @@ it('認不得的限定照樣列出來，不問的主體寫出名字（E4）', as
 	for (const excluded of ['ab', [{ [space.ids['tmp:acc']!]: 'ab' }], { 0: new Map() }]) expect(() => claimResultView(world, claim!, { ...answer, excluded } as unknown as StateClaimAnswer, new Map())).toThrow(TypeError)
 	const unsure = claimResultView(world, claim!, { rows: new Map(), states: 0, status: 'undecided', reasons: [{ code: 'budget', detail: 'cpu' }], possible: { start: { exists: new Map(), nouns: new Map([[space.ids['tmp:a']!, UNKNOWN_VALUE]]), lifecycles: new Map(), others: new Map(), picked: [], happened: undefined }, steps: [], asked: { names: new Map(), given: new Map() } } }, new Map())
 	expect([unsure.reasons, lines(unsure.possiblePath!)]).toEqual([[{ code: 'budget', detail: 'cpu' }], ['start a=null?']])
+})
+
+it('走狀態真的排除掉的主體寫出名字；沒有排除的不列（E4）', async () => {
+	// 不相干的清單一開始就有 `ab`，`fresh` 永遠挑不到它，所以不會有叫 `ab` 的車（17 §2，D592）。
+	const cars = (taken: readonly Json[]) => [
+		noun('car', TEXT), lamp('carLife', { per: { nounId: 'tmp:car' } }), flag('gone', false, { per: { nounId: 'tmp:car' } }), ...does('drive', { gone: TRUE }, { params: ['car'] }),
+		operation('addCar', [outcome('done', { creates: 'tmp:carLife', choices: [{ noun: 'car', fresh: true }] })]),
+		noun('o', { type: 'list', identity: 'id', fields: [field('id', TEXT)] }, { ...SYSTEM, initial: taken }),
+	]
+	const gone: Json = { kind: 'reachability', assert: yes(n('gone')) }
+	const found = await result(cars([{ id: 'ab' }]), gone)
+	expect([found.conclusion, found.excluded?.map(given)]).toEqual(['holds', ['car="ab"']])
+	const none = await result(cars([]), gone)
+	expect([none.conclusion, none.excluded]).toEqual(['holds', undefined])
 })
 
 it('確定走得到的不合型別帶走法，不論結論是哪一種（E7）', async () => {
