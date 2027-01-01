@@ -236,8 +236,10 @@ function idOf(color: string): string {
 
 /**
  * 一份切出來的內容的 ID 要換成什麼；`slice` 是裡面的資源和給檢查讀的內容。同樣的內容不管用哪一組 ID、照什麼順序給，換出來的都相同。
+ *
+ * `whole` 是給整份規格用的：分不出來的全部一次照名稱分，不是一次挑一個。一次一個的時間隨分不出來的數量平方成長，整份規格常有幾百個長得一樣的名詞。代價是改名可能換出不同的 ID；整份規格的鍵本來就含名稱。
  */
-export function labelsOf(colors: Colors, slice: ReadonlyMap<WorldResource, JsonObject>): Labels {
+export function labelsOf(colors: Colors, slice: ReadonlyMap<WorldResource, JsonObject>, whole = false): Labels {
 	const shapes = [...slice].map(([resource, data]) => ({ resource, data, ...shapeOf(data) }))
 	const placed = shapes.map(({ resource, uses }) => ({ owner: resource.id, uses }))
 	const names = new Map(shapes.flatMap(({ resource, data, declared }) => [[resource.id, data] as const, ...declared]).map(([id, data]) => [id, isRecord(data) && typeof data.key === 'string' ? data.key : '']))
@@ -245,7 +247,7 @@ export function labelsOf(colors: Colors, slice: ReadonlyMap<WorldResource, JsonO
 	for (const { owner, uses } of placed) {
 		for (const id of [owner, ...uses.map(use => use.id)]) if (!known.has(id)) known.set(id, colors.token(id))
 	}
-	split(known, placed, names)
+	split(known, placed, names, whole)
 	const to = new Map<string, string>()
 	const back = new Map<string, string>()
 	for (const [id, color] of known) {
@@ -281,7 +283,7 @@ function textual(contents: ReadonlyMap<string, unknown>): ReadonlySet<string> {
 }
 
 /** 顏色相同的 ID 分開（檔頭第 2 段）：每一輪用「誰在哪裡用到它」和「它裡面用到什麼」換一次顏色，分不出更多時挑名稱（`names`）排在前面的一個，直到每個 ID 的顏色都不同。 */
-function split(known: Map<string, string>, placed: readonly Readonly<{ owner: string; uses: readonly Use[] }>[], names: ReadonlyMap<string, string>): void {
+function split(known: Map<string, string>, placed: readonly Readonly<{ owner: string; uses: readonly Use[] }>[], names: ReadonlyMap<string, string>, whole: boolean): void {
 	const groupsOf = (ids: Iterable<string>) => {
 		const groups = new Map<string, string[]>()
 		for (const id of ids) {
@@ -310,6 +312,16 @@ function split(known: Map<string, string>, placed: readonly Readonly<{ owner: st
 		for (const [id, now] of next) known.set(id, now)
 		tied = groupsOf(tied.flat())
 		if (tied.reduce((sum, same) => sum + same.length, 0) - tied.length < before) continue
+		if (whole) {
+			const left = tied.length
+			for (const id of tied.flat()) known.set(id, hash(color(id), names.get(id) ?? ''))
+			const still = groupsOf(tied.flat())
+			if (still.length !== left || still.flat().length !== tied.flat().length) {
+				tied = still
+				continue
+			}
+			tied = still
+		}
 		const [first] = [...tied].sort((a, b) => compare(color(a[0]!), color(b[0]!)))
 		const [chosen] = [...first!].sort((a, b) => compare(names.get(a) ?? '', names.get(b) ?? ''))
 		known.set(chosen!, hash(color(chosen!), 'first'))
