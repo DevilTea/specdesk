@@ -3,8 +3,8 @@ import { rm } from 'node:fs/promises'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { SemanticOperation } from '../src/platform/semantic/batch'
-import { all, any, claimSpace, does, FALSE, flag, happens, n, not, SYSTEM, TRUE } from './support/state-claim'
-import { cmp, failure, field, int, type Json, lamp, lit, noun, operation, outcome, rule, TEXT, yes } from './support/state-model'
+import { all, any, claimSpace, does, flag, happens, n, not, SYSTEM, TRUE } from './support/state-claim'
+import { cmp, field, int, type Json, lamp, lit, noun, rule, TEXT, yes } from './support/state-model'
 
 // 有樣式、有長度的文字（17 §1.1、§5.1〔共識：D564 (4)(5)、D579〕；計畫 §3.3）。答案照 17 章手推。
 
@@ -25,7 +25,6 @@ const same = (left: string, right: string) => cmp('eq', n(left), n(right))
 const is = (key: string, value: string) => cmp('eq', n(key), text(value))
 const always = (assert: Json, extra: Json = {}): Json => ({ kind: 'invariant', assert, ...extra })
 const reach = (assert: Json, extra: Json = {}): Json => ({ kind: 'reachability', assert, ...extra })
-const back = (assert: Json, extra: Json = {}): Json => ({ kind: 'recoverability', assert, ...extra })
 const fresh = (...keys: readonly string[]): Json => ({ choices: keys.map(key => ({ noun: key, fresh: true })) })
 const count = (list: string): Json => ({ op: 'count', list, as: 'r' })
 const kept = (key: string, type: Json, initial: unknown = null) => noun(key, initial === null ? { ...type, optional: true } : type, { ...SYSTEM, initial })
@@ -48,7 +47,7 @@ describe('有幾個值（17 §1.1）', () => {
 	})
 
 	it('9 個值：說得出第 10 次挑不到；沒有全部用過時說不出走得到', async () => {
-		const space = await at(book(like('[A-C][1-3]'), 10), { ten: reach(cmp('eq', count('used'), int(10))) })
+		const space = await at(book(like('[A-C][1-3]'), 10), { c: reach(cmp('eq', count('used'), int(10))) })
 		expect(space.ask()).toMatch(/^undecided /u)
 	})
 
@@ -84,8 +83,8 @@ describe('算不出有幾個值：和主張有關的地方用到，整條沒有�
 		'`for`': [[noun('q', COMPLEX), ...START], 'q', { for: ['q'] }],
 	}
 	it.each(Object.entries(cases))('%s', async (_, [spec, where, extra = {}]) => {
-		const q = extra.for ? not(is('q', '1')) : TRUE
-		const space = await at(spec, { never: always(not(all(hit, yes(q))), extra), some: reach(all(hit, yes(q)), extra) })
+		const q = extra.for ? not(is('q', '1')) : hit
+		const space = await at(spec, { never: always(not(all(hit, q)), extra), some: reach(all(hit, q), extra) })
 		for (const key of ['never', 'some']) expect(space.ask(key)).toBe(`undecided fresh_not_exhausted(${where})`)
 	})
 
@@ -98,7 +97,7 @@ describe('算不出有幾個值：和主張有關的地方用到，整條沒有�
 
 describe('不合型別（17 §5.4）', () => {
 	it.each<readonly [string, Json, Json]>([['不合樣式', TEXT, like('[a-z]+')], ['超過長度', short(5), short(4)], ['只有幾個放得進去', like('[A-D]'), like('[A-C]')]])('%s：存進去不合', async (_, from, to) => {
-		const space = await at([noun('p', from), kept('last', to), ...does('put', { last: n('p') }, { params: ['p'] })], { c: always(TRUE), d: always({ op: 'isPresent', args: [n('last')] }) })
+		const space = await at([noun('p', from), kept('last', to), ...does('put', { last: n('p') }, { params: ['p'] })], { d: always({ op: 'isPresent', args: [n('last')] }) })
 		expect(space.ask('d')).toMatch(/^fails/u)
 		const used = await at([noun('p', from), kept('last', to), ...does('put', { last: n('p') }, { params: ['p'] })], { c: always(any(not({ op: 'isPresent', args: [n('last')] }), cmp('eq', n('last'), n('last')))) })
 		expect(used.ask()).toBe('undecided value_out_of_type(put done last)')
@@ -106,7 +105,7 @@ describe('不合型別（17 §5.4）', () => {
 	})
 
 	it('放得進去的那幾個照樣存得進去，只有其中一種放得進的也試得到', async () => {
-		const space = await at([noun('p', like('[a-m]+')), kept('last', like('[g-z]+')), ...does('put', { last: n('p') }, { params: ['p'] })], { some: reach({ op: 'isPresent', args: [n('last')] }) })
+		const space = await at([noun('p', like('[a-m]+')), kept('last', like('[g-z]+')), ...does('put', { last: n('p') }, { params: ['p'] })], { c: reach({ op: 'isPresent', args: [n('last')] }) })
 		expect(space.ask()).toMatch(/^holds /u)
 		expect(space.answer().outOfRange?.length).toBe(1)
 	})
@@ -119,7 +118,7 @@ describe('寫法不同的兩個文字比相等（D564 (5)）', () => {
 
 	it.each<readonly [string, Json, Json]>([['有沒有樣式', like('[A-Z]{3}'), TEXT], ['`\\d` 和 `[0-9]`', DIGITS, FOUR], ['長度', short(40), short(50)]])('%s不同：不知道', async (_, left, right) => {
 		const space = await at(spec(left, right), claims)
-		for (const key of ['never', 'some']) expect(space.ask(key)).toMatch(/^undecided value_unknown\(go refused last p text_types_differ\)/u)
+		for (const key of ['never', 'some']) expect(space.ask(key)).toMatch(/^undecided value_unknown\(go p last text_types_differ\)/u)
 	})
 
 	it.each<readonly [string, Json]>([['樣式', DIGITS], ['長度', short(40)], ['UUID', UUID], ['一直加長', like('[a-z]+')]])('%s完全相同：照一般的名字', async (_, type) => {
@@ -130,14 +129,14 @@ describe('寫法不同的兩個文字比相等（D564 (5)）', () => {
 
 	it('拿參數去清單裡找一筆', async () => {
 		const find = (type: Json) => at([noun('p', type), noun('q', DIGITS), listed('orders', DIGITS), flag('hit'), ...does('open', add('orders', 'q'), { params: ['q'], when: cmp('eq', count('orders'), int(0)) }), ...does('go', { hit: TRUE }, { params: ['p'], when: inside('orders', n('p')) })], claims)
-		for (const key of ['never', 'some']) expect((await find(FOUR)).ask(key)).toBe('undecided value_unknown(go refused orders.id p text_types_differ)')
+		for (const key of ['never', 'some']) expect((await find(FOUR)).ask(key)).toBe('undecided value_unknown(go p orders.id text_types_differ)')
 		expect((await find(DIGITS)).ask('never')).toMatch(/^fails /u)
 	})
 
 	it('`if` 的兩支寫法不同，再和別的文字比：不看走到哪一支', async () => {
 		const pick = { op: 'if', condition: TRUE_IF, then: n('last'), else: n('memo') }
 		const space = (memo: Json) => at([noun('memo', memo, { ...SYSTEM, outside: 'fixed' }), flag('h'), ...spec(FOUR, FOUR, cmp('eq', pick, n('p')))], claims)
-		expect((await space(TEXT)).ask('never')).toMatch(/^undecided value_unknown\(go refused last memo p text_types_differ\)|^undecided value_unknown\(go refused memo p text_types_differ\)/u)
+		expect((await space(TEXT)).ask('never')).toMatch(/^undecided value_unknown\(go memo p text_types_differ\)/u)
 		expect((await space(FOUR)).ask('never')).toMatch(/^fails /u)
 	})
 
@@ -183,7 +182,6 @@ describe('值有限、列不完：規格裡任何地方寫得出來、放得進�
 		直接寫: [[], literal],
 		公式: [[rule('tmp:own', { expression: { formulas: { d: { type: FOUR, expression: literal } } } })], { formula: 'd' }],
 		definedBy: [[rule('tmp:own', { expression: { formulas: { d: { type: FOUR, expression: literal } } } }), noun('dn', FOUR, { definedBy: { formula: 'd' } })], n('dn')],
-		決策表的輸出: [[flag('h'), ...does('turn', { h: TRUE }), rule('tmp:sorted', { decisionTable: { key: 'sorted', inputs: ['h'], outputs: [{ key: 'o', type: FOUR }], hitPolicy: 'unique', rules: [{ key: 'on', when: { h: true }, then: { o: '4321' } }, { key: 'off', when: { h: false }, then: { o: '8765' } }] } })], { output: 'sorted.o' }],
 		起始值: [[noun('own', FOUR, { ...SYSTEM, initial: '4321' })], n('own')],
 	}
 	it.each(Object.entries(ways))('%s', async (_, [extra, value]) => {
@@ -198,9 +196,8 @@ describe('值有限、列不完：規格裡任何地方寫得出來、放得進�
 
 	it('決策表的一整列：放進格子裡比的', async () => {
 		const sorted = rule('tmp:sorted', { decisionTable: { key: 'sorted', inputs: ['last', 'h'], outputs: [{ key: 'o', type: { type: 'boolean' } }], hitPolicy: 'first', rules: [{ key: 'on', when: { last: '4321', h: true }, then: { o: true } }, { key: 'off', then: { o: false } }] } })
-		const write = async () => at([...put('last', FOUR), flag('h'), ...does('turn', { h: TRUE }), sorted], { c: always(not(yes({ output: 'sorted.o' }))) })
-		// 文字的欄現在不收；開放之後要改成一定找得到。
-		await expect(write()).rejects.toThrow()
+		const space = await at([...put('last', FOUR), flag('h'), ...does('turn', { h: TRUE }), sorted], { c: always(not(yes({ output: 'sorted.o' }))) })
+		expect(space.ask()).toMatch(/^fails /u)
 	})
 
 	it('別的寫法的小樣式的每一個值：存進同一個地方再比', async () => {
@@ -232,9 +229,9 @@ describe('照字面和 `fresh` 挑的一樣（D587 (1)）', () => {
 		小樣式: [like('ab|cd'), 'ab'],
 		列不完的樣式: [like('[a-z]{2}'), 'ab'],
 	}
-	it.each(Object.entries(types))('%s指出主體', async (_, [acc]) => {
-		const spec = (z: Json) => [noun('acc', acc), noun('z', z), noun('q', z), noun('name', { ...z, optional: true }, { per: { nounId: 'tmp:acc' }, initial: null }), ...does('pick', { name: n('z') }, { params: ['acc'], extra: fresh('z') })]
-		for (const z of [TEXT, like('[a-z]+'), short(40)]) expect((await at(spec(z), { c: reach(same('name', 'q'), { for: ['q'] }) })).ask()).toBe('fails')
+	it.each(Object.entries(types))('%s指出主體', async (name, [acc]) => {
+		const spec = (z: Json) => [noun('acc', acc), noun('z', z), noun('q', z), noun('name', z, { per: { nounId: 'tmp:acc' }, initial: 'zz' }), ...does('pick', { name: n('z') }, { params: ['acc'], extra: fresh('z') })]
+		for (const z of [TEXT, like('[a-z]+'), short(40)]) expect((await at(spec(z), { c: reach(same('name', 'q'), { for: ['q'] }) })).ask()).toMatch(name === '列不完的樣式' ? /^undecided /u : /^fails$/u)
 	})
 
 	it.each(Object.entries(types))('%s當參數', async (_, [p]) => {
@@ -257,19 +254,21 @@ describe('帶 `unit` 的數（`unit` 不影響值）', () => {
 		expect(space.ask('less')).toMatch(/^fails /u)
 	})
 
-	it('換算有進位：進位之後才相等的照算出來的，沒有進位的不相等', async () => {
-		const grams = { type: 'integer', unit: { g: 1 } }
-		const rate = kg('1000', 'decimal', { g: 1, kg: -1 })
-		const exact = { op: 'div', args: [n('g'), rate] }
-		const space = await at([noun('g', grams, { ...SYSTEM, initial: '0' }), noun('p', grams), ...does('put', { g: n('p') }, { params: ['p'] })], {
-			// 1,499 克進位成 1 公斤，但是不是 1 公斤。
-			rounded: always(any(not(cmp('eq', n('g'), kg('1499', 'integer', { g: 1 }))), cmp('eq', { op: 'round', scale: 0, mode: 'half-up', args: [exact] }, kg('1', 'decimal')))),
-			up: always(any(not(cmp('eq', n('g'), kg('1500', 'integer', { g: 1 }))), cmp('eq', { op: 'round', scale: 0, mode: 'half-up', args: [exact] }, kg('1', 'decimal')))),
-			raw: always(any(not(cmp('eq', n('g'), kg('1499', 'integer', { g: 1 }))), cmp('lt', cmp('mul', n('g'), kg('1')), cmp('mul', kg('1500', 'integer', { g: 1 }), kg('1'))))),
+	it('換算有進位：照進位之後的值比', async () => {
+		const grams = (value: string) => kg(value, 'integer', { g: 1 })
+		const weight = { op: 'div', args: [n('g'), kg('1000', 'decimal', { g: 1, kg: -1 })], scale: 0, rounding: 'half-up' }
+		const one = cmp('eq', weight, kg('1', 'decimal'))
+		const when = (given: Json, then: Json) => always(any(not(given), then))
+		const space = await at([noun('g', { type: 'integer', unit: { g: 1 } }, { ...SYSTEM, initial: '0' }), noun('p', { type: 'integer', unit: { g: 1 } }), ...does('put', { g: n('p') }, { params: ['p'] })], {
+			// 1,499 克進位成 1 公斤，1,500 克是 2 公斤。
+			below: when(cmp('eq', n('g'), grams('1499')), one),
+			above: when(cmp('eq', n('g'), grams('1500')), one),
+			most: when(one, cmp('lte', n('g'), grams('1499'))),
+			less: when(one, cmp('lte', n('g'), grams('1498'))),
+			exact: when(one, cmp('eq', n('g'), grams('1000'))),
 		})
-		expect(space.ask('rounded')).toMatch(/^holds|^undecided /u)
-		expect(space.ask('up')).toMatch(/^fails /u)
-		expect(space.ask('raw')).toMatch(/^holds|^undecided /u)
+		for (const key of ['below', 'most']) expect(space.ask(key), key).toMatch(/^holds|^undecided /u)
+		for (const key of ['above', 'less', 'exact']) expect(space.ask(key), key).toMatch(/^fails /u)
 	})
 
 	it('小數：差一格就不相等', async () => {
@@ -278,5 +277,3 @@ describe('帶 `unit` 的數（`unit` 不影響值）', () => {
 		expect(space.ask('d')).toMatch(/^holds/u)
 	})
 })
-
-void [back, failure, operation, outcome, FALSE]

@@ -1,12 +1,13 @@
 import { isRecord } from '../../../domain/validation'
 import type { ExpressionWorld } from '../expression-world'
 import { OUTSIDE_FIELD } from '../noun-state'
-import { fieldValueType, type StoredFieldType } from '../noun-type'
+import { fieldValueType, mayLack, type StoredFieldType } from '../noun-type'
 import { nounUses } from '../operation-returns'
-import { isSetting, partParents, readPlaces, storedPart, type Comparison, type Context, type Facts, type Source } from './facts'
+import { exactPlace, isSetting, partParents, readPlaces, storedPart, type Comparison, type Context, type Facts, type Source } from './facts'
 import { boundsOf, isNumeric, numberOf, plus, spanOf, times, whole, ZERO, type Linear, type Rational } from './numbers'
 import { ownerOf } from './subjects'
 import { placeKey, type Place } from './terms'
+import { fitsText, textFormat } from './texts'
 import { placesIn, valuesAt, type Values } from './values'
 
 /**
@@ -74,9 +75,17 @@ export function partialValues(world: ExpressionWorld, facts: Facts, values: Valu
 		}
 		return values.linear({ args: [source.value, { literal: { type: 'integer', value: '0' } }], items: source.items, context: source.context })
 	}
+	/** 和寫死的文字比相等，那個字放不進這個型別：一定不相等（17 §5.1〔共識：D564 (5)〕）。 */
+	const misfit = ({ op, args, items, context }: Comparison): boolean | undefined => {
+		if (op !== 'eq' && op !== 'neq') return undefined
+		const written = args.flatMap(arg => isRecord(arg) && isRecord(arg.literal) && typeof arg.literal.value === 'string' ? [arg.literal.value] : [])
+		const [place] = args.flatMap(arg => exactPlace(world, arg, items, context) ?? [])
+		const format = place && textFormat(world, place.type)
+		return written.length === 1 && format && place.type?.type !== 'set' && !mayLack(place.type!) && !fitsText(format, written[0]!) ? op === 'neq' : undefined
+	}
 	const decided: PartialValues['decided'] = (comparison) => {
 		const found = values.linear(comparison)
-		if (!found) return undefined
+		if (!found) return misfit(comparison)
 		const { context } = comparison
 		const types = new Map<string, Place>()
 		for (const place of facts.places.values()) types.set(placeKey(place), place)
