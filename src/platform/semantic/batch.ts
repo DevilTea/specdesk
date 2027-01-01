@@ -35,6 +35,7 @@ import { operationUnderTest, whenRefs } from './operation-under-test'
 import { fieldKeysOf, mapLoosen, mapOnlyIfValues, nounTypeElements, nounTypeFromKeyView, resolveLoosenField, resolveOnlyIfValues, typeFieldsDeep, typeReferences, validateNounType, type StoredNounType } from './noun-type'
 import { compareRules, evenRanks, isRank, rankBetween, ranksBetween } from './rule-rank'
 import { CHAPTERS_RESOURCE_KIND, chaptersOf, chapterTitleIssues, validateChaptersData } from './chapters'
+import { CLAIMS_OPEN } from './claims-open'
 import {
 	DERIVED_FROM_FIELD,
 	FEATURE_CHAPTER_FIELD,
@@ -266,8 +267,8 @@ export async function applySemanticBatch(engine: FileNativePersistence, input: S
 	if (revisionKeys > maxRevisions)
 		throw invalid('expectedRevisions names too many resources.', [{ code: 'semantic.too_many_revisions', path: '/expectedRevisions', message: `expectedRevisions has ${revisionKeys} entries; a batch of ${input.operations.length} operations takes at most ${maxRevisions} (one per operation for the resource it changes, plus ${EXTRA_EXPECTED_REVISIONS} unchanged ones as preconditions).` }])
 	const generateId = () => engine.generateId()
-	const resolved = resolveAliases(input.operations, generateId, options.claims === true)
-	const batch = new Batch(engine, generateId, new Map([...resolved.aliases].map(([alias, id]) => [id, alias])), options.conflicted ?? new Set(), resolved.aliases, options.claims === true)
+	const resolved = resolveAliases(input.operations, generateId, options.claims ?? CLAIMS_OPEN)
+	const batch = new Batch(engine, generateId, new Map([...resolved.aliases].map(([alias, id]) => [id, alias])), options.conflicted ?? new Set(), resolved.aliases, options.claims ?? CLAIMS_OPEN)
 	const results: SemanticOperationResult[] = []
 	await batch.prepareLifecycles(resolved.operations, resolved.assigned)
 	const operations = await batch.resolveLifecycleRefs(resolved.operations, resolved.assigned)

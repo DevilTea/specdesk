@@ -1,6 +1,7 @@
 import type { JsonObject } from '../../domain/validation'
 import type { ResourceCollectionDefinition, ResourceDocumentDefinition, ResourceValidator } from '../../persistence/file-native'
 import { CHAPTERS_PATH, CHAPTERS_RESOURCE_KIND, validateChaptersData } from './chapters'
+import { CLAIMS_OPEN } from './claims-open'
 import { lifecycleModelRefusals, type LifecycleLimits } from './lifecycle-check'
 import { validateLifecycleElements } from './lifecycle-elements'
 import { NAME_SOURCE_KINDS, newNameCollisions, restoredFeatureNameCollisions, restoredNameCollisions } from './names'
@@ -72,7 +73,7 @@ function summary(diagnostics: readonly Readonly<{ code: string; path: string }>[
  * 語意節點的集合。`claims` 是主張（`expression.claims`）開放了沒有：檢查主張的部分做好之前，產品一律不開（{@link SEMANTIC_COLLECTIONS}），只有測試傳 `true`
  * （17 §9.1〔共識：D563〕）。
  */
-export function semanticCollections({ claims = false }: Readonly<{ claims?: boolean }> = {}): readonly ResourceCollectionDefinition[] {
+export function semanticCollections({ claims = CLAIMS_OPEN }: Readonly<{ claims?: boolean }> = {}): readonly ResourceCollectionDefinition[] {
 	return Object.freeze((Object.keys(SEMANTIC_DIRECTORIES) as SemanticResourceKind[]).map((kind) => {
 		const validateRestore = restoreValidatorFor(kind)
 		return Object.freeze({ kind, directory: SEMANTIC_DIRECTORIES[kind], validate: validatorFor(kind, claims), ...(validateRestore ? { validateRestore } : {}) })

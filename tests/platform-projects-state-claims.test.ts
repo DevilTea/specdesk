@@ -23,14 +23,12 @@ import { does, flag, n, number, plus, TRUE } from './support/state-claim'
 import { cmp, FEATURE, int, lit, noun, rule, yes } from './support/state-model'
 import { writeCurrentWorkspace } from './support/workspace-layout'
 
-// 狀態模型的主張走一次真的服務（17 §5.4、§9，計畫 4a (3)）：同一個行程的 HTTP 和 MCP，開放主張的開關只有這裡打開（`support/open-claims-mocks.ts`）。驗收：
+// 狀態模型的主張走一次真的服務（17 §5.4、§9，計畫 4a (3)）：同一個行程的 HTTP 和 MCP，開放主張的開關只有這裡打開。驗收：
 // (V1) Agent 透過 MCP 寫主張，`validate` 帶 `wait` 看到反例和走法，merge 被擋；改好之後 merge 得了。
 // (V2) 走得到的不合型別是這次造成的、既有的那一筆不是時，merge 只擋前者（D594 (4)）；人在節點的清單裡選得到它，豁免之後 merge 得了。
 // (V3) `recheck`、讀取和交接在 HTTP 和 MCP 給同一份；交接列出受影響的主張。
 
-vi.mock('../src/platform/semantic/collections', async load => (await import('./support/open-claims-mocks')).openCollections(await load()))
-vi.mock('../src/platform/semantic/index-contributors', async load => (await import('./support/open-claims-mocks')).openContributors(await load()))
-vi.mock('../src/platform/semantic/batch', async load => (await import('./support/open-claims-mocks')).openBatch(await load()))
+vi.mock('../src/platform/semantic/claims-open', () => ({ CLAIMS_OPEN: true }))
 
 const FLOW_MS = 180_000
 
@@ -132,6 +130,9 @@ describe('claims through the real services (17 §9)', { timeout: FLOW_MS }, () =
 		expect(blocking(found).sort()).toEqual([['claim.counterexample', undefined], ['effect.result_out_of_range', undefined]])
 		const read = await call('get_semantic_node', { at: { changeSetId: first }, id: ids['tmp:cap'] })
 		expect(read.claims[0]).toMatchObject({ key: 'cap', checked: true, result: { conclusion: 'fails', path: { steps: [{ operation: { key: 'add' } }, { operation: { key: 'add' } }] } } })
+		// 讀取和匯出也照開放的規則檢查，不說主張還不能寫。
+		expect(read.diagnostics).toEqual([])
+		expect(JSON.stringify(await ok('GET', `change-sets/${first}/semantic/features/${ids['tmp:f']}/gherkin`))).not.toContain('not_supported_yet')
 		await call('mark_change_set_ready', { changeSetId: first })
 		await approve(first)
 		expect((await refused(first)).sort()).toEqual(['claim.counterexample', 'effect.result_out_of_range', 'merge.new_contradiction'])
