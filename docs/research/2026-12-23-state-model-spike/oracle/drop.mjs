@@ -121,6 +121,13 @@ const RULES = [
   [/^固定的值 (boolean|integer|enum|text|decimal)$/, (make, [, type]) => { // 換成同一種的別的值
     for (const up of [1, -1]) make((b, s) => { const all = [...new Set([...s.nouns.values()].flatMap(n => { const t = s.open(n.type); return [t, ...Object.values(t?.fields ?? {})].filter(q => q?.type === 'enum').flatMap(q => q.values) }))]
       s.walk(x => { if (x.literal?.type !== type) return; const v = x.literal.value; return lit(type, type === 'boolean' ? !(v === true || v === 'true') : type === 'integer' || type === 'decimal' ? String(Number(v) + up) : type === 'enum' ? all[(all.indexOf(v) + all.length + up) % all.length] : `${v}z`) }) }) }],
+  [/^固定的值 set$/, make => { // 一次只動一個集合：拿掉頭或尾的一個值，或加一個規格裡別的地方有、這個集合沒寫到的
+    for (let i = 0; i < 4; i++) for (const how of ['頭', '尾', '加']) make((b, s) => {
+      let n = 0
+      const pool = t => { const out = []; if (t === 'enum') for (const q of s.nouns.values()) { const u = s.open(q.type); for (const f of [u, ...Object.values(u?.fields ?? {})]) if (f?.type === 'enum') out.push(...f.values) } s.walk(x => { const l = x.literal; if (l?.type === t) out.push(l.value); else if (l?.type === 'set' && (l.of ?? 'enum') === t) out.push(...l.values) }); return out }
+      s.walk(x => { const l = x.literal; if (l?.type !== 'set' || n++ !== i) return
+        const t = l.of ?? 'enum', more = pool(t).find(v => !l.values.includes(v)) ?? (t === 'text' ? 'zzz' : t === 'integer' ? '77777' : undefined)
+        return { literal: { ...l, values: how === '頭' ? l.values.slice(1) : how === '尾' ? l.values.slice(0, -1) : more === undefined ? l.values : [...l.values, more] } } }) }) }],
   [/^(引用另一個 Predicate|公式)$/, make => { for (const v of TF) make((b, s) => { for (const r of s.rules) for (const k of Object.keys(r.expression?.predicates ?? {})) r.expression.predicates[k].predicate = J(v) }); for (const p of PARTS) for (const v of TF) make((b, s) => { if (s.claim[p]) s.claim[p] = J(v) }) }],
   [/^(condition|permission)$/, (make, [, k]) => noAnchor(make, a => a.kind === k && a.predicate !== undefined)],
   [/^choices 的限制$/, make => noAnchor(make, a => a.kind === 'choice')],

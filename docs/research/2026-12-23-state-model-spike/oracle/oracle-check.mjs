@@ -4940,6 +4940,23 @@ const free = { size: undefined, only: undefined, subjects: undefined, wide: unde
       tn(`${nm}：和主張無關`, [...base, ...xs, own('hit', boo, false), own('far', boo, false), ...P('other', [], { far: L(true) }, e), inv(not(N('hit')))], 'holds', free)
     }
   }
+  { // 集合的值和比的那一邊型別不合：是型別錯誤的規格，不算答案（wire-format：文字對文字、整數對同單位的整數）
+    const S = (of, ...values) => ({ literal: { type: 'set', ...(of === 'enum' ? {} : { of }), values } }), has = (s, x) => o('contains', s, x), isOne = (x, ...vs) => ({ op: 'in', args: [x, vs] }), T = { type: 'text' }, D = { type: 'decimal', scale: 1 }, ev = v => ({ literal: { type: 'enum', value: v } }), yen = { ...int(0), unit: 'yen' }, kg = v => ({ literal: { type: 'integer', value: v, unit: 'kg' } })
+    const hit = own('hit', boo, false), far = own('far', boo, false), x = N('x'), rows = own('rows', list(undefined, { k: T }), [{ k: 'ab' }])
+    for (const [k, t, start, e, more = []] of [
+      ['文字配整數', T, '12', has(S('integer', '12', '40'), x)], ['文字配 enum', T, 'ab', has(S('enum', 'ab'), x)], ['文字配 enum，in', T, 'ab', isOne(x, ev('ab'))], ['整數配文字', int(0), '12', has(S('text', '12'), x)], ['整數配 enum，in', int(0), '12', isOne(x, ev('12'))],
+      ['enum 配文字', E('ab', 'ij'), 'ab', has(S('text', 'ab'), x)], ['enum 配整數，in', E('1', '2'), '1', isOne(x, L(1))], ['小數配整數', D, '1.0', has(S('integer', '1'), x)], ['小數配整數，in', D, '1.0', isOne(x, L(1))], ['有單位的整數', yen, '12', has(S('integer', '12'), x)], ['單位不同，in', yen, '12', isOne(x, kg('12'))],
+      ['文字配空的、沒寫 of', T, 'ab', has(S('enum'), x)], ['公式', T, '12', has(S('integer', '12'), { formula: 'fx' }), [form(x)]], ['if 的一支', T, '12', has(S('integer', '12'), If(N('far'), L(12), x))], ['清單的欄位', T, 'ab', { op: 'exists', list: 'rows', as: 'r', holds: has(S('enum', 'ab'), { field: 'k', of: 'r' }) }, [rows]],
+      ['筆數', T, 'ab', has(S('text', '1'), count('rows')), [rows]], ['加起來', int(0), '1', has(S('text', '2'), o('add', x, L(1)))],
+    ]) {
+      const base = [own('x', t, start), hit, far, ...more], nm = `集合的型別不合，${k}`
+      for (const [w, q] of [['主張', [inv(not(e))]], ['條件', [...P('use', [], { hit: L(true) }, e), inv(not(N('hit')))]]]) { const a = tn(`${nm}，${w}`, [...base, ...q], 'unfinished', free); if (a) check(`${nm}，${w}：原因`, a.reason.includes('的集合比'), a.reason) }
+      tn(`${nm}，和主張無關`, [...base, ...P('other', [], { far: L(true) }, e), inv(not(N('hit')))], 'holds', free)
+    }
+    tn('集合的型別合，單位相同，in', [own('x', yen, '12'), claim({ kind: 'reachability', assert: isOne(x, { literal: { type: 'integer', value: '12', unit: 'yen' } }) })], 'holds', free)
+    tn('集合的型別合，ref 指到的是 enum', [own('tags', list('id', { id: E('ab', 'ij') }), [{ id: 'ab' }, { id: 'ij' }]), own('x', { type: 'ref', list: 'tags' }, 'ab'), claim({ kind: 'reachability', assert: has(S('enum', 'ab'), x) })], 'holds', free)
+    tn('集合的型別合，筆數', [rows, claim({ kind: 'reachability', assert: has(S('integer', '1'), count('rows')) })], 'holds', free)
+  }
   { // n 從 0 一直加一。最前面碰到的是 12；要走到 40 才不成立
     for (const [how, isIn] of [['一個一個比', x => any(eq(x, L(12)), eq(x, L(40)))], ['contains', x => o('contains', { literal: { type: 'set', of: 'integer', values: ['12', '40'] } }, x)], ['in', x => ({ op: 'in', args: [x, [L(12), L(40)]] })]]) {
     const n = N('n'), late = x => all(isIn(x), o('gt', x, L(12))), base = [own('n', int(0), '0'), ...P('inc', [], { n: o('add', n, L(1)) })], hit = own('hit', boo, false), last = own('last', int(0), '0'), low = inv(o('lte', N('last'), L(12)))

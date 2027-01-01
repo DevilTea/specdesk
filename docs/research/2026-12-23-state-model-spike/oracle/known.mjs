@@ -256,6 +256,8 @@ function leaves(x, out = []) {
 // contains、in 的集合每個值都寫死時，換成一個一個比（any 加 eq），後面只看得到比較。別的集合（存下來的、清單的集合欄位、聯集、交集）不做，是看不懂的運算。
 // 沒有值拿來比是求不出值（11 章 D498 (1)）：any 照順序短路，第一個 eq 就求不出，和一個一個比相同；空的集合沒有東西可以比，先拿自己比一次，再當成不在裡面。
 // in 不收文字（11 章 D467 (1)、D484）：那是型別錯誤的規格，不算答案
+// 換好的節點帶著集合的值是哪一種（SET_OF），和比的那一邊不合時是型別錯誤的規格，也是沒有做（Shape.unable）
+export const SET_OF = Symbol('集合的值是哪一種'), kindOf = t => [t.scale ? 'decimal' : t.type, t.unit].filter(Boolean).join(' ')
 const SET = { contains: ['enum', 'text', 'integer'], in: ['enum', 'integer'] }
 function fromSet(x) {
   const no = s => `沒有做的運算：${x.op} ${s}`, two = Array.isArray(x.args) && x.args.length === 2
@@ -271,7 +273,8 @@ function fromSet(x) {
   }
   if (!isMap(v)) return no('的寫法看不懂')
   if (vs.some(l => !SET[x.op].includes(l.type) || l.type !== vs[0].type || l.scale !== undefined || l.value == null)) return no(`的值不是${x.op === 'in' ? '' : '文字、'}整數、enum`)
-  return vs.length ? { op: 'any', args: vs.map(literal => ({ op: 'eq', args: [v, { literal }] })) } : { op: 'all', args: [{ op: 'eq', args: [v, v] }, { literal: { type: 'boolean', value: false } }] }
+  const of = vs.length ? [...new Set(vs.map(kindOf))] : [s.literal.of ?? 'enum']
+  return vs.length ? { [SET_OF]: of, op: 'any', args: vs.map(literal => ({ op: 'eq', args: [v, { literal }] })) } : { [SET_OF]: of, op: 'all', args: [{ op: 'eq', args: [v, v] }, { literal: { type: 'boolean', value: false } }] }
 }
 function cleanExpr(x) {
   const flat = isMap(x) && has(SET, x.op) ? fromSet(x) : null
