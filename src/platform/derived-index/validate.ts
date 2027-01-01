@@ -2,7 +2,9 @@ import { canonicalJsonBytes } from '../../domain/canonical-json'
 import { isRecord } from '../../domain/validation'
 import { stableFindingPath } from '../reviews/decision-binding'
 import { breather } from '../semantic/breather'
-import { claimGate, type ClaimGate } from '../semantic/claim-plan'
+import { specErrors } from '../semantic/claim-errors'
+import { claimGate, claimMarks, type ClaimGate } from '../semantic/claim-plan'
+import { indexWorld } from '../semantic/index-contributors'
 import type { DerivedIndex, IndexedNode, ValidationContext, ValidationDiagnostic, ValidationLevel } from './index'
 import { sha256Digest } from './snapshot'
 
@@ -76,13 +78,14 @@ export function validateDerivedIndex(index: DerivedIndex): Promise<readonly Vali
  * 當成全部。不是主張的檢查只看內容，每份索引算一次。
  */
 export async function validateWith(index: DerivedIndex, gate: ClaimGate): Promise<readonly ValidationDiagnostic[]> {
+	if (index.pendingAssetContent.length > 0) throw new TypeError('The Asset contents of this index are not checked yet; call withAssetContent first.')
 	const claims = await claimDiagnostics(index, gate, { exampleRows: true })
 	return sortDiagnostics([...await contentDiagnostics(index), ...claims])
 }
 
 /** {@link validateWith} 只看主張的部分：不跑其他檢查，所以只想知道哪些主張還沒有結果時不必付整份驗證的時間（這時沒查完選不選得到的結果也不看例子列，D531，診斷會比 {@link validateWith} 多）。主張很多時分段做，中間讓別的請求做事。 */
 export async function claimDiagnostics(index: DerivedIndex, gate: ClaimGate, options: Pick<ValidationContext, 'exampleRows'> = {}): Promise<readonly ValidationDiagnostic[]> {
-	const context = { ...(index.config.context ?? {}), ...options, claims: gate }
+	const context = { ...(index.config.context ?? {}), ...options, claims: gate, content: () => contentDiagnostics(index) }
 	const found: ValidationDiagnostic[] = []
 	const breathe = breather()
 	for (const contributor of index.config.contributors) {
@@ -96,9 +99,14 @@ export async function claimDiagnostics(index: DerivedIndex, gate: ClaimGate, opt
 	return found
 }
 
+/** 一份索引要檢查的主張（`claim-plan.ts` 的 `claimMarks`）；狀態模型的主張帶上和 {@link claimDiagnostics} 一樣的錯。沒有這種主張時不看規格的錯。 */
+export function indexClaimMarks(index: DerivedIndex): Promise<ReadonlySet<string>> {
+	return claimMarks(indexWorld(index), async ({ rule, claim }) => specErrors(index, await contentDiagnostics(index)).ids(rule, claim))
+}
+
 const contents = new WeakMap<DerivedIndex, Promise<readonly ValidationDiagnostic[]>>()
 
-/** 不是主張的檢查，每份索引算一次；失敗的不留著。 */
+/** 不是主張的檢查，每份索引算一次；失敗的不留著。Asset 的內容還沒有比對時少了那幾筆，只有 {@link claimDiagnostics} 可以用。 */
 function contentDiagnostics(index: DerivedIndex): Promise<readonly ValidationDiagnostic[]> {
 	let found = contents.get(index)
 	if (!found) {
@@ -110,7 +118,6 @@ function contentDiagnostics(index: DerivedIndex): Promise<readonly ValidationDia
 }
 
 async function checkContent(index: DerivedIndex): Promise<readonly ValidationDiagnostic[]> {
-	if (index.pendingAssetContent.length > 0) throw new TypeError('The Asset contents of this index are not checked yet; call withAssetContent first.')
 	const found: ValidationDiagnostic[] = [...index.diagnostics]
 
 	// ID 唯一（20 §7）：每一份各報一筆，位置是它所在的檔案。

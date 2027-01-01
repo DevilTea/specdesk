@@ -21,7 +21,9 @@ import { lifecycleModelOf } from './lifecycle-model'
 import { membersReached } from './lifecycle-touch'
 import { compileAnchorAssume, createEvaluationMemo, effectCompositionFindings, ruleCompositionFindings, worldResources, type EvaluationMemo, type SetOfTarget } from './expression-compile'
 import { claimFindings } from './claim-check'
+import { specErrors } from './claim-errors'
 import { ruleClaims as statedClaims } from './claim-format'
+import { claimsAreOpen, openClaims, stateClaimsOf } from './state-claim'
 import { expressionReferences, inlineTypeElements, isListChange, ruleDefinitions, ruleEffects, ruleProperties, type ExpressionReference } from './expression-format'
 import { anchorSamplingFindings, ruleSamplingFindings } from './expression-sampling'
 import { ExpressionWorld } from './expression-world'
@@ -180,7 +182,7 @@ const EXPRESSION_REF_TARGET_KINDS: Readonly<Partial<Record<ExpressionReference['
 
 function extract(kind: SemanticResourceKind, resource: IndexedResource, claims: boolean): ContributedResource {
 	const data = resource.data
-	if (claims) claimsOpen.add(resource)
+	if (claims) openClaims(resource)
 	// schema 診斷只有 A 級（無法存放，只有繞過服務的檔案才會有）；B 級的資料不一致在檢查階段報（{@link dataInconsistencyFindings}，21 §4，D472）。
 	const diagnostics = validateSemanticData(kind, data, { id: resource.id, scope: 'storage', claims })
 	const elements: { id: string; kind: string; path: string }[] = []
@@ -643,6 +645,7 @@ async function ruleClaims(resource: IndexedResource, index: DerivedIndex, contex
 	const world = indexWorld(index)
 	if (world.rule(resource.id)?.file !== resource.file || resourceDeleted(index, resource)) return []
 	const found: ValidationDiagnostic[] = []
+	await lookAtStateClaims(resource, index, context)
 	const anchors = anchorsOf(resource.data)
 	if (anchors.some(anchor => anchor.assume !== undefined)) {
 		const counted = new Set(indexInvariantAnchors(index).ofRule(resource.id).map(anchor => anchor.index))
@@ -658,6 +661,18 @@ async function ruleClaims(resource: IndexedResource, index: DerivedIndex, contex
 	found.push(...placed(resource, await effectValueFindings(world, resource.id, lifecycles, context.claims)))
 	found.push(...placed(resource, await invariantProofFindings(world, resource.id, lifecycles, context.claims)))
 	return found
+}
+
+/**
+ * 狀態模型的主張（17 §2；`state-claim.ts`）：現在沒有結果的記在閘門裡，由背景去算（D499）。還沒有開放，所以平常一條都沒有；結果也還沒有人讀，診斷由後面的 PR 做（計畫 4a (3)），要等結果的閘門（`wait`）因此不會算它。
+ * 只看幾個資源的驗證（`focused`）不問：索引只有一部分的規格，走狀態要看整份（`claim-slice.ts`）。
+ */
+async function lookAtStateClaims(resource: IndexedResource, index: DerivedIndex, context: ValidationContext): Promise<void> {
+	if (context.focused || !context.claims || !context.content) return
+	const claims = stateClaimsOf(indexWorld(index), resource)
+	if (claims.length === 0) return
+	const errors = specErrors(index, await context.content())
+	for (const { id, path } of claims) context.claims.look(indexWorld(index), { kind: 'stateClaim', rule: resource.id, claim: id, invalid: errors.ids(resource.id, id) }, { node: resource.id, path })
 }
 
 /** 一個操作的主張：同一個結果的兩個 `effect` 不一致（D464 (2)、D495，`operation-conclusions.ts`），系統挑不挑得到值（D524，`choice-checks.ts`），操作後的值合不合型別（D519，`effect-results.ts`），和有沒有輸入選得到每個結果（D531，`outcome-selection.ts`）。 */
@@ -706,8 +721,6 @@ function diagnosticsFree(resource: IndexedResource): boolean {
 }
 
 const fullChecks = new WeakMap<IndexedResource, readonly Diagnostic[]>()
-/** 用開放主張的設定擷取的資源（{@link semanticIndexContributors} 的 `claims`，17 §9.1）；每一份設定建自己的索引，資源不共用。 */
-const claimsOpen = new WeakSet<IndexedResource>()
 
 /**
  * 節點內容兩級都檢查的結果（`validateSemanticData` 的 `'all'`），每個索引裡的資源算一次：B 級的資料不一致（{@link dataInconsistencyFindings}）和
@@ -716,7 +729,7 @@ const claimsOpen = new WeakSet<IndexedResource>()
 function fullSemanticCheck(kind: SemanticResourceKind, resource: IndexedResource): readonly Diagnostic[] {
 	let found = fullChecks.get(resource)
 	if (!found) {
-		found = validateSemanticData(kind, resource.data, { id: resource.id, claims: claimsOpen.has(resource) })
+		found = validateSemanticData(kind, resource.data, { id: resource.id, claims: claimsAreOpen(resource) })
 		fullChecks.set(resource, found)
 	}
 	return found
@@ -1111,7 +1124,7 @@ const SEMANTIC_CHECKS: Readonly<Partial<Record<SemanticResourceKind, SemanticChe
  * 診斷碼和訊息和原本寫入拒絕時相同（`semantic.*`），帶 `node`。
  */
 function dataInconsistencyFindings(kind: SemanticResourceKind, resource: IndexedResource, index: DerivedIndex): readonly ValidationDiagnostic[] {
-	const found = dataInconsistencies(fullSemanticCheck(kind, resource), validateSemanticData(kind, resource.data, { id: resource.id, scope: 'storage', claims: claimsOpen.has(resource) }))
+	const found = dataInconsistencies(fullSemanticCheck(kind, resource), validateSemanticData(kind, resource.data, { id: resource.id, scope: 'storage', claims: claimsAreOpen(resource) }))
 	if (found.length === 0) return []
 	const level = resourceDeleted(index, resource) ? 'warning' as const : 'error' as const
 	return found.map(item => ({ ...item, level, file: resource.file, node: resource.id }))

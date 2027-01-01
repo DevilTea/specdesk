@@ -313,3 +313,53 @@ describe('整數的編號和算出來的數比', () => {
 		expect(picked.ask('reach')).toMatch(/^(?:holds|undecided)/u)
 	})
 })
+
+/**
+ * 編號由參數給、放進清單當識別值，所以剛好是 1（`us` 一直只有一筆）的那一步一定做得到。比的、存的是整筆 `record` 時，要走進欄位才看得到是哪兩個值在比。
+ */
+describe('整數的編號在整筆 `record` 裡和算出來的數、小數比', () => {
+	const record = (...keys: readonly string[]) => ({ type: 'record', fields: keys.map(key => field(key, { type: 'integer' })) })
+	const A = record('a')
+	const count: Json = { op: 'count', list: 'us', as: 'u' }
+	const FIRST = cmp('eq', { op: 'count', list: 'keys', as: 'k' }, int(0))
+	const keep = { keys: { edit: { add: [{ record: { id: n('id') } }] } } }
+	const base = [noun('id', ID), noun('us', { type: 'list', identity: 'id', fields: [field('id', TEXT)] }, { ...SYSTEM, initial: [{ id: 'a' }] }), noun('keys', { type: 'list', identity: 'id', fields: [field('id', ID)] }, { ...SYSTEM, initial: [] }), flag('h'), ...does('turn', { h: TRUE })]
+	const order = (set: Json, when: Json = FIRST) => does('order', { ...set, ...keep }, { params: ['id'], when })
+	const holder = (type: Json, initial: Json, set: Json) => [...base, noun('rec', type, { ...SYSTEM, initial }), ...order({ rec: set })]
+	const inA = holder(A, { a: '-9' }, { record: { a: n('id') } })
+	const last = [...base, noun('last', { type: 'integer' }, { ...SYSTEM, initial: '-9' }), ...order({ last: n('id') })]
+	const same = (left: unknown, right: unknown) => cmp('eq', left, right)
+	const at5 = noun('weight', { type: 'decimal', scale: 1 }, { ...SYSTEM, initial: '4.0' })
+	const formula = (expression: Json) => formulas(A, ['f', { record: { a: expression } }])
+	const inner = { formula: 'f', follow: ['a'] }
+	const chosen = [...base, noun('last', { type: 'integer' }, { ...SYSTEM, initial: '-9' }), flag('did'), flag('measured'), noun('size', A, { ...SYSTEM, initial: { a: '-1' } }), ...order({ last: n('id'), did: TRUE }, all(FIRST, not(yes(n('did'))))), ...does('measure', { size: { op: 'if', condition: yes(n('h')), then: { record: { a: count } }, else: { record: { a: int(-2) } } }, measured: TRUE }, { when: all(yes(n('did')), yes(n('h'))) })]
+	const rows = { type: 'list', identity: 'id', fields: [field('id', TEXT), field('r', A)] }
+
+	const cases: Readonly<Record<string, readonly [operations: readonly SemanticOperation[], clash: unknown, id: number]>> = {
+		和筆數比: [inA, same(n('rec'), { record: { a: count } }), 1],
+		'寫在右邊': [inA, same({ record: { a: count } }, n('rec')), 1],
+		和讀小數的比: [[...inA, at5, ...does('weigh', { weight: lit('decimal', '6.0') })], same(n('rec'), { record: { a: n('weight') } }), 4],
+		條件裡比: [[...inA, flag('lit'), ...does('light', { lit: TRUE }, { when: same(n('rec'), { record: { a: count } }) })], yes(n('lit')), 1],
+		'由 `if` 選出來的整筆存進去，之後讀欄位': [chosen, all(yes(n('measured')), same(n('last'), { noun: 'size', follow: ['a'] })), 1],
+		巢狀: [holder({ type: 'record', fields: [field('o', A)] }, { o: { a: '-9' } }, { record: { o: { record: { a: n('id') } } } }), same(n('rec'), { record: { o: { record: { a: count } } } }), 1],
+		兩個欄位: [holder(record('a', 'b'), { a: '-9', b: '5' }, { record: { a: n('id'), b: int(5) } }), same(n('rec'), { record: { a: count, b: int(5) } }), 1],
+		清單的一欄: [[...base, noun('ls', rows, { ...SYSTEM, initial: [{ id: 'a', r: { a: '-9' } }] }), ...order({ ls: { edit: { change: { set: { r: { record: { a: n('id') } } } } } } })], { op: 'exists', list: 'ls', as: 'x', holds: same({ field: 'r', of: 'x' }, { record: { a: count } }) }, 1],
+		從公式算出來的整筆讀一個欄位: [[...last, formula(count)], same(n('last'), inner), 1],
+		'從公式算出來的整筆讀一個欄位，是算出來的固定的數': [[...last, formula(cmp('add', int(2000), int(3000)))], same(n('last'), inner), 5000],
+	}
+	it.each(Object.entries(cases))('%s：不能說一直不同', async (_, [operations, clash, id]) => {
+		const space = await at(operations, { never: { kind: 'invariant', assert: not(clash) }, reach: { kind: 'reachability', assert: clash } })
+		expect(space.ask('never')).toMatch(new RegExp(`^fails .*order\\(id=${id}\\):done(?: |$)`, 'u'))
+		expect(space.ask('reach')).toMatch(/^holds/u)
+	})
+
+	it('只試了幾個的參數算過之後、由 `if` 選出來的整筆存進去：和直接存一樣，不能說成立', async () => {
+		const tripled = cmp('mul', n('p'), int(3))
+		const choose = (then: Json, other: Json) => ({ op: 'if', condition: yes(n('h')), then, else: other })
+		const turn = [noun('p', { type: 'integer' }), flag('h'), ...does('turn', { h: TRUE })]
+		const inside = await at([...turn, noun('rec', A, { ...SYSTEM, initial: { a: '0' } }), ...does('put', { rec: choose({ record: { a: tripled } }, { record: { a: int(0) } }) }, { params: ['p'] })], { c: { kind: 'invariant', assert: not(same({ noun: 'rec', follow: ['a'] }, int(3000))) } })
+		expect(inside.ask('c')).toMatch(/^(?:fails|undecided) /u)
+		const straight = await at([...turn, noun('v', { type: 'integer' }, { ...SYSTEM, initial: '0' }), ...does('put', { v: choose(tripled, int(0)) }, { params: ['p'] })], { c: { kind: 'invariant', assert: not(same(n('v'), int(3000))) } })
+		expect(straight.ask('c')).toMatch(/^(?:fails|undecided) /u)
+	})
+})

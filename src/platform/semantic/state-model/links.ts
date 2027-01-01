@@ -3,7 +3,7 @@ import type { RuleClaim } from '../claim-format'
 import { compiledName } from '../decision-table-compile'
 import type { ExpressionWorld } from '../expression-world'
 import { fieldValueType, refReferences, setElementType, type StoredFieldType, type StoredNounType } from '../noun-type'
-import { amountsOf, factsOf, fixedValues, wholeParts, type Comparison, type Facts, type Part } from './facts'
+import { amountsOf, comparedParts, factsOf, fixedValues, partParents, storedPart, type Comparison, type Facts } from './facts'
 import { numberOf, wholeText } from './numbers'
 import { environmentEvents } from './parts'
 import { ownerOf } from './subjects'
@@ -99,34 +99,19 @@ export function linkNames(world: ExpressionWorld, facts: Pick<Facts, 'comparison
 	for (const noun of nouns) eachScalar(world, world.noun(noun)?.type, initial(noun), noun, (type, value, key) => {
 		if (type?.type === 'text' || type?.type === 'integer') noteText([key], value)
 	})
-	const operands = (value: unknown, items: Item | undefined, context: Comparison['context']) => facts.parents(value, items, context).map(item => item.place)
-	const linkParts = (parts: readonly Part[], context: Comparison['context']) => {
-		const written = parts.flatMap(part => part.written)
-		const keys = [...parts.flatMap(part => part.places), ...written.flatMap(({ value, items }) => operands(value, items, context))].map(touch).filter(key => key !== undefined)
+	// `count` 的 `where` 裡的比較另外列在 `comparisons`，不和外面比的數連在一起。
+	for (const comparison of facts.comparisons) for (const parts of comparedParts(world, facts, comparison)) {
+		const keys = parts.flatMap(part => partParents(facts, part, comparison.context)).map(({ place }) => touch(place)).filter(key => key !== undefined)
 		join(keys)
-		for (const { value, items } of written) literals(value, items, context, keys)
-	}
-	for (const comparison of facts.comparisons) {
-		const { args, items, context } = comparison
-		// 整筆 `record`、整份清單的比較：一個欄位一個欄位連。
-		const whole = wholeParts(world, facts, comparison)
-		if (whole.length > 0) {
-			for (const parts of whole) linkParts(parts, context)
-			continue
-		}
-		// `count` 的 `where` 裡的比較另外列在 `comparisons`，不和外面比的數連在一起。
-		const keys = args.flatMap(arg => operands(arg, items, context)).map(touch).filter(key => key !== undefined)
-		join(keys)
-		literals(args, items, context, keys)
+		for (const { value, items } of parts.flatMap(part => part.written)) literals(value, items, comparison.context, keys)
 	}
 	for (const [key, sources] of facts.sources) {
 		const own = touch(facts.places.get(key)!)
 		if (own === undefined) continue
 		for (const source of sources) {
-			const from = source.by === 'places' ? source.places : facts.parents(source.value, source.items, source.context).filter(item => !item.arithmetic).map(item => item.place)
-			join([own, ...from.map(touch)])
-			if (source.by === 'value') literals(source.value, source.items, source.context, [own])
-			else for (const { value, items } of source.written) literals(value, items, source.context, [own])
+			const part = storedPart(world, source)
+			join([own, ...partParents(facts, part, source.context).filter(item => !item.arithmetic).map(item => touch(item.place))])
+			for (const { value, items } of part.written) literals(value, items, source.context, [own])
 		}
 	}
 	return {

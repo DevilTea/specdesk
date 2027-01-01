@@ -6,7 +6,7 @@ import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { factsOf } from '../src/platform/semantic/state-model/facts'
 import { valuesOf } from '../src/platform/semantic/state-model/values'
 import { all, any, claimSpace, does, FALSE, flag, happens, n, not, NUMBER, SYSTEM, TRUE } from './support/state-claim'
-import { cmp, field, int, type Json, lit, noun, rule, yes } from './support/state-model'
+import { cmp, effect, field, int, type Json, lamp, lit, noun, operation, outcome, rule, yes } from './support/state-model'
 
 // 「不同的編號之間當成不會重複」什麼時候列、列出哪幾種（17 §5.3〔D559、D587 (7)〕；docs/plan/state-model.md §3.3 要求的題目）。答案照 17 章手推。
 
@@ -203,5 +203,78 @@ describe('編號和規格寫死的數比', () => {
 		const spec = (type: Json, start: string, value: Json) => [noun('id', type), noun('q', type), noun('newTicket', type), noun('last', type, { ...SYSTEM, initial: start }), list('tickets', type), ...does('pick', { last: n('id') }, { when: same(n('last'), value), ...fresh('id') }), ...does('ticket', { tickets: row({ id: n('newTicket') }) }, fresh('newTicket'))]
 		const space = await claimSpace(cleanup, spec(ID, '77', int(77)), { c: { kind: 'recoverability', for: ['q'], when: START, assert: same(n('last'), n('q')) } })
 		expect([space.ask('c'), apart(space.limits('c'))]).toEqual(['holds', ['names_apart id tickets.id']])
+	})
+})
+
+/** 整筆 `record` 的比較，拿來比的是裡面的欄位：`id` 挑 1 時和 `ts` 一開始就有的 1 撞號，`ts` 也剛好只有一筆。 */
+describe('編號在整筆 `record` 裡比', () => {
+	const INT = { type: 'integer' }
+	const A = { type: 'record', fields: [field('a', INT)] }
+	const size = { op: 'count', list: 'ts', as: 'k' }
+	const base = (type: Json, initial: Json, set: Json) => [noun('id', ID), list('ts', ID, [{ id: '1' }]), noun('rec', type, { ...SYSTEM, initial }), ...does('order', { rec: set }, fresh('id'))]
+	const inA = base(A, { a: '-9' }, { record: { a: n('id') } })
+	const IN = { type: 'record', fields: [field('o', A)] }
+	const AB = { type: 'record', fields: [field('a', INT), field('b', INT)] }
+	const formulas = rule('tmp:formulas', { expression: { formulas: { size: { type: INT, expression: size } } } })
+	const weight = noun('weight', { type: 'decimal', scale: 1 }, { ...SYSTEM, initial: '1.0' })
+	const cases: Readonly<Record<string, readonly [operations: readonly SemanticOperation[], clash: unknown]>> = {
+		筆數: [inA, same(n('rec'), { record: { a: size } })],
+		'筆數，`ts` 的別的欄位會變': [[noun('id', ID), list('ts', ID, [{ id: '1', v: '3' }], [field('v', INT)]), ...does('touch', { ts: { edit: { change: { set: { v: int(7) } } } } }), ...inA.slice(2)], same(n('rec'), { record: { a: size } })],
+		經過公式: [[...inA, formulas], same(n('rec'), { record: { a: { formula: 'size' } } })],
+		兩個欄位: [base(AB, { a: '-9', b: '5' }, { record: { a: n('id'), b: int(5) } }), same(n('rec'), { record: { a: size, b: int(5) } })],
+		巢狀: [base(IN, { o: { a: '-9' } }, { record: { o: { record: { a: n('id') } } } }), same(n('rec'), { record: { o: { record: { a: size } } } })],
+		小數: [[...inA, weight], same(n('rec'), { record: { a: n('weight') } })],
+		寫死的: [inA, same(n('rec'), { record: { a: int(1) } })],
+	}
+	it.each(Object.entries(cases))('%s：要列，或沒有查完', async (_, [operations, clash]) => {
+		const space = await claimSpace(cleanup, operations, { c: never(clash) })
+		if (space.ask('c') === 'holds') expect(apart(space.limits('c')).join()).toMatch(/^names_apart .*ts\.id/u)
+		else expect(space.ask('c')).toMatch(/^undecided /u)
+		// 之後查得完時也不能漏，所以直接看會列哪幾種。
+		const [relevant, claim] = [space.relevant('c'), space.claim('c')]
+		expect(valuesOf(space.world, factsOf(space.world, relevant, claim), relevant, claim).apart.length).toBeGreaterThan(1)
+	})
+
+	it('整筆比逼出 1，先被別種編號占住', async () => {
+		const spec = [
+			noun('id', ID), noun('tid', ID), list('us', ID, [{ id: '50' }]), list('zs', ID), noun('rec', A, { ...SYSTEM, initial: { a: '-3' } }), noun('last', INT, { ...SYSTEM, initial: '-9' }),
+			...does('put', { zs: row({ id: n('tid') }), rec: { record: { a: n('tid') } } }, { when: same({ op: 'count', list: 'zs', as: 'k' }, int(0)), ...fresh('tid') }),
+			...does('order', { last: n('id') }, { when: same(n('rec'), { record: { a: { op: 'count', list: 'us', as: 'k' } } }), ...fresh('id') }),
+		]
+		const space = await claimSpace(cleanup, spec, { c: never(same(n('last'), int(1))) })
+		if (space.ask('c') === 'holds') expect(apart(space.limits('c'))).not.toEqual([])
+		else expect(space.ask('c')).toMatch(/^(?:undecided|fails) /u)
+	})
+})
+
+describe('`ref` 和主體的名字', () => {
+	it('`ref` 欄位存的是它指的那一種', async () => {
+		const few = (key: string) => cmp('lt', { op: 'count', list: key, as: 'k' }, int(2))
+		const spec = [
+			noun('id', ID), noun('tid', ID), noun('lid', CODE), list('os', ID), list('ts', ID), list('ls', CODE, [], [field('ord', { type: 'ref', list: 'os' })]),
+			...does('order', { os: row({ id: n('id') }), ls: row({ id: n('lid'), ord: n('id') }) }, { when: few('os'), ...fresh('id', 'lid') }),
+			...does('ticket', { ts: row({ id: n('tid') }) }, { when: few('ts'), ...fresh('tid') }),
+		]
+		const claims = {
+			other: never(some('ts', 't', some('ls', 'l', same(at('t'), at('l', 'ord'))))),
+			own: { kind: 'invariant', assert: { op: 'forall', list: 'ls', as: 'l', holds: some('os', 'o', same(at('o'), at('l', 'ord'))) } },
+		}
+		const space = await claimSpace(cleanup, spec, claims)
+		expect([space.ask('other'), apart(space.limits('other'))]).toEqual(['holds', ['names_apart os.id ts.id']])
+		expect([space.ask('own'), apart(space.limits('own'))]).toEqual(['holds', []])
+	})
+
+	it('好幾種主體都用整數名字：存起來再和另一種比，或直接比', async () => {
+		const kind = (key: string, by: string, stored: string) => [
+			noun(by, ID), lamp(key, { per: { nounId: `tmp:${by}` } }), noun(stored, { type: 'integer' }, { ...SYSTEM, initial: '-1' }),
+			operation(`open${key}`, [outcome('done', { creates: `tmp:${key}`, changes: [stored], choices: [{ noun: by, fresh: true }] })]), effect(`tmp:e_${key}`, `open${key}`, 'done', { [stored]: n(by) }),
+		]
+		const exists = (key: string) => ({ state: { lifecycleId: `tmp:${key}` }, in: ['off'] })
+		const claims = { stored: never(all(same(n('va'), n('vb')), cmp('gt', n('va'), int(0)))), named: never(all(same(n('acc'), n('car')), exists('la'), exists('lb')), { for: ['acc', 'car'] }) }
+		const space = await claimSpace(cleanup, [...kind('la', 'acc', 'va'), ...kind('lb', 'car', 'vb')], claims)
+		for (const key of Object.keys(claims)) {
+			if (space.ask(key) === 'holds') expect(apart(space.limits(key))).toEqual(['names_apart acc car'])
+			else expect(space.ask(key)).toMatch(/^undecided /u)
+		}
 	})
 })

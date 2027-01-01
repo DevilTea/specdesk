@@ -4,6 +4,7 @@ import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, type JsonObject, type JsonValue } from '../../domain/validation'
 import type { WorldResource } from './expression-world'
 import { DERIVED_PREDICATE_PREFIX, lifecycleCompiledName, lifecycleElementIdOfName, STATE_VARIABLE_PREFIX } from './lifecycle-elements'
+import { INITIAL_FIELD } from './noun-state'
 
 /**
  * 由內容決定的 ID（11 §7.4「證明和抽樣在哪裡算」的「結果不隨內部 ID 改變」）：切出來的內容算之前，把每個 ID 換成由它指的東西的內容算出來的 ID，算完再換回來。
@@ -24,8 +25,8 @@ import { DERIVED_PREDICATE_PREFIX, lifecycleCompiledName, lifecycleElementIdOfNa
  * **順序沒有意義的**：物件的 key 照換過的 ID 排；{@link unordered} 的陣列也是。其他的陣列（運算元、結果、`rules`、錨點…）順序有意義，照原樣。
  */
 export type Labels = Readonly<{
-	/** 換成由內容決定的 ID（字串裡是 ID、或 ID 衍生的名稱才換）。 */
-	apply: <T>(value: T) => T
+	/** 換成由內容決定的 ID（字串裡是 ID、或 ID 衍生的名稱才換）；`value` 是一個資源的內容時，`holder` 是那個資源的 ID（一開始的值是不是文字要看它的型別）。 */
+	apply: <T>(value: T, holder?: string) => T
 	/** 換回原本的 ID。 */
 	revert: <T>(value: T) => T
 }>
@@ -53,10 +54,11 @@ function unordered(name: string | undefined, value: readonly unknown[]): boolean
 	return name !== undefined && ((SETS.has(name) && value.every(item => typeof item === 'string')) || (name === 'choices' && value.every(item => isRecord(item) && typeof item.noun === 'string')) || (name === 'fields' && value.every(item => isRecord(item) && typeof item.id === 'string')))
 }
 
-/** `holder` 的這個欄位寫的是文字：文字的字面值（單一的、集合的）、enum 值的傳輸值，和樣式。 */
+/** `holder` 的這個欄位寫的是文字：文字的字面值（單一的、集合的）、enum 值的傳輸值、樣式，和文字名詞一開始的值（17 §9.1；型別要看別的名詞的，{@link replaced} 另外看）。 */
 export function isText(field: string, holder: Readonly<Record<string, unknown>>): boolean {
-	return field === 'pattern' || (field === 'value' && (holder.type === 'text' || isUuidV7(holder.id))) || (field === 'values' && holder.type === 'set' && holder.of === 'text')
+	return field === 'pattern' || (field === 'value' && (holder.type === 'text' || isUuidV7(holder.id))) || (field === 'values' && holder.type === 'set' && holder.of === 'text') || (field === INITIAL_FIELD && isWrittenText(holder.type))
 }
+const isWrittenText = (type: unknown): boolean => type === 'text' || (isRecord(type) && (type.type === 'text' || (type.type === 'set' && isWrittenText(type.of))))
 
 /** 一個 ID 在內容裡怎麼寫。 */
 type Token = (id: string) => string
@@ -236,8 +238,11 @@ function idOf(color: string): string {
 
 /**
  * 一份切出來的內容的 ID 要換成什麼；`slice` 是裡面的資源和給檢查讀的內容。同樣的內容不管用哪一組 ID、照什麼順序給，換出來的都相同。
+ *
+ * `whole` 是給整份規格用的：分不出來的先全部照名稱分，名稱也相同的一群一群分（{@link apart}），不是一次挑一個。一次一個的時間隨分不出來的數量平方成長，整份規格常有幾百個長得一樣的名詞、只有文字的 Rule。代價是改名可能換
+ * 出不同的 ID；整份規格的鍵本來就含名稱。
  */
-export function labelsOf(colors: Colors, slice: ReadonlyMap<WorldResource, JsonObject>): Labels {
+export function labelsOf(colors: Colors, slice: ReadonlyMap<WorldResource, JsonObject>, whole = false): Labels {
 	const shapes = [...slice].map(([resource, data]) => ({ resource, data, ...shapeOf(data) }))
 	const placed = shapes.map(({ resource, uses }) => ({ owner: resource.id, uses }))
 	const names = new Map(shapes.flatMap(({ resource, data, declared }) => [[resource.id, data] as const, ...declared]).map(([id, data]) => [id, isRecord(data) && typeof data.key === 'string' ? data.key : '']))
@@ -245,7 +250,7 @@ export function labelsOf(colors: Colors, slice: ReadonlyMap<WorldResource, JsonO
 	for (const { owner, uses } of placed) {
 		for (const id of [owner, ...uses.map(use => use.id)]) if (!known.has(id)) known.set(id, colors.token(id))
 	}
-	split(known, placed, names)
+	split(known, placed, names, whole)
 	const to = new Map<string, string>()
 	const back = new Map<string, string>()
 	for (const [id, color] of known) {
@@ -256,7 +261,7 @@ export function labelsOf(colors: Colors, slice: ReadonlyMap<WorldResource, JsonO
 	}
 	const texts = textual(new Map(shapes.flatMap(({ resource, data, declared }) => [[resource.id, data] as const, ...declared])))
 	// 換過的 ID 由內容的雜湊算出，不會剛好和文字相同，所以換回來時不必分。
-	return { apply: value => replaced(value, to, texts) as typeof value, revert: value => replaced(value, back) as typeof value }
+	return { apply: (value, holder) => replaced(value, to, texts, undefined, holder !== undefined && texts.has(holder)) as typeof value, revert: value => replaced(value, back) as typeof value }
 }
 
 /** 值是文字（或指到用文字識別的一筆）的名詞、欄位和公式：主張帶著的輸入和例子的值寫在它們的 ID（或衍生的名稱）底下，只有看型別才知道是不是 ID。 */
@@ -281,7 +286,7 @@ function textual(contents: ReadonlyMap<string, unknown>): ReadonlySet<string> {
 }
 
 /** 顏色相同的 ID 分開（檔頭第 2 段）：每一輪用「誰在哪裡用到它」和「它裡面用到什麼」換一次顏色，分不出更多時挑名稱（`names`）排在前面的一個，直到每個 ID 的顏色都不同。 */
-function split(known: Map<string, string>, placed: readonly Readonly<{ owner: string; uses: readonly Use[] }>[], names: ReadonlyMap<string, string>): void {
+function split(known: Map<string, string>, placed: readonly Readonly<{ owner: string; uses: readonly Use[] }>[], names: ReadonlyMap<string, string>, whole: boolean): void {
 	const groupsOf = (ids: Iterable<string>) => {
 		const groups = new Map<string, string[]>()
 		for (const id of ids) {
@@ -310,6 +315,18 @@ function split(known: Map<string, string>, placed: readonly Readonly<{ owner: st
 		for (const [id, now] of next) known.set(id, now)
 		tied = groupsOf(tied.flat())
 		if (tied.reduce((sum, same) => sum + same.length, 0) - tied.length < before) continue
+		if (whole) {
+			const left = tied.length
+			for (const id of tied.flat()) known.set(id, hash(color(id), names.get(id) ?? ''))
+			const still = groupsOf(tied.flat())
+			if (still.length !== left || still.flat().length !== tied.flat().length) {
+				tied = still
+				continue
+			}
+			apart(known, tied.flat(), placed)
+			tied = groupsOf(tied.flat())
+			continue
+		}
 		const [first] = [...tied].sort((a, b) => compare(color(a[0]!), color(b[0]!)))
 		const [chosen] = [...first!].sort((a, b) => compare(names.get(a) ?? '', names.get(b) ?? ''))
 		known.set(chosen!, hash(color(chosen!), 'first'))
@@ -317,12 +334,59 @@ function split(known: Map<string, string>, placed: readonly Readonly<{ owner: st
 	}
 }
 
+/**
+ * 名稱也分不出來的（`ids`），照「直接或間接用到彼此」分成互不相干的幾群：顏色相同的兩群整群對調，內容不變，所以誰先誰後都一樣，一次全部編號。只剩自己一群、裡面還有相同的（例如繞成一圈的），挑一個出來。
+ * 每一輪不是分完同樣的群，就是每一群各挑一個，所以輪數看一群有多大，不看有幾群。
+ */
+function apart(known: Map<string, string>, ids: readonly string[], placed: readonly Readonly<{ owner: string; uses: readonly Use[] }>[]): void {
+	const parent = new Map(ids.map(id => [id, id]))
+	const rootOf = (id: string): string => {
+		let root = id
+		while (parent.get(root) !== root) root = parent.get(root)!
+		for (let at = id; at !== root;) {
+			const next = parent.get(at)!
+			parent.set(at, root)
+			at = next
+		}
+		return root
+	}
+	for (const { owner, uses } of placed) {
+		for (const { id, steps } of uses) {
+			const [first, ...rest] = [owner, id, ...steps.flatMap(step => typeof step === 'string' ? [] : [step.id])].filter(item => parent.has(item))
+			for (const other of rest) parent.set(rootOf(other), rootOf(first!))
+		}
+	}
+	const clusters = new Map<string, string[]>()
+	for (const id of ids) {
+		const root = rootOf(id)
+		const cluster = clusters.get(root)
+		if (cluster) cluster.push(id)
+		else clusters.set(root, [id])
+	}
+	const alike = new Map<string, string[][]>()
+	for (const cluster of clusters.values()) {
+		const sign = hash(cluster.map(id => known.get(id)!).sort())
+		const same = alike.get(sign)
+		if (same) same.push(cluster)
+		else alike.set(sign, [cluster])
+	}
+	for (const [sign, same] of alike) {
+		// 顏色相同、群的樣子不同的（三個一圈和六個一圈）也在這裡分開。
+		for (const [at, cluster] of same.entries()) for (const id of cluster) known.set(id, hash(known.get(id)!, sign, at))
+		if (same.length > 1) continue
+		const counts = new Map<string, number>()
+		for (const id of same[0]!) counts.set(known.get(id)!, (counts.get(known.get(id)!) ?? 0) + 1)
+		const chosen = same[0]!.filter(id => counts.get(known.get(id)!)! > 1).sort((a, b) => compare(known.get(a)!, known.get(b)!))[0]
+		if (chosen !== undefined) known.set(chosen, hash(known.get(chosen)!, 'first'))
+	}
+}
+
 const BARE = '[0-9a-f]{12}7[0-9a-f]{3}[89ab][0-9a-f]{15}'
 /** 文字裡的 ID：原本的寫法，和編譯時由 ID 衍生的名稱裡去掉連字號的（狀態變數接了好幾個）。衍生的名稱多一種時要加在這裡，否則結果裡的名稱對不回原本的 ID，反例也不能重放。 */
 const IDS = new RegExp(`[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}|(?<=x|${STATE_VARIABLE_PREFIX}|${DERIVED_PREDICATE_PREFIX})(?:${BARE})+`, 'gu')
 
-/** 有 `texts`（{@link textual}）時是換成由內容決定的 ID：文字不換，物件的 key 和順序沒有意義的陣列照換過的 ID 排好，內容的順序才不隨 ID 改變；換回來時照原樣。 */
-function replaced(value: unknown, table: ReadonlyMap<string, string>, texts?: ReadonlySet<string>, name?: string): unknown {
+/** 有 `texts`（{@link textual}）時是換成由內容決定的 ID：文字不換，物件的 key 和順序沒有意義的陣列照換過的 ID 排好，內容的順序才不隨 ID 改變；換回來時照原樣。`textual` 是這份內容屬於一個文字名詞。 */
+function replaced(value: unknown, table: ReadonlyMap<string, string>, texts?: ReadonlySet<string>, name?: string, textual = false): unknown {
 	const order = texts !== undefined
 	const text = (from: string) => from.length < 33 ? from : from.replaceAll(IDS, (found) => {
 		if (found.includes('-')) return table.get(found) ?? found
@@ -339,7 +403,7 @@ function replaced(value: unknown, table: ReadonlyMap<string, string>, texts?: Re
 	if (value instanceof Map) return new Map([...value].map(([key, item]) => [replaced(key, table, texts), replaced(item, table, texts)]))
 	if (value instanceof Set) return new Set([...value].map(item => replaced(item, table, texts)))
 	if (typeof value === 'object' && value !== null) {
-		const raw = (key: string, item: unknown) => texts !== undefined && (isText(key, value as Record<string, unknown>) || (texts.has(lifecycleElementIdOfName(key) ?? key) && isPlainText(item)))
+		const raw = (key: string, item: unknown) => texts !== undefined && (isText(key, value as Record<string, unknown>) || ((texts.has(lifecycleElementIdOfName(key) ?? key) || (textual && key === INITIAL_FIELD)) && isPlainText(item)))
 		const entries = Object.entries(value).map(([key, item]): [string, unknown] => [text(key), raw(key, item) ? item : replaced(item, table, texts, key)])
 		return Object.fromEntries(order ? entries.sort(([a], [b]) => compare(a, b)) : entries)
 	}
@@ -357,6 +421,6 @@ const sortedBy = (item: unknown): string => {
 
 /** 切出來的資源換成由內容決定的 ID，照換過的 ID 排。檔名裡有 ID，檢查不讀，拿掉。 */
 export function relabeled(resources: readonly WorldResource[], labels: Labels): readonly WorldResource[] {
-	return resources.map((resource): WorldResource => ({ kind: resource.kind, id: labels.apply(resource.id), deleted: resource.deleted, data: labels.apply(resource.data as JsonValue) as JsonObject }))
+	return resources.map((resource): WorldResource => ({ kind: resource.kind, id: labels.apply(resource.id), deleted: resource.deleted, data: labels.apply(resource.data as JsonValue, resource.id) as JsonObject }))
 		.sort((a, b) => compare(a.id, b.id) || compare(a.kind, b.kind))
 }

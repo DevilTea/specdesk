@@ -1,10 +1,9 @@
 import type { GitSession } from '../git/isolated-git'
-import { indexWorld } from '../semantic/index-contributors'
-import { claimGate, claimMark, claimMarks, type ClaimGate, type OpenClaim } from '../semantic/claim-plan'
+import { claimGate, claimMark, type ClaimGate, type OpenClaim } from '../semantic/claim-plan'
 import { buildDerivedIndex, type DerivedIndex, type ValidationDiagnostic, type WorkspaceIndexConfig } from './index'
 import { gitTreeSnapshot } from './snapshot'
 import { replayedOn } from './new-contradictions'
-import { diagnosticMatchKey, diagnosticMatchKeyIn, markPreExisting, stablePathIn, validateWith, vanishedNodes } from './validate'
+import { diagnosticMatchKey, diagnosticMatchKeyIn, indexClaimMarks, markPreExisting, stablePathIn, validateWith, vanishedNodes } from './validate'
 
 /** merge 前驗證的結果（{@link validateMergeResult}）。 */
 export type MergeValidation = Readonly<{
@@ -73,7 +72,7 @@ export async function checkedNow(index: DerivedIndex): Promise<CheckedIndex> {
 
 /** {@link checkMergeIndexes} 比對的部分。`validate_change_set` 的 `mergeBlocked` 用同一份：兩邊各驗證一次的結果還要拿去標 `preExisting`，所以分開（`workspace-validation.ts`）。 */
 export async function compareForMerge({ index: result, diagnostics: found, gate }: CheckedIndex, { index: base, diagnostics: before, gate: baseGate }: CheckedIndex): Promise<MergeValidation> {
-	const unchanged = gate.open.length === 0 ? new Set<string>() : await claimMarks(indexWorld(base))
+	const unchanged = gate.open.length === 0 ? new Set<string>() : await indexClaimMarks(base)
 	const open = gate.open.filter(item => !unchanged.has(claimMark(item)))
 	const fresh = newKnownContradictions(found, before, { result, base })
 	const replays = claimGate('now')

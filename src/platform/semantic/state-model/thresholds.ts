@@ -4,7 +4,7 @@ import type { ExpressionWorld } from '../expression-world'
 import { OUTSIDE_FIELD } from '../noun-state'
 import { readsList } from '../noun-type'
 import type { Evaluator } from './evaluate'
-import { readPlaces, visitThrough, type Comparison, type Depth, type Facts } from './facts'
+import { partParents, readPlaces, storedPart, visitThrough, type Comparison, type Depth, type Facts } from './facts'
 import type { View } from './moment'
 import { FIXED_FROM, mapNames, textOf } from './names'
 import { numberOf, order, plus, type Rational } from './numbers'
@@ -165,7 +165,7 @@ export function thresholdsOf(world: ExpressionWorld, facts: Facts, relevant: Rel
 					return found === '' ? [] : [{ turn: found, what: whatOf(item.what), step: item.reached, doubts: item.doubts }]
 				})
 				// 直接設成的數超出上限被擋掉：當成放不下。
-				const set = own.some(({ what, by: stops }) => 'operation' in what && stops.some(by => probe.numbers.includes(by) && facts.sources.get(by)!.some(source => source.context.operation === what.operation && source.context.outcome === what.outcome && source.by === 'value' && !facts.parents(source.value, source.items, source.context).some(from => placeKey(from.place) === by && !source.context.given.has(from.place.noun)))))
+				const set = own.some(({ what, by: stops }) => 'operation' in what && stops.some(by => probe.numbers.includes(by) && facts.sources.get(by)!.some(source => source.context.operation === what.operation && source.context.outcome === what.outcome && !partParents(facts, storedPart(world, source), source.context).some(from => placeKey(from.place) === by && !source.context.given.has(from.place.noun)))))
 				return {
 					group: textOf([[...free, ...probe.direct].map(noun => now.moment.nouns.get(noun)), ownOf(state)]),
 					hit: seen?.equal === true && own.length === 0 && fits(probe, now, state),

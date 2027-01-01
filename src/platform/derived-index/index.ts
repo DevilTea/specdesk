@@ -136,6 +136,8 @@ export type ValidationContext = Readonly<{
 	run?: object
 	/** {@link IndexContributor.claims} 用的閘門（`semantic/claim-plan.ts`）：哪些主張超過上限，和現在還沒有結果的怎麼記。 */
 	claims?: import('../semantic/claim-plan').ClaimGate
+	/** {@link IndexContributor.claims} 用：這份索引不是主張的診斷（`validate.ts`，每份索引算一次）。狀態模型的主張要知道規格哪裡有錯（17 §5.4）；沒有人叫就不算。 */
+	content?: () => Promise<readonly ValidationDiagnostic[]>
 	/**
 	 * 只看幾個資源的驗證（`focused.ts`，寫入的回應）：索引只有部分的資源。要讀整個 Workspace 才算得對的檢查照原本的分析，例如 Lifecycle 的
 	 * guard 抽象（W-05：決策表讀的名詞不一定在索引裡；11 §7.4〔推得：D405〕寫入的回應照舊只附原本的分析）。

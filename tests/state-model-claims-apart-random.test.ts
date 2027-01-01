@@ -13,7 +13,7 @@ vi.setConfig({ testTimeout: 1_200_000 })
 const cleanup: string[] = []
 afterEach(async () => { await Promise.all(cleanup.splice(0).map(path => rm(path, { recursive: true, force: true }))) })
 
-const FIRST = Number(process.env.SPECDESK_TEST_SEED ?? 1)
+const FIRST = Number(process.env.SPECDESK_TEST_SEED ?? 71_000)
 const COUNT = Number(process.env.SPECDESK_TEST_COUNT ?? 20)
 
 it(`種子 ${FIRST} 開始的 ${COUNT} 份`, async () => {
@@ -23,10 +23,12 @@ it(`種子 ${FIRST} 開始的 ${COUNT} 份`, async () => {
 		const spec = randomApart(rng(seed))
 		const space = await claimSpace(cleanup, spec.operations, Object.fromEntries(spec.claims.map((claim, index) => [`c${index}`, claim])))
 		for (const index of spec.claims.keys()) {
-			const answer = space.answer(`c${index}`, { maxTime: 3_000, maxStates: 30_000 })
+			const options = { maxTime: 3_000, maxStates: 30_000 }
+			const answer = space.answer(`c${index}`, options)
 			if (answer.status !== 'holds') continue
 			const listed = answer.limits.some(limit => limit.kind === 'names_apart')
-			const clashes = spec.clashes(index)
+			const most = Object.fromEntries([...space.limits(`c${index}`, options).join('\n').matchAll(/^([ab]s)<=(\d+)$/gmu)].map(([, list, rows]) => [list, Number(rows)]))
+			const clashes = spec.clashes(index, most)
 			count[listed ? 'listed' : 'proven']++
 			if (clashes) count.needed++
 			if (clashes && !listed) found.push(`${seed}/c${index}`)

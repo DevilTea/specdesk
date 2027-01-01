@@ -4,7 +4,7 @@ import type { ExpressionWorld } from '../expression-world'
 import { listChange } from '../list-map'
 import { INITIAL_FIELD, OUTSIDE_FIELD } from '../noun-state'
 import { nounUses } from '../operation-returns'
-import { computesNumber, givenRead, type Facts } from './facts'
+import { comparedParts, givenRead, partComputes, partParents, storedPart, type Facts } from './facts'
 import { flowsOf } from './flows'
 import { isDecimal, linkNames, nameKind, type NameLinks } from './links'
 import { operationParts } from './parts'
@@ -55,10 +55,10 @@ export function apartNumbers(world: ExpressionWorld, facts: Facts, relevant: Pic
 	const keysWith = (place: Place): readonly string[] => [...new Set(both.flatMap(({ from, members }) => from.has(placeKey(place)) ? members.get(from.root(placeKey(place))) ?? [] : []))]
 	/** 和算出來的數（`count`、加減）比過、存過的地方：那個數可能剛好是任何一個，也沒有寫在哪裡。讀不到別的、算得出是哪幾個的不算，那些當成寫死的。 */
 	const computed = new Set<string>()
-	for (const { args, items, context } of facts.comparisons) if (computesNumber(world, args, context.given)) {
-		for (const { place } of args.flatMap(item => facts.parents(item, items, context))) computed.add(placeKey(place))
+	for (const comparison of facts.comparisons) for (const parts of comparedParts(world, facts, comparison)) if (parts.some(part => partComputes(world, part, comparison.context))) {
+		for (const { place } of parts.flatMap(part => partParents(facts, part, comparison.context))) computed.add(placeKey(place))
 	}
-	for (const [key, sources] of facts.sources) if (sources.some(source => source.by === 'value' && computesNumber(world, source.value, source.context.given))) computed.add(key)
+	for (const [key, sources] of facts.sources) if (sources.some(source => partComputes(world, storedPart(world, source), source.context))) computed.add(key)
 	const placeAt = (key: string): Place => links.known.get(key) ?? wide.known.get(key)!
 
 	const found = new Map<string, string>()
