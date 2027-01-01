@@ -188,8 +188,8 @@ describe('照名字處理不了的型別', () => {
 		UUID那種長度的文字: [{ type: 'text', maxLength: 36 }, 'zz', lit('text', 'zz')],
 	}
 
-	/** 照數字處理、或每一個值都試得到的：一開始就是 `q` 的那一組，和挑一次就是 `q` 的其他每一組，都走得到。 */
-	const counted = new Set(['小數', '時間點', '上下限都有寫的整數'])
+	/** 照數字處理、每一個值都試得到、或寫出來的和另外幾個都試得到的：一開始就是 `q` 的那一組，和挑一次就是 `q` 的其他每一組，都走得到。 */
+	const counted = new Set(['小數', '時間點', '上下限都有寫的整數', '值有限的文字', 'UUID那種長度的文字'])
 	it.each(Object.entries(types))('%s', async (name, [type, initial, literal]) => {
 		const start = cmp('eq', n('last'), literal)
 		const spec = [noun('q', type), noun('z', type), noun('last', type, { ...SYSTEM, initial }), ...does('pick', { last: n('z') }, { when: start, ...fresh('z') })]

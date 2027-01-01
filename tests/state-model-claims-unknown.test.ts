@@ -161,9 +161,9 @@ describe('不往下查，和其他原因', () => {
 		}
 	})
 
-	it('文字的樣式還不走；沒有查完，不是成立', async () => {
+	it('文字的樣式：每一個值都試（`state-model-claims-text-pattern.test.ts` 有完整的題目）', async () => {
 		const spec = [noun('code', { ...TEXT, pattern: '[A-C]' }, { initial: 'A', ...SYSTEM }), noun('next', { ...TEXT, pattern: '[A-C]' }), ...does('set', { code: n('next') }, { params: ['next'] })]
-		expect((await at(spec, { c: invariant(cmp('eq', n('code'), { literal: { type: 'text', value: 'A' } })) })).ask()).toMatch(/^undecided values_not_covered/u)
+		expect((await at(spec, { c: invariant(cmp('eq', n('code'), { literal: { type: 'text', value: 'A' } })) })).ask()).toBe('fails set(next=B):done')
 	})
 })
 
