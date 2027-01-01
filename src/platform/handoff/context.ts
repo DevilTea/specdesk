@@ -13,7 +13,7 @@ import { anchorsOf, isOperationAnchor } from '../semantic/anchors'
 import { ruleDecisionTableReport, type DecisionTableAnalysisView, type DecisionTableFinding } from '../semantic/decision-table-check'
 import { claimGate, onlyClaims, type ClaimGate } from '../semantic/claim-plan'
 import { indexGuardAbstraction, indexLifecycleResolver, indexSemanticSource, indexWorld } from '../semantic/index-contributors'
-import { stateModelViews } from '../semantic/state-model-views'
+import { checkedStateModelViews } from '../semantic/state-model-views'
 import { completeNodeRead, readNodeContentById, type SemanticNodeView } from '../semantic/reads'
 import { ruleDataVersions, type DataVersions } from '../semantic/text-patterns'
 import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD, SCENARIO_SECTIONS } from '../semantic/schema'
@@ -676,7 +676,7 @@ export function handoffContentReader(index: DerivedIndex, revisionOf?: (file: st
 			...(view.node.stepsText === undefined ? {} : { stepsText: view.node.stepsText }),
 			...(view.definitions === undefined ? {} : { definitions: view.definitions }),
 			...(view.properties === undefined ? {} : { properties: view.properties }),
-			...stateModelViews(index, { kind: resource.kind, id }),
+			...await checkedStateModelViews(index, { kind: resource.kind, id }, gate),
 			...(view.dataVersions === undefined ? {} : { dataVersions: view.dataVersions }),
 			...(view.replay === undefined ? {} : { replay: view.replay }),
 			...(view.examples === undefined ? {} : { examples: view.examples }),

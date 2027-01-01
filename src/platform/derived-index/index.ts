@@ -41,7 +41,7 @@ export type ValidationLevel = 'error' | 'warning' | 'advisory'
  */
 /** `reasons`、`claims`：狀態模型的主張沒有查完的原因，和這筆提醒牽連到的主張（17 §5.6、§9.2，`state-claim-findings.ts`）。 */
 /** `example`：例子表一致性檢查的附加資訊（哪一列、哪個欄、哪一層、列的來源和提示，W-03f）。 */
-export type ValidationDiagnostic = Diagnostic & Readonly<{ level: ValidationLevel; file?: string; node?: string; target?: string; missing?: string; unmatched?: string; kind?: DiagnosticKind; example?: import('../semantic/examples-check').ExampleFindingDetail; sampling?: import('../semantic/expression-sampling').SamplingDetail; reasons?: readonly import('../semantic/state-claim-findings').ClaimReason[]; claims?: readonly import('../semantic/state-claim-findings').NamedClaim[] }>
+export type ValidationDiagnostic = Diagnostic & Readonly<{ level: ValidationLevel; file?: string; node?: string; target?: string; missing?: string; unmatched?: string; kind?: DiagnosticKind; example?: import('../semantic/examples-check').ExampleFindingDetail; sampling?: import('../semantic/expression-sampling').SamplingDetail; reasons?: readonly import('../semantic/claim-evidence').ClaimReason[]; claims?: readonly import('../semantic/state-claim-findings').NamedClaim[] }>
 
 export type IndexedNode = Readonly<{
 	id: string

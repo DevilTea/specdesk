@@ -10,9 +10,10 @@ import { withGitSession } from '../src/platform/git/isolated-git'
 import { computeImpact } from '../src/platform/impact/impact'
 import { nodeDigests, semanticDiff } from '../src/platform/impact/semantic-diff'
 import { applySemanticBatch, type SemanticOperation } from '../src/platform/semantic/batch'
+import { claimGate } from '../src/platform/semantic/claim-plan'
 import { indexWorld } from '../src/platform/semantic/index-contributors'
 import { finalSubject } from '../src/platform/semantic/noun-state-check'
-import { stateModelViews } from '../src/platform/semantic/state-model-views'
+import { checkedStateModelViews, stateModelViews } from '../src/platform/semantic/state-model-views'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { revisionOf, write } from './support/expressions'
 import { git, makeDirectoryOutsideGit } from './support/git'
@@ -176,8 +177,10 @@ describe('主張的文字', () => {
 		expect(context.nouns.map(item => item.key).sort()).toEqual(['count', 'person', 'who'])
 		expect(context.definitions.map(item => item.key)).toEqual(['enter'])
 		expect(context.lifecycles.map(item => item.title)).toEqual(['lamp'])
-		// 交接的全文也帶同一份句子，和「還沒檢查」。
-		expect((await handoffContentReader(index)(space.ids['tmp:c']!))!.claims).toEqual(claims)
+		// 交接的全文也帶同一份句子，和檢查的結果（這裡是還沒寫 `per` 的沒有查完）。
+		const checked = (await checkedStateModelViews(index, { kind: 'rule', id: space.ids['tmp:c']! }, claimGate('wait'))).claims!
+		expect(checked).toEqual([{ ...claims![0], checked: true, result: expect.objectContaining({ conclusion: 'undecided' }) }])
+		expect((await handoffContentReader(index)(space.ids['tmp:c']!))!.claims).toEqual(checked)
 	})
 })
 
