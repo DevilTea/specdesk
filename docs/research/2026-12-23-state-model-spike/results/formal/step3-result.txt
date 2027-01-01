@@ -1,0 +1,275 @@
+狀態模型 4a 正式對照，第 3 步：結果（2027-01-01）。種子和條件在 step3-seeds.txt。
+
+6940 份
+
+分類（沒有交範圍｜交了）
+   1241 ｜ 1298  相同：不成立
+   1230 ｜ 1255  相同：成立
+    635 ｜  644  都沒有查完
+    110 ｜  102  規格有錯
+     90 ｜   68  都說沒有寫屬於誰
+     55 ｜   60  驗算沒有確認：用完預算
+     28 ｜   26  驗算沒有確認：走完了，沒有結論
+     27 ｜   21  寫不進去
+     20 ｜   25  漏報
+      0 ｜    2  引擎沒有查完，驗算說規格不對：invalid
+      2 ｜    0  驗算說規格不對：invalid
+      1 ｜    0  相反：引擎 holds，驗算 fails
+
+種類（沒有交範圍｜交了）
+    860 ｜  891  reachability
+    860 ｜  891  recoverability
+    860 ｜  859  absence
+    859 ｜  860  invariant
+
+限定的層級不同（沒有交範圍｜交了）
+     90 ｜  111  只有引擎標證明（有原因：走得到，有走法）
+     15 ｜   14  只有引擎標證明（有原因：驗算只列主體個數）
+      7 ｜    9  只有驗算標證明（有原因：走得到，有走法）
+      7 ｜    4  只有驗算標證明
+      0 ｜    3  只有引擎標證明
+
+產品沒有查完的原因（沒有交範圍｜交了）
+    142 ｜  138  values_not_covered
+    108 ｜  102  spec_invalid
+     90 ｜   70  owner_missing
+     87 ｜   71  threshold_not_reached
+     72 ｜   73  value_out_of_type
+     44 ｜   52  not_found_in_range
+     47 ｜   41  subject_unclear
+     36 ｜   39  budget
+     29 ｜   25  choice_impossible
+     18 ｜   22  not_found_in_range、value_out_of_type
+     15 ｜   12  value_out_of_type、values_not_covered
+     15 ｜   10  unavailable_unhandled
+      8 ｜   15  not_found_in_range、subject_unclear
+      6 ｜    8  not_found_in_range、unavailable_unhandled
+      2 ｜   12  not_found_in_range、subject_unclear、value_out_of_type
+      5 ｜    7  external_after_failed_condition、value_out_of_type
+      4 ｜    8  not_found_in_range、values_not_covered
+      7 ｜    5  subject_unclear、value_out_of_type
+      8 ｜    4  fresh_not_exhausted
+      4 ｜    5  external_after_failed_condition、not_found_in_range、value_out_of_type
+      3 ｜    6  fresh_not_exhausted、not_found_in_range、values_not_covered
+      6 ｜    2  value_out_of_type、effect_missing
+      5 ｜    3  fresh_not_exhausted、values_not_covered
+      0 ｜    7  external_after_failed_condition、unavailable_unhandled、value_out_of_type
+      3 ｜    4  not_found_in_range、value_out_of_type、values_not_covered
+      5 ｜    2  start_guessed、value_out_of_type
+      5 ｜    2  exists_unhandled
+      4 ｜    3  choice_impossible、not_found_in_range
+      4 ｜    2  external_after_failed_condition
+      4 ｜    2  external_after_failed_condition、subject_unclear、value_out_of_type
+      6 ｜    0  external_after_failed_condition、not_found_in_range
+      2 ｜    4  unavailable_unhandled、values_not_covered
+      4 ｜    2  start_guessed
+      0 ｜    5  not_found_in_range、subject_unclear、unavailable_unhandled
+      3 ｜    2  start_guessed、unavailable_unhandled
+      2 ｜    3  exists_unhandled、not_found_in_range
+      0 ｜    4  start_guessed、value_out_of_type、values_not_covered
+      2 ｜    2  external_after_failed_condition、not_found_in_range、unavailable_unhandled、value_out_of_type
+      4 ｜    0  external_after_failed_condition、subject_unclear
+      2 ｜    2  unavailable_unhandled、value_out_of_type
+      0 ｜    4  not_found_in_range、unavailable_unhandled、values_not_covered
+      0 ｜    4  external_after_failed_condition、not_found_in_range、subject_unclear、value_out_of_type
+      1 ｜    3  not_found_in_range、subject_not_given
+      3 ｜    1  value_unknown
+      2 ｜    1  unavailable_unhandled、start_guessed
+      2 ｜    1  not_found_in_range、subject_unclear、unavailable_unhandled、value_out_of_type
+      2 ｜    1  outcome_undecided、value_out_of_type
+      2 ｜    1  not_found_in_range、unavailable_unhandled、value_out_of_type
+      3 ｜    0  external_after_failed_condition、not_found_in_range、values_not_covered
+      1 ｜    2  outcome_undecided
+      1 ｜    1  effect_missing
+      2 ｜    0  external_after_failed_condition、start_guessed、value_out_of_type、values_not_covered
+      0 ｜    2  not_found_in_range、start_guessed、subject_unclear
+      0 ｜    2  start_guessed、unavailable_unhandled、values_not_covered
+      2 ｜    0  outcome_undecided、subject_unclear、unavailable_unhandled
+      0 ｜    2  external_after_failed_condition、value_out_of_type、start_guessed
+      0 ｜    2  external_after_failed_condition、not_found_in_range、outcome_undecided、value_out_of_type
+      2 ｜    0  choice_impossible、unavailable_unhandled
+      0 ｜    2  not_found_in_range、subject_unclear、values_not_covered
+      0 ｜    2  choice_impossible、not_found_in_range、subject_unclear、unavailable_unhandled
+      2 ｜    0  external_after_failed_condition、value_out_of_type、values_not_covered
+      2 ｜    0  start_guessed、unavailable_unhandled、value_out_of_type、values_not_covered
+      0 ｜    2  external_after_failed_condition、effect_missing
+      0 ｜    2  not_found_in_range、start_guessed、unavailable_unhandled、values_not_covered
+      2 ｜    0  owner_missing、spec_invalid
+      2 ｜    0  subject_unclear、unavailable_unhandled
+      0 ｜    2  choice_impossible、value_out_of_type
+      0 ｜    2  external_after_failed_condition、not_found_in_range、subject_unclear
+      0 ｜    2  external_after_failed_condition、subject_unclear、unavailable_unhandled、value_out_of_type
+      0 ｜    2  outcome_undecided、start_guessed
+      0 ｜    2  external_after_failed_condition、start_guessed
+      0 ｜    1  exists_unhandled、not_found_in_range、start_guessed、unavailable_unhandled、value_out_of_type、values_not_covered
+      0 ｜    1  external_after_failed_condition、start_guessed、value_out_of_type
+      0 ｜    1  threshold_not_reached、subject_unclear
+      1 ｜    0  outcome_undecided、values_not_covered
+      0 ｜    1  not_found_in_range、subject_unclear、value_out_of_type、values_not_covered
+      0 ｜    1  not_found_in_range、start_guessed、unavailable_unhandled、value_out_of_type
+      1 ｜    0  not_found_in_range、outcome_undecided、subject_unclear
+      1 ｜    0  subject_not_given、subject_unclear、value_unknown
+      0 ｜    1  fresh_not_exhausted、not_found_in_range、value_unknown、values_not_covered
+      1 ｜    0  not_found_in_range、start_guessed、subject_unclear、value_out_of_type
+      0 ｜    1  exists_unhandled、not_found_in_range、start_guessed、unavailable_unhandled、value_out_of_type
+      1 ｜    0  exists_unhandled、value_out_of_type
+      1 ｜    0  exists_unhandled、not_found_in_range、value_out_of_type
+      1 ｜    0  outcome_undecided、effect_missing
+      0 ｜    1  not_found_in_range、outcome_undecided
+      0 ｜    1  not_found_in_range、start_guessed、subject_unclear、value_out_of_type、effect_missing
+      0 ｜    1  outcome_undecided、value_out_of_type、values_not_covered
+      1 ｜    0  subject_not_given
+      0 ｜    1  subject_unclear、value_unknown
+      0 ｜    1  not_found_in_range、value_unknown
+      1 ｜    0  outcome_undecided、start_guessed、unavailable_unhandled、value_out_of_type
+      0 ｜    1  value_out_of_type、start_guessed
+      1 ｜    0  not_found_in_range、start_guessed、value_out_of_type
+      1 ｜    0  exists_unhandled、unavailable_unhandled、value_unknown
+      0 ｜    1  choice_impossible、not_found_in_range、subject_unclear
+      1 ｜    0  not_found_in_range、outcome_undecided、start_guessed、value_out_of_type
+      0 ｜    1  not_found_in_range、start_guessed、value_out_of_type、effect_missing
+      0 ｜    1  exists_unhandled、not_found_in_range、unavailable_unhandled
+      0 ｜    1  subject_unclear、unavailable_unhandled、value_out_of_type
+      0 ｜    1  subject_unclear、unavailable_unhandled、values_not_covered
+      0 ｜    1  external_after_failed_condition、not_found_in_range、outcome_undecided、unavailable_unhandled、value_out_of_type
+      0 ｜    1  external_after_failed_condition、start_guessed、subject_unclear、value_out_of_type
+      1 ｜    0  subject_not_given、subject_unclear
+
+寫不進去、規格有錯（沒有交範圍｜交了）
+     38 ｜   45  規格有錯：operation.choice_unconstrained
+     19 ｜   16  寫不進去：semantic.defined_by_invalid external is not a field of definedBy; definedBy is exactly one of { formula }, { predicate } or { outp
+     22 ｜   10  規格有錯：anchor.operation_reads_triggered_state
+     14 ｜   15  規格有錯：expression.composition_invalid
+     11 ｜   13  規格有錯：claim.assume_changes
+      6 ｜    5  規格有錯：operation.choice_unconstrained,expression.composition_invalid
+      5 ｜    4  規格有錯：noun.ref_kind
+      4 ｜    4  規格有錯：anchor.operation_reads_chosen_noun
+      5 ｜    2  寫不進去：semantic.ref_key_unresolved outcome: "taken" is not the key of an outcome of the operation this happens names (no, ok); write one 
+      2 ｜    4  規格有錯：operation.creates_unnamed
+      4 ｜    1  規格有錯：claim.reads_unknown_noun
+      1 ｜    2  寫不進去：semantic.claim_invalid SHAPE_INVALID: Unknown or malformed expression (17 §2, §9.1).
+      2 ｜    0  規格有錯：lifecycle.per_duplicate
+      2 ｜    0  規格有錯：operation.choice_unconstrained,anchor.operation_reads_chosen_noun
+      2 ｜    0  寫不進去：semantic.operation_ref_unresolved "nobody" is not the key of an outcome of this operation; whenExists names one of its failure out
+      0 ｜    1  規格有錯：noun.identity_type,operation.choice_unconstrained
+      0 ｜    1  寫不進去：semantic.ref_key_unresolved outcome: "taken" is not the key of an outcome of the operation this happens names (ok); write one of t
+
+要一份一份看的 118 份
+  g17121 reachability 不交 驗算沒有確認：走完了，沒有結論  起點是猜的，不算確定走得到（每一組 for 都走得到）
+  g17173 reachability 交 驗算沒有確認：走完了，沒有結論  範圍裡走不到，但有限定：每一種主體最多幾個
+  g17534 recoverability 交 漏報 values_not_covered 
+  g52118 recoverability 交 漏報 not_found_in_range 
+  g57120 invariant 不交 驗算沒有確認：走完了，沒有結論  碰不到門檻：jobs 最多 2 筆，沒有一個時刻比的兩邊剛好相等、又還放得下一次操作會加的 2 筆（for {"acc":"n1"}）
+  g72210 recoverability 不交 驗算沒有確認：走完了，沒有結論  試過的走法到不了 assert
+  g72258 recoverability 不交 漏報 not_found_in_range 
+  g72280 invariant 不交 相同：成立（只有驗算標證明：引擎 max；驗算 ）  
+  g117255 absence 交 漏報 threshold_not_reached 
+  g117347 absence 不交 驗算沒有確認：走完了，沒有結論  碰不到門檻：when、after 一次都沒有確定成立，而 主體 N:acc 擋下過操作
+  g117589 reachability 交 驗算沒有確認：走完了，沒有結論  範圍裡走不到，但有限定：每一種主體最多幾個（for {"choice":"X"}）
+  g680101 reachability 交 引擎沒有查完，驗算說規格不對：invalid subject_unclear 
+  g680150 recoverability 交 引擎沒有查完，驗算說規格不對：invalid subject_unclear 
+  g695101 reachability 交 漏報 not_found_in_range 
+  g695125 reachability 交 漏報 not_found_in_range 
+  g695174 recoverability 交 驗算沒有確認：走完了，沒有結論  碰不到門檻：每一種主體最多 2 個，少放一個時比的兩邊沒有剛好相等過
+  g699122 recoverability 不交 驗算沒有確認：走完了，沒有結論  試過的走法到不了 assert
+  g699150 recoverability 交 相同：成立（只有驗算標證明：引擎 max；驗算 ）  
+  g796102 recoverability 交 相同：成立（只有引擎標證明：引擎 ；驗算 numbers,numbers/start）  
+  g798101 reachability 交 驗算沒有確認：走完了，沒有結論  範圍裡走不到，但有限定：數字的候選值（for {"acc":39}）
+  g798150 recoverability 交 驗算沒有確認：走完了，沒有結論  試過的走法到不了 assert
+  s2678 recoverability 交 相同：成立（只有驗算標證明：引擎 values；驗算 ）  
+  d2166 recoverability 交 漏報 values_not_covered 
+  d2167 absence 交 驗算沒有確認：走完了，沒有結論  碰不到門檻：go 的條件：gte 只看過不成立的那一邊，讀到的 b、a 只試了幾個值
+  d2263 absence 交 驗算沒有確認：走完了，沒有結論  碰不到門檻：go 的結果 ok 一次都沒有選到，可是條件讀到的值只試了幾個
+  d2287 absence 交 漏報 threshold_not_reached 
+  d2475 absence 不交 漏報 threshold_not_reached 
+  d2813 reachability 交 驗算沒有確認：走完了，沒有結論  範圍裡走不到，但有限定：數字的候選值
+  d2815 absence 交 驗算沒有確認：走完了，沒有結論  碰不到門檻：go 的結果 ok 一次都沒有選到，可是條件讀到的值只試了幾個
+  d3002 recoverability 不交 漏報 values_not_covered 
+  d3003 absence 不交 漏報 threshold_not_reached 
+  d3027 absence 不交 漏報 threshold_not_reached 
+  d3075 absence 不交 相反：引擎 holds，驗算 fails  
+  d3120 invariant 不交 漏報 threshold_not_reached 
+  g17255 absence 交 漏報 threshold_not_reached 
+  g17347 absence 不交 驗算沒有確認：走完了，沒有結論  碰不到門檻：when、after 一次都沒有確定成立，而 主體 N:acc 擋下過操作
+  g17589 reachability 交 驗算沒有確認：走完了，沒有結論  範圍裡走不到，但有限定：每一種主體最多幾個（for {"choice":"X"}）
+  g52146 recoverability 不交 相同：成立（只有驗算標證明：引擎 max；驗算 ）  
+  g57204 invariant 交 相同：成立（只有驗算標證明：引擎 size；驗算 ）  
+  g72123 absence 不交 驗算沒有確認：走完了，沒有結論  碰不到門檻：when、after 一次都沒有確定成立，而 主體 L:cs 擋下過操作
+  g72168 invariant 不交 漏報 exists_unhandled,value_out_of_type 
+  g72175 absence 交 驗算沒有確認：走完了，沒有結論  碰不到門檻：cnt 擋下來的一步做完，主張就不成立或不知道
+  g72199 absence 交 驗算沒有確認：走完了，沒有結論  碰不到門檻：每一種主體最多 3 個，少放一個時比的兩邊沒有剛好相等過
+  g72222 recoverability 交 驗算沒有確認：走完了，沒有結論  碰不到門檻：when、after 一次都沒有確定成立，而 cnt 擋下過操作
+  g117238 recoverability 交 驗算沒有確認：走完了，沒有結論  碰不到門檻：when、after 一次都沒有確定成立，而 主體 L:life 擋下過操作
+  g117425 reachability 不交 驗算沒有確認：走完了，沒有結論  範圍裡走不到，但有限定：每一種主體最多幾個（for {"subject":"n1","acc":"n1"}）
+  g117647 absence 交 漏報 threshold_not_reached 
+  g680179 absence 不交 驗算說規格不對：invalid  
+  g685128 invariant 不交 驗算沒有確認：走完了，沒有結論  碰不到門檻：每一種主體最多 3 個，少放一個時比的兩邊沒有剛好相等過
+  g685130 recoverability 不交 驗算沒有確認：走完了，沒有結論  碰不到門檻：每一種主體最多 3 個，少放一個時比的兩邊沒有剛好相等過
+  g688108 invariant 交 漏報 threshold_not_reached 
+  g688158 recoverability 交 漏報 threshold_not_reached 
+  g692154 recoverability 不交 驗算沒有確認：走完了，沒有結論  試過的走法到不了 assert
+  g695129 reachability 不交 驗算沒有確認：走完了，沒有結論  範圍裡走不到，但有限定：數字的候選值
+  g695133 reachability 交 漏報 value_unknown 
+  g695152 invariant 不交 漏報 value_unknown 
+  g695154 recoverability 不交 相同：成立（只有驗算標證明：引擎 size；驗算 ）  
+  g699106 recoverability 不交 驗算沒有確認：走完了，沒有結論  試過的走法到不了 assert
+  g699154 recoverability 不交 驗算沒有確認：走完了，沒有結論  試過的走法到不了 assert
+  g699178 recoverability 不交 驗算沒有確認：走完了，沒有結論  試過的走法到不了 assert
+  g699182 recoverability 交 驗算沒有確認：走完了，沒有結論  試過的走法到不了 assert
+  g796158 recoverability 交 相同：成立（只有引擎標證明：引擎 ；驗算 numbers,numbers/start）  
+  g798130 recoverability 不交 驗算沒有確認：走完了，沒有結論  試過的走法到不了 assert（for {"acc":10}）
+  g798155 absence 不交 驗算沒有確認：走完了，沒有結論  只靠推不出來的一步或不知道的條件才發生
+  g798158 recoverability 交 漏報 not_found_in_range,value_out_of_type 
+  g798182 recoverability 交 驗算沒有確認：走完了，沒有結論  試過的走法到不了 assert
+  d2005 reachability 交 驗算沒有確認：走完了，沒有結論  範圍裡走不到，但有限定：數字的候選值
+  d2075 absence 不交 漏報 threshold_not_reached 
+  d2246 recoverability 交 漏報 values_not_covered 
+  d2290 recoverability 不交 漏報 values_not_covered 
+  d2411 absence 不交 驗算沒有確認：走完了，沒有結論  碰不到門檻：go 的結果 ok 一次都沒有選到，可是條件讀到的值只試了幾個
+  d2578 recoverability 不交 漏報 threshold_not_reached 
+  d2771 absence 不交 驗算沒有確認：走完了，沒有結論  碰不到門檻：go 的條件：eq 只看過不成立的那一邊，讀到的 b、a 只試了幾個值
+  d2964 invariant 交 漏報 threshold_not_reached 
+  d2987 absence 不交 驗算沒有確認：走完了，沒有結論  碰不到門檻：go 的結果 ok 一次都沒有選到，可是條件讀到的值只試了幾個
+  d3110 recoverability 交 漏報 values_not_covered 
+  g17238 recoverability 交 驗算沒有確認：走完了，沒有結論  碰不到門檻：when、after 一次都沒有確定成立，而 主體 L:life 擋下過操作
+  g17358 recoverability 交 驗算沒有確認：走完了，沒有結論  試過的走法到不了 assert
+  g17647 absence 交 漏報 threshold_not_reached 
+  g41190 recoverability 交 驗算沒有確認：走完了，沒有結論  碰不到門檻：每一種主體最多 2 個，少放一個時比的兩邊沒有剛好相等過（for {"acc":"n1"}）
+  g52134 recoverability 交 漏報 not_found_in_range 
+  g52202 recoverability 不交 漏報 not_found_in_range 
+  g52226 recoverability 不交 驗算沒有確認：走完了，沒有結論  試過的走法到不了 assert（for {"acc":"n1"}）
+  g72202 recoverability 不交 相同：成立（只有驗算標證明：引擎 max；驗算 ）  
+  g72226 recoverability 不交 驗算沒有確認：走完了，沒有結論  碰不到門檻：每一種主體最多 3 個，少放一個時比的兩邊沒有剛好相等過
+  g72254 recoverability 交 驗算沒有確認：走完了，沒有結論  試過的走法到不了 assert
+  g72277 reachability 交 驗算沒有確認：走完了，沒有結論  範圍裡走不到，但有限定：每一種主體最多幾個
+  g72298 recoverability 不交 相同：成立（只有驗算標證明：引擎 max；驗算 ）  
+  g117534 recoverability 交 漏報 values_not_covered 
+  g680187 absence 不交 驗算說規格不對：invalid  
+  g688136 invariant 不交 漏報 threshold_not_reached 
+  g694136 invariant 不交 相同：成立（只有驗算標證明：引擎 max；驗算 ）  
+  g695118 recoverability 交 驗算沒有確認：走完了，沒有結論  碰不到門檻：每一種主體最多 2 個，少放一個時比的兩邊沒有剛好相等過
+  g695136 invariant 不交 漏報 value_unknown 
+  g695137 reachability 不交 漏報 value_unknown 
+  g695142 recoverability 交 驗算沒有確認：走完了，沒有結論  試過的走法到不了 assert
+  g695164 invariant 交 相同：成立（只有驗算標證明：引擎 size；驗算 ）  
+  g696138 recoverability 不交 相同：成立（只有驗算標證明：引擎 max；驗算 ）  
+  g699162 recoverability 不交 驗算沒有確認：走完了，沒有結論  when 不知道成不成立
+  g699186 recoverability 不交 漏報 not_found_in_range 
+  g798161 reachability 不交 驗算沒有確認：走完了，沒有結論  範圍裡走不到，但有限定：數字的候選值（for {"acc":39}）
+  g798166 recoverability 交 相同：成立（只有引擎標證明：引擎 ；驗算 numbers,numbers/start）  
+  d2155 absence 不交 驗算沒有確認：走完了，沒有結論  碰不到門檻：go 的條件：gt 只看過不成立的那一邊，讀到的 b、a 只試了幾個值
+  d2303 absence 交 漏報 threshold_not_reached 
+  d2422 recoverability 交 漏報 values_not_covered 
+  d2560 invariant 不交 漏報 threshold_not_reached 
+  d2566 recoverability 交 驗算沒有確認：走完了，沒有結論  試過的走法到不了 assert
+  d2610 recoverability 不交 驗算沒有確認：走完了，沒有結論  試過的走法到不了 assert
+  d2656 invariant 不交 漏報 threshold_not_reached 
+  d2782 recoverability 交 漏報 values_not_covered 
+  d2831 absence 交 漏報 threshold_not_reached 
+  d2854 recoverability 交 漏報 values_not_covered 
+  d2920 invariant 不交 漏報 threshold_not_reached 
+  d2994 recoverability 不交 驗算沒有確認：走完了，沒有結論  碰不到門檻：go 的條件：lte 只看過成立的那一邊，讀到的 b、a 只試了幾個值
+  d3018 recoverability 不交 漏報 values_not_covered 
+  d3023 absence 交 漏報 threshold_not_reached 
+  d3088 invariant 不交 驗算沒有確認：走完了，沒有結論  碰不到門檻：go 的條件：eq 只看過不成立的那一邊，讀到的 b、a 只試了幾個值
+  d3166 recoverability 交 驗算沒有確認：走完了，沒有結論  試過的走法到不了 assert
