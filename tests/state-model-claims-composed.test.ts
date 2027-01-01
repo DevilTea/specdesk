@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { all, any, claimSpace, happens, not, SYSTEM } from './support/state-claim'
-import { failure, type Json, lifecycle, operation, outcome, predicated } from './support/state-model'
+import { claimsWorkspace, failure, FEATURE, findings, type Json, lifecycle, listed, operation, outcome, predicated } from './support/state-model'
 
 // 合成的 Lifecycle（17 §8.1〔共識：D564 (3)〕；計畫 §3.3、§3.4）：每一種合成的寫法，四種主張各有會成立和不成立的。答案照 17 章和 `bedrock/lifecycle` 的說明手推。
 
@@ -150,6 +150,16 @@ describe('操作的條件讀不會被它改到的 member', () => {
 		右邊打開之後左邊不會打開: [absent(at('right', 'on'), at('left', 'on')), 'fails'],
 		右邊打開之後不會被擋: [absent(at('right', 'on'), happens('go', 'refused')), 'holds'],
 	}))
+
+	// 沿 `routes` 送得到的都算會改到，標了 `optional` 的也算（17 §8.1）。
+	it.each([['選填', true], ['必要', false]] as const)('讀沿 `routes` 送得到的 member：規格有錯（%s）', async (_, optional) => {
+		const chained = composed({ defs: { task: TASK, toggle: TOGGLE }, members: { first: 'task', second: 'task', light: 'toggle' }, events: { start: [to('first', 'run')], end: [to('first', 'finish')], flip: [to('light', 'flip')] }, routes: [{ from: { member: 'first', signal: 'completed' }, to: [{ ...to('second', 'run'), ...(optional ? { optional: true } : {}) }] }] })
+		const reads = async (member: string, ...states: readonly string[]) => listed(await findings(await claimsWorkspace(cleanup, [
+			FEATURE, chained, operation('go', [failure('refused'), outcome('done', { events: [{ lifecycleId: 'tmp:job', event: 'end', whenUnavailable: 'refused' }] })]), predicated('condition', 'tmp:goCheck', 'go', 'refused', at(member, ...states)),
+		])), 'anchor.operation_reads_').map(([level]) => level)
+		expect(await reads('second', 'idle')).toEqual(['error'])
+		expect(await reads('light', 'on')).toEqual([])
+	})
 })
 
 describe('`until` 讀 member', () => {
