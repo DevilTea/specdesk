@@ -10,9 +10,9 @@ import { fieldValueType, mayLack, setElementType, type StoredFieldType, type Sto
 import { valueSupply } from '../operation-choices'
 import { apartNumbers } from './apart'
 import { comparedPlaces } from './compared'
-import { amountsOf, ARITHMETIC_OPS, computesNumber, fixedValues, givenRead, isSetting, outputValues, readPlaces, referenceOf, visitThrough, type Comparison, type Facts, type Source } from './facts'
+import { amountsOf, ARITHMETIC_OPS, comparedParts, exactPlace, fixedValues, givenRead, isSetting, outputValues, partComputes, partParents, readPlaces, referenceOf, storedPart, visitThrough, type Comparison, type Facts, type Source } from './facts'
 import { eachScalar, isDecimal, linkNames, nameKind, relatedPlaces, writtenTexts } from './links'
-import { boundsOf, difference, isNumeric, largest, linearOf, minus, numberOf, order, over, plus, smallest, spanOf, stepOf, times, whole, wholeText, writeNumber, ZERO, type Linear, type NumericType, type Rational } from './numbers'
+import { boundsOf, difference, isNumeric, largest, less, linearOf, minus, numberOf, order, over, plus, smallest, spanOf, stepOf, times, whole, wholeText, writeNumber, ZERO, type Linear, type NumericType, type Rational } from './numbers'
 import { limited, wordKind, type Relevant, type SpentKind } from './relevant'
 import { creatorsOf, identifies, ownerOf } from './subjects'
 import { nounPlace, placeKey, visit, type Item, type Place } from './terms'
@@ -115,13 +115,12 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 	// ---- 加減的式子 ----
 	/** `known` 是這一題拆過的公式，每一個只拆一次；繞圈的是 B 級的錯，當成拆不開。 */
 	const leafOf = (items: Item | undefined, context: Comparison['context'], substitute?: ReadonlyMap<string, Linear>, known = new Map<string, Linear | undefined>()) => (node: Readonly<Record<string, unknown>>): Linear | string | undefined => {
-		const places = facts.placesOf(node, items, context)
+		const place = exactPlace(world, node, items, context)
 		if (typeof node.noun === 'string' && !context.given.has(node.noun)) {
 			const value = numberOf(constant(node.noun))
 			if (value) return { constant: value, terms: new Map() }
 		}
-		const [place] = places
-		if (places.length !== 1 || !place || !isNumeric(fieldValueType(place.type as StoredFieldType, world.lists))) {
+		if (!place || !isNumeric(fieldValueType(place.type as StoredFieldType, world.lists))) {
 			const to = node.follow === undefined ? referenceOf(world, node, context.given) : undefined
 			if (to?.kind === 'output' && outputNumbers(to.target).length > 0) return `${OUTPUT}${to.target}`
 			if (to?.kind !== 'formula') return undefined
@@ -175,10 +174,24 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 	for (const item of facts.outputs) literal(item)
 	/** 互相比的值最多有幾個連在一起。 */
 	const compared = new Map<string, Set<string>>()
-	for (const comparison of facts.comparisons) {
-		const found = linear(comparison)
-		if (!found) continue
-		const time = timed(comparison.args, comparison.items, comparison.context)
+	/** 一個比較的差；整筆比的是每一個欄位的，有好幾支時每一支都算。 */
+	const gaps = (comparison: Comparison): readonly Readonly<{ found: Linear; time: boolean }>[] => {
+		const { context } = comparison
+		const own = linear(comparison)
+		if (own) return [{ found: own, time: timed(comparison.args, comparison.items, context) }]
+		return comparedParts(world, facts, comparison).flatMap((parts) => {
+			if (parts.length !== 2) return []
+			const [left, right] = parts.map(({ places, written }) => [
+				...places.flatMap(place => isNumeric(fieldValueType(place.type as StoredFieldType, world.lists)) ? [{ found: { constant: ZERO, terms: new Map([[placeKey(place), whole(1)]]) }, time: place.type?.type === 'instant' || place.type?.type === 'duration' }] : []),
+				...written.flatMap(({ value, items }) => {
+					const found = linearOf(value, leafOf(items, context))
+					return found ? [{ found, time: timed(value, items, context) }] : []
+				}),
+			])
+			return left!.flatMap(one => right!.map(other => ({ found: less(one.found, other.found), time: one.time || other.time })))
+		})
+	}
+	for (const comparison of facts.comparisons) for (const { found, time } of gaps(comparison)) {
 		for (const by of found.terms.values()) (!time ? numbers : found.terms.size === 1 ? moments : spans).push(over(minus(found.constant), by))
 		const keys = [...found.terms.keys()]
 		if (keys.length < 2) continue
@@ -203,13 +216,13 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 		for (let grown = true; grown;) {
 			grown = false
 			for (const [key, sources] of facts.sources) for (const end of [...found.get(key)?.values() ?? []]) for (const source of sources) {
-				const straight = source.by === 'places' ? source.places : facts.parents(source.value, source.items, source.context).map(item => item.place)
-				for (const place of straight) grown = put(placeKey(place), end) || grown
-				if (source.by !== 'value') continue
-				for (const branch of branches(source.value)) {
-					const [[term, by] = [], ...rest] = [...linearOf(branch, leafOf(source.items, source.context))?.terms ?? []]
-					if (term === undefined || by === undefined || rest.length > 0) continue
-					grown = put(term.split('@')[0]!, over(plus(end, minus(linearOf(branch, leafOf(source.items, source.context))!.constant)), by)) || grown
+				const part = storedPart(world, source)
+				for (const { place } of partParents(facts, part, source.context)) grown = put(placeKey(place), end) || grown
+				for (const { value, items } of part.written) for (const branch of branches(value)) {
+					const found = linearOf(branch, leafOf(items, source.context))
+					const [[term, by] = [], ...rest] = [...found?.terms ?? []]
+					if (!found || term === undefined || by === undefined || rest.length > 0) continue
+					grown = put(term.split('@')[0]!, over(plus(end, minus(found.constant)), by)) || grown
 				}
 			}
 		}
@@ -289,15 +302,17 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 	})
 	for (const { source, context } of facts.columns) calculated(source, undefined, context)
 	// 整數和小數比、存進小數：小數不當成名字，要試到剛好一樣的那個數，整數這一邊也照數字處理。
-	for (const { args, items, context } of facts.comparisons) if (args.some(arg => operands(arg, items, context).some(place => isDecimal(world, place.type)))) for (const arg of args) calculated(arg, items, context)
-	for (const [key, sources] of facts.sources) if (isDecimal(world, facts.places.get(key)!.type)) for (const source of sources) {
-		if (source.by === 'places') for (const place of source.places) counted.add(placeKey(place))
-		else calculated(source.value, source.items, source.context)
+	// 和算出來的數（`count`）比、存進算出來的數也是：那個數不在寫出來的裡面，當成名字就試不到剛好一樣的時候。
+	for (const comparison of facts.comparisons) for (const parts of comparedParts(world, facts, comparison)) {
+		const from = parts.flatMap(part => partParents(facts, part, comparison.context))
+		if (from.some(({ place }) => isDecimal(world, place.type)) || parts.some(part => partComputes(world, part, comparison.context))) for (const { place } of from) counted.add(placeKey(place))
+	}
+	for (const [key, sources] of facts.sources) for (const source of sources) {
+		const part = storedPart(world, source)
+		if (isDecimal(world, facts.places.get(key)!.type)) for (const { place } of partParents(facts, part, source.context)) counted.add(placeKey(place))
+		if (partComputes(world, part, source.context)) counted.add(key)
 	}
 	for (const key of links.uncertain) counted.add(key)
-	// 和算出來的數（`count`）比、存進算出來的數：那個數不在寫出來的裡面，當成名字就試不到剛好一樣的時候。
-	for (const { args, items, context } of facts.comparisons) if (computesNumber(world, args, context.given)) for (const arg of args) calculated(arg, items, context)
-	for (const [key, sources] of facts.sources) if (sources.some(source => source.by === 'value' && computesNumber(world, source.value, source.context.given))) counted.add(key)
 	const given = new Set(facts.parts.flatMap(({ params, outcomes }) => [...params, ...outcomes.flatMap(({ outcome }) => (outcome.choices ?? []).map(choice => choice.noun))]))
 	for (const noun of [...given, ...relevant.nouns.keys(), ...relevant.claim.named, ...relevant.subjects.keys()]) for (const place of placesIn(nounPlace(world, noun))) touch(place)
 	const fresh = new Set(facts.parts.flatMap(({ outcomes }) => outcomes.flatMap(({ outcome }) => (outcome.choices ?? []).filter(choice => choice.fresh).map(choice => choice.noun))))
@@ -518,8 +533,7 @@ export function valuesOf(world: ExpressionWorld, facts: Facts, relevant: Relevan
 	const calculates = new Set<string>()
 	for (const [key, sources] of facts.sources) for (const source of sources) {
 		if (source.by === 'places' && source.computed) calculates.add(key)
-		const from = source.by === 'places' ? source.places.map(place => ({ place, arithmetic: false })) : facts.parents(source.value, source.items, source.context)
-		for (const { place, arithmetic } of from) {
+		for (const { place, arithmetic } of partParents(facts, storedPart(world, source), source.context)) {
 			if (isGiven(source, place)) continue
 			edges.set(key, (edges.get(key) ?? new Set()).add(placeKey(place)))
 			if (arithmetic) calculates.add(key)
