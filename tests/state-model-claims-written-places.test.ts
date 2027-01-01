@@ -11,7 +11,7 @@ import { constructsUsed } from '../src/platform/semantic/state-model/constructs'
 import { relevantTo } from '../src/platform/semantic/state-model/relevant'
 import { wordsOf } from '../src/platform/semantic/state-model/texts'
 import { all, any, claimSpace, does, happens, n, not, plus, SYSTEM } from './support/state-claim'
-import { cmp, int, type Json, lit, noun, rule, yes } from './support/state-model'
+import { claimsWorkspace, cmp, FEATURE, field, findings, int, type Json, listed, lit, noun, rule, TEXT, yes } from './support/state-model'
 
 // 寫死的值寫在哪裡都要試到（17 §1.1、§5.1；#420 審查）：每一種寫得出值的位置各一題，文字和數字用同一張表。答案照 17 章手推。
 
@@ -88,5 +88,25 @@ describe('一直加上去的數', () => {
 	it('要加到集合裡寫的那個數才看得到', async () => {
 		const grow = [noun('n', { type: 'integer' }, { ...SYSTEM, initial: '0' }), ...does('add', { n: plus(n('n'), int(1)) })]
 		for (const claim of [cmp('eq', n('n'), int(12)), cmp('contains', { literal: { type: 'set', of: 'integer', values: ['12', '40'] } }, n('n'))]) expect((await claimSpace(cleanup, grow, { c: always(not(claim)) })).ask()).toMatch(/^fails/u)
+	})
+})
+
+describe('清單裡每一筆的集合欄位', () => {
+	const run = async (of: Json | string, value: Json, edit: (tags: Json) => Json) => {
+		const operations = [FEATURE, noun('e', { type: 'enum', values: ['aa', 'bb'] }), noun('ls', { type: 'list', identity: 'id', fields: [field('id', TEXT), field('tags', { type: 'set', of })] }, { ...SYSTEM, initial: [{ id: '1', tags: [] }] }), ...does('a', { ls: { edit: edit(value) } })]
+		const found = await findings(await claimsWorkspace(cleanup, operations))
+		const space = await claimSpace(cleanup, operations.slice(1), { c: always({ op: 'forall', list: 'ls', as: 'r', holds: { op: 'isEmpty', args: [{ field: 'tags', of: 'r' }] } }) })
+		return [listed(found, 'expression.').map(([level, code]) => [level, code]), space.ask()]
+	}
+	const change = (tags: Json) => ({ change: { set: { tags } } })
+	const add = (tags: Json) => ({ add: [{ record: { id: lit('text', '2'), tags } }] })
+
+	// 文字、整數、識別值的集合現在只能照抄自己（11 §7.3，D551），換掉是 B 級的錯：主張的原因是規格有錯，不是引擎沒有支援。
+	it('文字和整數的集合換不掉：規格本身就有錯', async () => {
+		for (const [of, type] of [['text', TEXT], ['integer', { type: 'integer' }]] as const) for (const edit of [change, add]) expect(await run(type, { literal: { type: 'set', of, values: ['1', '2'] } }, edit)).toEqual([[['error', 'expression.composition_invalid']], 'undecided spec_invalid(a done)'])
+	})
+
+	it('enum 的集合可以換', async () => {
+		for (const [edit, answer] of [[change, 'fails a:done'], [add, 'fails a:done']] as const) expect(await run('tmp:e', { literal: { type: 'set', values: ['aa', 'bb'] } }, edit)).toEqual([[], answer])
 	})
 })
