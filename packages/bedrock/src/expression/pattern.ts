@@ -704,6 +704,181 @@ function countTexts(pattern: TextPattern, maxLength: number | undefined, atMost:
 
 /** 產生文字時優先用的字元：看得懂的先。 */
 const FRIENDLY = [...'abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ', ...'-_. @/:,+#']
+
+/** 一種文字：`pattern` 沒寫時是一行裡的任何字元。 */
+export interface ExpressionTextFormat { readonly pattern?: string | undefined, readonly maxLength?: number | undefined }
+
+/** 剛好符合其中幾種（`members` 照 `formats` 的順序）、不符合其他幾種的文字。 */
+export interface ExpressionTextShare {
+	readonly members: readonly boolean[]
+	/** 有幾段；超過上限時是 `'more'`。 */
+	readonly count: bigint | 'more' | 'infinite'
+	/** 由短到長列出來，同一段只有一次；列得完時會結束。 */
+	readonly texts: () => Generator<string>
+}
+
+const ANY_LINE = '.*'
+
+/**
+ * 幾種文字（樣式和長度一起算）互相重疊成哪幾塊：每一塊是剛好符合其中幾種的文字，有幾段、有哪幾段。一段都沒有的不列，每一種都不符合的也不列。
+ * 同時走每一個樣式的自動機。超過步數，或有樣式不收時不知道，是 undefined。
+ */
+export function shareExpressionTexts(formats: readonly ExpressionTextFormat[], atMost: bigint): readonly ExpressionTextShare[] | undefined {
+	const read = formats.map(({ pattern }) => readPattern(pattern ?? ANY_LINE))
+	const patterns = read.flatMap(item => 'problem' in item ? [] : [item])
+	return patterns.length < formats.length ? undefined : spend({ left: MAX_COUNT_STEPS }, () => shareTexts(patterns, formats.map(({ maxLength }) => maxLength), atMost))
+}
+
+interface ShareNode { readonly id: number, readonly states: readonly States[], next?: readonly (readonly [target: ShareNode, segment: number])[] }
+
+function shareTexts(patterns: readonly TextPattern[], longest: readonly (number | undefined)[], atMost: bigint): readonly ExpressionTextShare[] {
+	const segments = segmentsOf(patterns)
+		.map(([low, high]) => ({ low, high, size: BigInt(charactersIn([[low, high]])) }))
+		.filter(({ size }) => size > 0n)
+	const nodes = new Map<string, ShareNode>()
+	const nodeOf = (states: readonly States[]): ShareNode => {
+		const key = states.map(keyOf)
+			.join('|')
+		const node = nodes.get(key) ?? { id: nodes.size, states }
+		nodes.set(key, node)
+		return node
+	}
+	const nextOf = (node: ShareNode): readonly (readonly [target: ShareNode, segment: number])[] => node.next ??= segments.flatMap(({ low }, segment) => {
+		const states = node.states.map((own, index) => advance(patterns[index]!, own, low))
+		return states.every(({ steps, done }) => steps.length === 0 && !done) ? [] : [[nodeOf(states), segment] as const]
+	})
+	/** 走到這裡、剛好這麼長的文字符合哪幾種；都不符合時是空的字串。 */
+	const shareAt = ({ states }: ShareNode, length: number): string => {
+		const own = states.map(({ done }, index) => done && length <= (longest[index] ?? length) ? '1' : '0')
+			.join('')
+		return own.includes('1') ? own : ''
+	}
+	const start = nodeOf(patterns.map(pattern => reach(pattern, [0])))
+	/** 比這個長之後，符合哪幾種只看走到哪裡。 */
+	const settled = Math.max(0, ...longest.map(length => length === undefined ? 0 : length + 1))
+	const counts = new Map<string, bigint | 'more' | 'infinite'>()
+	let live = new Map([[start, 1n]])
+	let pending: ReadonlySet<ShareNode> | undefined
+	for (let length = 0; live.size > 0; length++) {
+		if (length === settled) {
+			pending = unsettled([...live.keys()], nextOf, node => shareAt(node, length), share => counts.set(share, 'infinite'))
+			live = new Map([...live].filter(([node]) => pending!.has(node)))
+		}
+		const longer = new Map<ShareNode, bigint>()
+		for (const [node, count] of live) {
+			const share = shareAt(node, length)
+			const known = counts.get(share) ?? 0n
+			if (share !== '' && typeof known === 'bigint')
+				counts.set(share, known + count > atMost ? 'more' : known + count)
+			const next = nextOf(node)
+			walk(next.length + 1)
+			for (const [target, segment] of next) {
+				if (pending && !pending.has(target))
+					continue
+				const sum = (longer.get(target) ?? 0n) + count * segments[segment]!.size
+				longer.set(target, sum > atMost ? atMost + 1n : sum)
+			}
+		}
+		live = longer
+	}
+	return [...counts].sort(([left], [right]) => compareText(right, left))
+		.map(([share, count]) => ({ members: [...share].map(item => item === '1'), count, texts: () => textsOf(share, count) }))
+
+	function* textsOf(share: string, count: bigint | 'more' | 'infinite'): Generator<string> {
+		const known = new Map<string, boolean>()
+		const ends = (node: ShareNode, left: number, length: number): boolean => {
+			if (left === 0)
+				return shareAt(node, length) === share
+			const key = `${node.id} ${left} ${Math.min(length, settled + 1)}`
+			let found = known.get(key)
+			if (found === undefined) {
+				known.set(key, found = nextOf(node)
+					.some(([target]) => ends(target, left - 1, length)))
+			}
+			return found
+		}
+		function* from(node: ShareNode, left: number, length: number, text: string): Generator<string> {
+			if (left === 0) {
+				yield text
+				return
+			}
+			const next = nextOf(node)
+				.filter(([target]) => ends(target, left - 1, length))
+			// 看得懂的字元先，不管在哪一段。
+			for (const char of FRIENDLY) {
+				const code = char.codePointAt(0)!
+				const found = next.find(([, segment]) => segments[segment]!.low <= code && code <= segments[segment]!.high)
+				if (found)
+					yield* from(found[0], left - 1, length, text + char)
+			}
+			for (const [target, segment] of next) {
+				for (let code = segments[segment]!.low; code <= segments[segment]!.high; code++) {
+					if ((code < SURROGATES[0] || code > SURROGATES[1]) && !FRIENDLY.includes(String.fromCodePoint(code)))
+						yield* from(target, left - 1, length, text + String.fromCodePoint(code))
+				}
+			}
+		}
+		let left = typeof count === 'bigint' ? count : undefined
+		let layer = new Set([start])
+		for (let length = 0; layer.size > 0 && (left === undefined || left > 0n); length++) {
+			const found = [...layer].some(node => shareAt(node, length) === share)
+			layer = new Set([...layer].flatMap(node => nextOf(node)
+				.map(([target]) => target)))
+			if (!found)
+				continue
+			for (const text of from(start, length, length, '')) {
+				yield text
+				if (left !== undefined && --left === 0n)
+					return
+			}
+		}
+	}
+}
+
+/**
+ * 從 `starts` 再往下走，還要繼續數的地方：走得到某一塊、而那一塊的文字不是無限多。中間繞得了圈的那一塊有無限多段，交給 `endless`。
+ */
+function unsettled(starts: readonly ShareNode[], nextOf: (node: ShareNode) => readonly (readonly [target: ShareNode, segment: number])[], shareOf: (node: ShareNode) => string, endless: (share: string) => void): ReadonlySet<ShareNode> {
+	const all = new Set(starts)
+	const before = new Map<ShareNode, ShareNode[]>()
+	for (const node of all) {
+		for (const [target] of nextOf(node)) {
+			before.set(target, [...before.get(target) ?? [], node])
+			all.add(target)
+		}
+	}
+	const pending = new Set<ShareNode>()
+	for (const share of new Set([...all].map(shareOf))) {
+		if (share === '')
+			continue
+		const leads = new Set([...all].filter(node => shareOf(node) === share))
+		for (const node of leads) {
+			walk(1)
+			for (const from of before.get(node) ?? [])
+				leads.add(from)
+		}
+		// 一直拿掉走不下去的，剩下的就是圈。
+		const rest = new Set(leads)
+		for (let removed = true; removed;) {
+			removed = false
+			for (const node of rest) {
+				walk(1)
+				if (!nextOf(node)
+					.some(([target]) => rest.has(target))) {
+					removed = rest.delete(node)
+				}
+			}
+		}
+		if (rest.size > 0) {
+			endless(share)
+		}
+		else {
+			for (const node of leads) pending.add(node)
+		}
+	}
+	return pending
+}
+
 /** 差一個字的文字換上去的字元，依序試。 */
 const REPLACEMENTS = ['A', 'a', '0', '-', ' ', '_', '.']
 
