@@ -409,6 +409,70 @@ describe('有關的名詞現在的值看不到，或不知道是什麼（D587 (1
 	})
 })
 
+describe('有關的小數裡換得成整數的值，`for` 和主張說的主體也要試（D587 (13)）', () => {
+	const DECIMAL: Json = { type: 'decimal', scale: 1 }
+	const PER: Json = { per: { nounId: 'tmp:acc' } }
+	const HIT = yes(n('hit'))
+	const SAME = cmp('eq', n('last'), n('other'))
+	const AT_Q = cmp('eq', n('last'), n('q'))
+	const q = (value: number) => cmp('eq', n('q'), int(value))
+	const claims = {
+		reach: { kind: 'reachability', for: ['q'], assert: any(AT_Q, q(77)) },
+		/** 不問 5。 */
+		others: { kind: 'reachability', for: ['q'], assert: any(AT_Q, q(77), q(5)) },
+		back: { kind: 'recoverability', for: ['q'], when: all(HIT, cmp('eq', n('last'), int(77))), assert: any(AT_Q, q(77)) },
+	}
+	/** 挑之前一定先做過 `lay`；`tie` 和主張無關。 */
+	const spec = (place: SemanticOperation, set: Json, equal: Json = SAME, params: readonly string[] = []) => [
+		noun('z', NUMBER), noun('q', NUMBER), noun('acc', TEXT), number('last', 77), flag('hit'), flag('tied'), place,
+		...does('lay', { ...set, hit: TRUE }, { params, when: not(HIT) }), ...does('pick', { last: n('z') }, { when: HIT, extra: fresh('z') }), ...does('tie', { tied: TRUE }, { when: equal, params }),
+	]
+	const other = (start: string, extra: Json = SYSTEM) => noun('other', DECIMAL, { ...extra, initial: start })
+	const dec = (value: string) => lit('decimal', value)
+	const LISTED: Json = { op: 'exists', list: 'rows', as: 'r', holds: cmp('eq', { field: 'x', of: 'r' }, n('last')) }
+	const rows = (...values: readonly string[]) => stored('rows', { type: 'list', fields: [field('x', DECIMAL)] }, values.map(x => ({ x })))
+
+	it.each<readonly [string, (value: string) => readonly SemanticOperation[]]>([
+		['先存進去', value => spec(other('1.5'), { other: dec(value) })],
+		['起始值，一直不變', value => spec(other(value), {})],
+		['算出來的', value => spec(other('1.5'), { other: { op: 'add', args: [dec(value), dec('0.0')] } })],
+		['先放進清單', value => spec(rows(), { rows: { edit: { add: [{ record: { x: dec(value) } }] } } }, LISTED)],
+		['清單一開始就有', value => spec(rows(value), {}, LISTED)],
+	])('%s：是 5.0 時走不到 `q` 是 5 的那一組，是 5.5 時每一組都走得到', async (_, at) => {
+		const held = await claimSpace(cleanup, at('5.0'), claims)
+		for (const key of ['reach', 'back']) expect(held.ask(key)).toMatch(/^fails|^undecided /u)
+		expect(held.ask('others')).toMatch(/^holds/u)
+		const free = await claimSpace(cleanup, at('5.5'), claims)
+		for (const key of ['reach', 'others']) expect(free.ask(key)).toMatch(/^holds/u)
+	})
+
+	it('每個主體一份', async () => {
+		const held = await claimSpace(cleanup, spec(other('1.5', PER), { other: dec('5.0') }, SAME, ['acc']), claims)
+		for (const key of ['reach', 'back']) expect(held.ask(key)).toMatch(/^fails|^undecided /u)
+	})
+
+	it('存的是參數、`fixed` 或別的名詞：照數字處理，不說成立', async () => {
+		const given = [noun('p', DECIMAL), noun('five', DECIMAL, { ...SYSTEM, initial: '5.0' })]
+		for (const operations of [
+			[...given, ...spec(other('1.5'), { other: n('five') })],
+			[...given, ...spec(other('1.5'), { other: n('p') }, SAME, ['p'])],
+			spec(noun('other', DECIMAL, { ...SYSTEM, outside: 'fixed' }), {}),
+		]) expect((await claimSpace(cleanup, operations, claims)).ask('reach')).toMatch(/^undecided /u)
+	})
+
+	it('主張說的主體：建立之前一定先存了 5.0，不能說每一個都走得到', async () => {
+		const ask = async (value: string) => (await claimSpace(cleanup, [
+			noun('car', NUMBER), noun('acc', TEXT), flag('hit'), flag('tied'), other('1.5'), lamp('engine', { per: { nounId: 'tmp:car' } }), flag('mark', false, { per: { nounId: 'tmp:car' } }),
+			...does('lay', { other: dec(value), hit: TRUE }, { when: not(HIT) }),
+			operation('make', [failure('no'), outcome('done', { creates: 'tmp:engine', ...fresh('car') })]), predicated('condition', 'tmp:ready', 'make', 'no', HIT),
+			...does('tie', { tied: TRUE }, { when: cmp('eq', n('car'), n('other')), params: ['car'] }), ...does('paint', { mark: TRUE }, { params: ['car'] }),
+		], { c: { kind: 'reachability', assert: yes(n('mark')) } })).ask()
+		// 永遠建立不了的名字怎麼算，17 章沒有寫清楚；和 `other` 是整數時一樣，是沒有查完。
+		expect(await ask('5.0')).toMatch(/^undecided /u)
+		expect(await ask('5.5')).toMatch(/^holds/u)
+	})
+})
+
 describe('整數和小數比，整數也照數字處理', () => {
 	const DECIMAL: Json = { type: 'decimal', scale: 0, min: '5', max: '6' }
 	const base = [noun('z', NUMBER), number('last', 77), ...does('pick', { last: n('z') }, { extra: fresh('z') })]
