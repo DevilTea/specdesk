@@ -230,7 +230,7 @@ const T7 = [...['boolean', 'integer', 'integer min', 'integer max', 'integer min
 // 驗算這邊補好、還沒和引擎比過的（第 1–5 項）
 const NEW = ['eq、neq 比 boolean', '引用另一個 Predicate', '欄位 boolean', '清單 沒有識別欄位', '讀狀態（主張 until）', '讀 member 的狀態（主張 until）', '合成的 Lifecycle', ...['條件', '主張 when', '主張 assert', '主張 after', '主張 never'].map(t => `讀 member 的狀態（${t}）`), ...['pattern', 'maxLength', 'unit'].flatMap(t => [`型別的 ${t}`, `欄位的 ${t}`]),
   ...['巢狀', '公開事件送到好幾個 member', 'routes 選填', 'routes 必要', 'finalMembers', '做完的 signal', '條件讀操作送不到的 member'].map(t => `合成 ${t}`), ...['參數', '挑的', '挑的（fresh）', 'for', '指出主體', '識別欄位'].map(t => `帶樣式的文字 ${t}`), ...['指到另一份', '指到自己', '互相指'].map(t => `清單 ${t}`),
-  ...['型別', '可以沒有值', 'initial', 'choices', 'outside fixed', '固定的值', '欄位', 'eq、neq 比', 'lt、lte、gt、gte 比'].map(t => `${t} decimal`), '整數和小數比']
+  ...['型別', '可以沒有值', 'initial', 'choices', 'outside fixed', '固定的值', '欄位', 'eq、neq 比', 'lt、lte、gt、gte 比'].map(t => `${t} decimal`), '整數和小數比', '運算 contains', '運算 in', '固定的值 set']
 const BLOCK = { '照 §7 的表': new Set(T7), '加上第 1–5 項': new Set([...T7, ...NEW]) }
 // 每一條主張被哪幾種寫法擋住；only：只被這一種擋住
 export function blocked(rows) {
