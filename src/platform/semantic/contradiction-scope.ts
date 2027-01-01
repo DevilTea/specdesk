@@ -3,6 +3,7 @@ import { isRecord } from '../../domain/validation'
 import type { DerivedIndex, IndexedResource } from '../derived-index/index'
 import { sha256Digest } from '../derived-index/snapshot'
 import { anchorsOf, isOperationAnchor } from './anchors'
+import { claimReferences } from './claim-format'
 import { decisionTableReferences } from './decision-table'
 import { exampleColumnKind, exampleColumnTarget, examplesOf } from './examples'
 import { worldOutputs } from './examples-columns'
@@ -15,6 +16,8 @@ import { indexExampleLifecycles, indexInvariantAnchors, indexWorld } from './ind
 import { listSourceOrigin } from './noun-type'
 import { operationTestDependencies, operationUnderTest } from './operation-under-test'
 import { lifecycleTriggers } from './operation-lifecycle'
+import { stateClaimsOf } from './state-claim'
+import { relevantTo, type Relevant } from './state-model/relevant'
 
 /**
  * 一個已知矛盾牽涉哪些節點（W-03h2；11 §7.4〔共識：D329〕：豁免的 Decision 綁定「每個牽涉節點」的 digest）。
@@ -38,6 +41,8 @@ import { lifecycleTriggers } from './operation-lifecycle'
  *   結果觸發、建立的 Lifecycle。同一條 Rule 其他位置的矛盾（決策表、公式）照上一點。
  * - **操作**（同一個結果的兩個 `effect` 不一致，D464 (2)、D495；操作後的值不合型別，D519）：操作、錨在它上面的 Rule 和它們的依賴，結果觸發、建立的 Lifecycle，和有 ref 指到它
  *   改的清單的名詞（操作和 Rule 都不一定寫到它們）。位置分不出是哪一種矛盾，照「拿不準時寧可多綁」都算。
+ * - **狀態模型的主張**（位置是 `/expression/claims/<ID>`，17 §5.4）：Rule、主張讀到的，和走狀態時相關的全部（17 §6）：名詞、操作、Lifecycle，和錨在這些操作、Lifecycle 上的 Rule。走得到的
+ *   不合型別報在操作上，位置看不出是哪一條主張找到的，所以操作另外加上每一條和它有關的主張的範圍；沒有主張時不變。
  * - **Lifecycle**（必要斷言失敗）：Lifecycle 自己，加上當它 guard 的每一張決策表的依賴（W-05，11 §7.4〔共識：D405〕：guard 抽象的結論讀這些
  *   表；矛盾是不是只在 guard 之下才有，位置看不出來，照「拿不準時寧可多綁」一律算進去）。
  * - **其他節點**：那個節點自己。
@@ -51,6 +56,9 @@ export type ContradictionUnit = Readonly<{ node: string; row?: string }>
 const ROW_ID_POSITION = /^\/examples\/rows\/([^/]+)(?:\/expect\/([^/]+)$|\/|$)/u
 /** 錨點的位置：順序，或不隨順序改變的寫法（錨點內容的 digest，`decision-binding.ts` 的 `stableFindingPath`）。 */
 const ANCHOR_POSITION = /^\/anchors\/([^/]+)(?:\/|$)/u
+
+/** 一條狀態模型的主張，或它裡面的位置。 */
+const CLAIM_POSITION = /^\/expression\/claims\/([^/]+)/u
 
 export type ContradictionScope = Readonly<{
 	/**
@@ -133,6 +141,18 @@ export function contradictionScope(index: DerivedIndex): ContradictionScope {
 		}
 	}
 
+	const stateClaims = world.rules().flatMap(rule => stateClaimsOf(world, rule).map(claim => ({ rule: rule.id, claim })))
+	/** 一條狀態模型的主張走狀態時讀得到的全部。 */
+	const stateClaimNodes = ({ rule, claim }: (typeof stateClaims)[number], relevant: Relevant, nodes: Set<string>, seen: Set<string>): void => {
+		nodes.add(rule)
+		for (const { target } of claimReferences(claim)) expand(target, nodes, seen)
+		for (const id of [...relevant.nouns.keys(), ...relevant.unplaced, ...relevant.subjects.keys(), ...relevant.lifecycles.keys()]) expand(id, nodes, seen)
+		for (const id of relevant.operations.keys()) conclusionNodes(id, nodes, seen)
+		for (const holder of world.rules()) {
+			if (!world.ruleDeleted(holder.id) && anchorsOf(holder.data).some(anchor => isOperationAnchor(anchor) ? relevant.operations.has(anchor.operationId) : anchor.lifecycleId !== undefined && relevant.lifecycles.has(anchor.lifecycleId))) ruleNodes(holder.id, nodes, seen)
+		}
+	}
+
 	/** Rule 上這個位置的錨點在 `anchors` 裡的順序（位置不是錨點、或找不到時是 undefined）。 */
 	const anchorAt = (resource: IndexedResource, path: string): number | undefined => {
 		const position = ANCHOR_POSITION.exec(path)?.[1]
@@ -143,7 +163,7 @@ export function contradictionScope(index: DerivedIndex): ContradictionScope {
 		return found < 0 ? undefined : found
 	}
 
-	const compute = (resource: IndexedResource, rowId: string | undefined, columnId: string | undefined, anchorIndex: number | undefined): readonly ContradictionUnit[] => {
+	const compute = (resource: IndexedResource, rowId: string | undefined, columnId: string | undefined, anchorIndex: number | undefined, claimId: string | undefined): readonly ContradictionUnit[] => {
 		const nodes = new Set<string>([resource.id])
 		const seen = new Set<string>()
 		let row: ContradictionUnit | undefined
@@ -152,11 +172,16 @@ export function contradictionScope(index: DerivedIndex): ContradictionScope {
 			// 錨在操作上的 invariant 在 `effect` 之後的反例（`anchor.effect_breaks_invariant`，位置是那個錨點）：讀錨在同一個操作上的 Rule 和它們的依賴。
 			const anchor = anchorIndex === undefined ? undefined : anchorsOf(resource.data)[anchorIndex]
 			if (anchor && isOperationAnchor(anchor) && anchor.kind === 'invariant' && world.operation(anchor.operationId)) conclusionNodes(anchor.operationId, nodes, seen)
+			for (const item of stateClaims) if (item.rule === resource.id && item.claim.id === claimId) stateClaimNodes(item, relevantTo(world, item.claim), nodes, seen)
 		}
 		// `effect` 的矛盾（`effect.conflict`、`effect.result_out_of_range`、`effect.ref_target_missing`）和挑不到的（`operation.choice_impossible`）：操作和錨在它上面的 Rule 的依賴，和檢查讀到的名詞。
 		else if (resource.kind === 'operation') {
 			conclusionNodes(resource.id, nodes, seen)
 			for (const { noun } of effectResultSubjects(world, resource.id)) expand(noun, nodes, seen)
+			for (const item of stateClaims) {
+				const relevant = relevantTo(world, item.claim)
+				if (relevant.operations.has(resource.id)) stateClaimNodes(item, relevant, nodes, seen)
+			}
 		}
 		else if (resource.kind === 'lifecycle') {
 			for (const guard of guardsOfLifecycle(resource.id, world)) expand(guard.table.id, nodes, seen)
@@ -208,10 +233,11 @@ export function contradictionScope(index: DerivedIndex): ContradictionScope {
 			const rowId = position?.[1]
 			const columnId = position?.[2]
 			const anchorIndex = resource.kind === 'rule' ? anchorAt(resource, path) : undefined
-			const key = `${node}\u0000${rowId ?? ''}\u0000${columnId ?? ''}\u0000${anchorIndex ?? ''}`
+			const claimId = resource.kind === 'rule' ? CLAIM_POSITION.exec(path)?.[1] : undefined
+			const key = `${node}\u0000${rowId ?? ''}\u0000${columnId ?? ''}\u0000${anchorIndex ?? ''}\u0000${claimId ?? ''}`
 			let units = cache.get(key)
 			if (!units) {
-				units = compute(resource, rowId, columnId, anchorIndex)
+				units = compute(resource, rowId, columnId, anchorIndex, claimId)
 				cache.set(key, units)
 			}
 			return units

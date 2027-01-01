@@ -51,7 +51,8 @@ import { approvalRulesFromWorkspace } from './approvals'
 import type { ChangeSetComparison, ChangeSetService } from './change-sets'
 import type { LifecycleBehavior } from '../../platform/semantic/lifecycle-impact'
 import { comparisonDiff, fullImpact, lifecycleBehaviorOf, type FullImpact } from './impact'
-import { claimGate, onlyClaims, type ClaimGate } from '../../platform/semantic/claim-plan'
+import { claimGate, claimsAbout, onlyClaims, type ClaimGate } from '../../platform/semantic/claim-plan'
+import { indexWorld } from '../../platform/semantic/index-contributors'
 import { validateWith } from '../../platform/derived-index/validate'
 import { sourceOwner } from './claim-owners'
 import { isCurrent, whenChecked } from './claim-wait'
@@ -1144,7 +1145,7 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 	 * 這個矛盾」（D499）；請求本身不成立時不等。還是不知道時不記，說清楚為什麼。
 	 */
 	async function bindChecked(projectId: string, threadId: string, at: ReviewAt, { index, commit }: Version, anchor: DecisionAnchor, request: DecisionRequest): Promise<Readonly<{ found: ReturnType<typeof bindDecision>; waited: boolean }>> {
-		const bind = async (gate: ClaimGate) => bindDecision(waiverEvaluator(index, policy), knownContradictionsIn(await validateWith(index, onlyClaims(gate, (_, place) => place.node === anchor.node))), anchor, request)
+		const bind = async (gate: ClaimGate) => bindDecision(waiverEvaluator(index, policy), knownContradictionsIn(await validateWith(index, onlyClaims(gate, claimsAbout(indexWorld(index), anchor.node)))), anchor, request)
 		if (request.kind === 'accept_as_evidence') return { found: bindDecision(waiverEvaluator(index, policy), [], anchor, request), waited: false }
 		const now = claimGate('now')
 		const found = await bind(now)

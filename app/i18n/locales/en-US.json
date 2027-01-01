@@ -817,7 +817,9 @@
       "per_not_allowed": "This noun does not need per: a definition computes it, or no operation changes it. Remove per, or list the noun in the outcome that changes it.",
       "outside_changed": "The noun has outside: fixed (it never changes), but an operation changes it. Remove outside, or take the noun out of the changes of those outcomes.",
       "initial_type": "The first value of the noun does not fit the type it borrows.",
-      "initial_ref_missing": "The first value of the noun refers to an item that its list does not have. Add the item to the first value of that list, or refer to one that is there."
+      "initial_ref_missing": "The first value of the noun refers to an item that its list does not have. Add the item to the first value of that list, or refer to one that is there.",
+      "per_missing": "An operation changes this noun, and nothing says what it belongs to: one for each subject, or one for the whole system. Claims about it could not be finished.",
+      "initial_missing": "What this noun is at the start is not known. Write initial, or give it with an effect on every outcome that creates its subject; write outside when something outside the system decides it."
     },
     "validation": {
       "unreadable_resource": "A Workspace file cannot be read; it was changed outside specdesk.",
@@ -939,7 +941,11 @@
       "happens_outcome_missing": "The happens of a claim names an outcome that the operation does not have.",
       "happens_without_with": "A claim asks about each value of a noun, and the operation in happens takes the same kind of param, but nothing says whose call it is. Write with when it is the same one.",
       "with_not_param": "The happens of a claim lists something in with that is not a param or a choice of the operation.",
-      "with_deleted": "The happens of a claim lists a deleted noun in with."
+      "with_deleted": "The happens of a claim lists a deleted noun in with.",
+      "counterexample": "This claim does not hold: the Spec lets it be broken from the start.",
+      "out_of_range_reached": "A value outside its type can be reached from the start.",
+      "check_incomplete": "Checking this claim did not finish, so it is not known whether it holds.",
+      "vacuous": "This claim may check nothing: what it is about is not created, or its condition is not met."
     },
     "effect": {
       "conflict": "Two effects of the same outcome compute different values of the same noun for some inputs that select the outcome.",
@@ -992,7 +998,10 @@
       "creates_shared_subject": "The Lifecycle this outcome creates starts with another subject or with the whole system, so it cannot be created again. Remove creates and describe “not started yet” as a state.",
       "when_exists_effects": "The outcome used when the subject already exists also lists things it does, but nothing would happen then. Remove them, or name another failure outcome.",
       "when_exists_unused": "The outcome for a subject that already exists is never used: this outcome creates nothing, or always creates a new one.",
-      "when_exists_not_named": "No noun names this subject, so it can never “already exist”. Write per with that noun on the Lifecycle, or remove whenExists."
+      "when_exists_not_named": "No noun names this subject, so it can never “already exist”. Write per with that noun on the Lifecycle, or remove whenExists.",
+      "creates_and_changes": "One outcome of this operation creates a subject, and another changes the same subject. This version does not check that yet.",
+      "subject_unclear": "Which subjects this operation touches together is not clear. Let its params, or the values it picks, name each of them.",
+      "exists_unhandled": "The subject this outcome creates may already exist, and nothing says what happens then. Add whenExists with the failure outcome to return."
     }
   },
   "diagnosticFallback": {
@@ -3010,9 +3019,9 @@
       "empty": "This node has no relations with other nodes.",
       "list": "Related nodes",
       "depth": {
-        "label": "Hops",
         "1": "One hop",
-        "2": "Two hops"
+        "2": "Two hops",
+        "label": "Hops"
       },
       "distance": {
         "1": "direct",
