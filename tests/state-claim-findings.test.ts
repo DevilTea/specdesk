@@ -90,7 +90,7 @@ describe('會報和不會報（F1）', () => {
 	it('claim.counterexample 走不到時寫出是哪一組 `for`', async () => {
 		const space = await workspace([noun('kind', { type: 'integer', min: '1', max: '2' }), number('last', 1), ...does('set', { last: n('kind') }, { params: ['kind'], when: cmp('eq', n('kind'), int(1)) })], { c: { kind: 'reachability', for: ['kind'], assert: cmp('eq', n('last'), n('kind')) } })
 		const found = (await validateDerivedIndex(await stateIndex(space))).filter(item => item.code === 'claim.counterexample')
-		expect(found.map(item => item.message)).toEqual(['This claim does not hold: the specification lets it be broken from the start (17 §5.4). No sequence reaches it for kind = "2".'])
+		expect(found.map(item => item.message)).toEqual(['This claim does not hold: no sequence reaches it for kind = "2" (17 §5.4). Other values may be unreachable too.'])
 	})
 
 	it('claim.check_incomplete 帶原因；超過主張數量的上限時也報', async () => {

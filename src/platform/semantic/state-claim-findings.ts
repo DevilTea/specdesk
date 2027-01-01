@@ -98,8 +98,8 @@ type Found = Readonly<{ kind: DiagnosticKind; code: string; message: string; rea
 /** 主張自己的那幾筆。 */
 function ownFindings(world: ExpressionWorld, answer: StateClaimAnswer, errors: ReadonlyMap<string, readonly ValidationDiagnostic[]>): readonly Found[] {
 	if (answer.status === 'fails') {
-		const why = answer.vacuous === 'subject' ? 'what it is about is never created, so it is never reached (17 §2, §5.4)' : 'the specification lets it be broken from the start (17 §5.4)'
-		return [{ kind: 'knownContradiction', code: CLAIM_COUNTEREXAMPLE, message: `This claim does not hold: ${why}.${answer.asked ? ` No sequence reaches it for ${givenText(world, answer.asked)}.` : ''}` }]
+		const why = answer.vacuous === 'subject' ? 'what it is about is never created, so it is never reached (17 §2, §5.4)' : answer.asked ? `no sequence reaches it for ${givenText(world, answer.asked)} (17 §5.4)` : 'the specification lets it be broken from the start (17 §5.4)'
+		return [{ kind: 'knownContradiction', code: CLAIM_COUNTEREXAMPLE, message: `This claim does not hold: ${why}.${answer.asked ? `${answer.vacuous === 'subject' ? ` This is for ${givenText(world, answer.asked)}.` : ''} Other values may be unreachable too.` : ''}` }]
 	}
 	if (answer.status === 'undecided') {
 		const reasons = answer.reasons.map(reason => claimReason(reason, errors))
