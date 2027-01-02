@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import type { RouteLocationRaw } from 'vue-router'
 import { useI18n } from '#imports'
 import type { OutlineFeatureNode } from '../../utils/spec-view'
 import SpecOutlineRow from './SpecOutlineRow.vue'
@@ -13,9 +12,9 @@ const props = defineProps<{
 	path: string
 	open: ReadonlySet<string>
 	selected?: string
-	linkTo: (id: string) => RouteLocationRaw
+	hrefOf: (id: string) => string
 }>()
-const emit = defineEmits<{ toggle: [path: string] }>()
+const emit = defineEmits<{ toggle: [path: string], open: [id: string] }>()
 const { t } = useI18n()
 </script>
 
@@ -25,11 +24,12 @@ const { t } = useI18n()
       kind="feature"
       :node-id="props.feature.id"
       :title="props.feature.title"
-      :to="props.linkTo(props.feature.id)"
+      :href="props.hrefOf(props.feature.id)"
       :current="props.selected === props.feature.id"
       :open="props.open.has(props.path)"
       :deleted="props.feature.deleted"
       @toggle="emit('toggle', props.path)"
+      @open="emit('open', props.feature.id)"
     />
     <ul
       v-if="props.open.has(props.path)"
@@ -44,9 +44,10 @@ const { t } = useI18n()
           kind="rule"
           :node-id="rule.id"
           :title="rule.statement"
-          :to="props.linkTo(rule.id)"
+          :href="props.hrefOf(rule.id)"
           :current="props.selected === rule.id"
           :deleted="rule.deleted"
+          @open="emit('open', rule.id)"
         />
       </li>
       <li

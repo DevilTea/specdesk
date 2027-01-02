@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, shallowRef, watch } from 'vue'
 import type { RouteLocationRaw } from 'vue-router'
-import { useI18n } from '#imports'
+import { navigateTo, useI18n, useRouter } from '#imports'
 import { filterGlossary, outlineFeatures, outlinePathsTo, type OutlineTree } from '../../utils/spec-view'
 import SpecOutlineFeature from './SpecOutlineFeature.vue'
 import SpecOutlineRow from './SpecOutlineRow.vue'
@@ -19,6 +19,22 @@ const props = defineProps<{
 	linkTo: (id: string) => RouteLocationRaw
 }>()
 const { t } = useI18n()
+const router = useRouter()
+
+/** 每個節點的網址，來源（branch、變更集）沒變就沿用：值不變的列不會重畫。 */
+const sourceHref = computed(() => router.resolve(props.linkTo('')).href)
+const hrefs = computed(() => {
+	void sourceHref.value
+	return new Map<string, string>()
+})
+function hrefOf(id: string): string {
+	const known = hrefs.value.get(id)
+	if (known !== undefined) return known
+	const href = router.resolve(props.linkTo(id)).href
+	hrefs.value.set(id, href)
+	return href
+}
+const openNode = (id: string): void => { void navigateTo(props.linkTo(id)) }
 
 /** Feature 預設展開的上限：樹上的 Rule 不超過這個數量時全部展開。 */
 const EXPAND_ALL_UNDER = 40
@@ -86,9 +102,10 @@ const empty = computed(() => props.tree.goals.length + features.value.length + p
               kind="story"
               :node-id="story.id"
               :title="story.title"
-              :to="props.linkTo(story.id)"
+              :href="hrefOf(story.id)"
               :current="props.selected === story.id"
               :deleted="story.deleted"
+              @open="openNode(story.id)"
             />
             <ul
               v-if="story.features.length"
@@ -104,9 +121,10 @@ const empty = computed(() => props.tree.goals.length + features.value.length + p
                   kind="feature"
                   :node-id="feature.id"
                   :title="feature.title"
-                  :to="props.linkTo(feature.id)"
+                  :href="hrefOf(feature.id)"
                   :current="false"
                   :deleted="feature.deleted"
+                  @open="openNode(feature.id)"
                 />
               </li>
             </ul>
@@ -156,8 +174,9 @@ const empty = computed(() => props.tree.goals.length + features.value.length + p
             :path="feature.id"
             :open="open"
             :selected="props.selected"
-            :link-to="props.linkTo"
+            :href-of="hrefOf"
             @toggle="toggle"
+            @open="openNode"
           />
           <li
             v-if="chapter.features.length === 0"
@@ -184,8 +203,9 @@ const empty = computed(() => props.tree.goals.length + features.value.length + p
             :path="feature.id"
             :open="open"
             :selected="props.selected"
-            :link-to="props.linkTo"
+            :href-of="hrefOf"
             @toggle="toggle"
+            @open="openNode"
           />
         </ul>
       </section>
@@ -207,19 +227,22 @@ const empty = computed(() => props.tree.goals.length + features.value.length + p
           :aria-label="t('spec.outline.glossaryFilter')"
           data-spec-outline-glossary-filter
         />
-        <ul class="space-y-0.5">
+        <!-- 畫面外的列不排版，頁內搜尋和讀屏照樣找得到；外擴 4px 是為了不切掉 focus 的外框 -->
+        <ul class="flex flex-col gap-0.5">
           <li
             v-for="noun in glossary"
             :key="noun.id"
+            class="-m-1 p-1 [contain-intrinsic-block-size:auto_3rem] [content-visibility:auto]"
           >
             <SpecOutlineRow
               kind="noun"
               :node-id="noun.id"
               :title="noun.title"
               :detail="noun.key"
-              :to="props.linkTo(noun.id)"
+              :href="hrefOf(noun.id)"
               :current="props.selected === noun.id"
               :deleted="noun.deleted"
+              @open="openNode(noun.id)"
             />
           </li>
           <li
@@ -249,9 +272,10 @@ const empty = computed(() => props.tree.goals.length + features.value.length + p
               kind="lifecycle"
               :node-id="lifecycle.id"
               :title="lifecycle.title"
-              :to="props.linkTo(lifecycle.id)"
+              :href="hrefOf(lifecycle.id)"
               :current="props.selected === lifecycle.id"
               :deleted="lifecycle.deleted"
+              @open="openNode(lifecycle.id)"
             />
           </li>
         </ul>
@@ -274,9 +298,10 @@ const empty = computed(() => props.tree.goals.length + features.value.length + p
               kind="operation"
               :node-id="operation.id"
               :title="operation.title"
-              :to="props.linkTo(operation.id)"
+              :href="hrefOf(operation.id)"
               :current="props.selected === operation.id"
               :deleted="operation.deleted"
+              @open="openNode(operation.id)"
             />
           </li>
         </ul>
