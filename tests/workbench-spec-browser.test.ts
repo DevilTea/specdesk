@@ -358,9 +358,8 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			// 大綱的一列是真的連結：帶著 Ctrl 點開新分頁，這一頁不動。
 			const r1Link = page.locator(`[data-spec-outline-node="${ids.r1}"]`).first()
 			expect(new URL(await r1Link.getAttribute('href') ?? '', server.origin).searchParams.get('node')).toBe(ids.r1)
-			const [opened] = await Promise.all([context.waitForEvent('page'), r1Link.click({ modifiers: ['ControlOrMeta'] })])
-			await expect.poll(() => search(opened).get('node')).toBe(ids.r1)
-			await opened.close()
+			const newTabRequest = context.waitForEvent('request', request => request.isNavigationRequest() && new URL(request.url()).searchParams.get('node') === ids.r1)
+			await Promise.all([newTabRequest, r1Link.click({ modifiers: ['ControlOrMeta'] })])
 			expect(search(page).get('node')).not.toBe(ids.r1)
 
 			// 打開 r1：錨點（種類、Lifecycle、顯示字串）。
