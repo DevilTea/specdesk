@@ -3,8 +3,8 @@ import { diagnostics as log } from '../../logging/diagnostics'
 import type { ChangeSetState, ChangeSetStore } from '../../platform/change-sets/store'
 import { buildDerivedIndex, type DerivedIndex, type WorkspaceIndexConfig } from '../../platform/derived-index/index'
 import { gitTreeSnapshot, SnapshotReadError, type WorkspaceSnapshot } from '../../platform/derived-index/snapshot'
-import { ChangeSetGitError, isCommitId, resolveCommit } from '../../platform/git/change-sets'
-import { gitTemporaryDirectory, withGitSession, type GitResult, type GitSession, type GitSessionOptions } from '../../platform/git/isolated-git'
+import { ChangeSetGitError, containedCommits, isCommitId, resolveCommit } from '../../platform/git/change-sets'
+import { gitTemporaryDirectory, withGitSession, type GitSession, type GitSessionOptions } from '../../platform/git/isolated-git'
 import type { HandoffSource } from '../../platform/handoff/pinned'
 import type { HandoffThread } from '../../platform/handoff/readiness'
 import { ProjectError, type ProjectActor, type ProjectService } from '../../platform/projects/service'
@@ -111,8 +111,13 @@ function handoffThreadOf(thread: ReviewThreadView): HandoffThread | undefined {
 	return { id: thread.id, kind: thread.kind, anchor, state: thread.state, blocking: thread.blocking, changeSetId: thread.changeSetId, ...(decision ? { decision } : {}) }
 }
 
+/** 記住幾個來源的答案（{@link createSpecSourceReader} 的 `mergesIn`）。 */
+const CONTAINMENT_SOURCES = 32
+
 export function createSpecSourceReader(options: SpecSourceOptions, wording: SpecSourceWording): SpecSourceReader {
 	const config = options.workspaceIndex
+	/** clone 和來源的 commit → 已 merge 的 commit 在不在它的歷史裡。commit 的歷史不會變，所以不會過期；不在 clone 裡的不記。 */
+	const containment = new Map<string, Map<string, boolean>>()
 	const notFound = () => new ProjectError('project.not_found', 'No such project, or you are not a member of it.')
 
 	async function begin(idOrSlug: string, actor: ProjectActor): Promise<string> {
@@ -212,6 +217,29 @@ export function createSpecSourceReader(options: SpecSourceOptions, wording: Spec
 		}
 	}
 
+	/** `commits` 裡哪些在來源的歷史裡（D394）；git 答不出來時不猜，當成來源讀不到。 */
+	async function mergesIn(projectId: string, commits: readonly string[], sourceCommits: readonly string[]): Promise<ReadonlySet<string>> {
+		const clone = projectDataLayout(options.dataDirectory, projectId).clone
+		const key = [clone, ...sourceCommits].join('\0')
+		const answers = containment.get(key) ?? new Map<string, boolean>()
+		containment.delete(key)
+		containment.set(key, answers)
+		if (containment.size > CONTAINMENT_SOURCES) containment.delete(containment.keys().next().value!)
+		const open = commits.filter(commit => isCommitId(commit) && !answers.has(commit))
+		if (open.length > 0) {
+			try {
+				const { known, contained } = await options.gitLock.shared(projectId, async () => withGitSession({ kind: 'none' }, session => containedCommits(session, clone, open, sourceCommits), await gitOptions()))
+				for (const commit of known) answers.set(commit, contained.has(commit))
+			}
+			catch (error) {
+				if (!(error instanceof ChangeSetGitError)) throw error
+				log.warn(`specdesk: checking which merged change sets are in ${sourceCommits.join(', ')} of project ${projectId} for ${wording.purpose} failed: ${error.message}`)
+				throw wording.fail('source_unavailable', 'The source cannot be read right now; try again.')
+			}
+		}
+		return new Set(commits.filter(commit => answers.get(commit) === true))
+	}
+
 	async function threadsOf(projectId: string, anchorIds: readonly string[], sourceCommits: readonly string[]): Promise<readonly HandoffThread[]> {
 		const threads = (await options.reviews().anchoredThreads(projectId, anchorIds)).flatMap((thread) => {
 			const found = handoffThreadOf(thread)
@@ -228,45 +256,11 @@ export function createSpecSourceReader(options: SpecSourceOptions, wording: Spec
 			states.set(id, record.state)
 			if (record.state === 'merged' && record.mergedCommit !== null) merges.set(id, record.mergedCommit)
 		}
-		const contained = new Set<string>()
-		if (merges.size > 0) {
-			const clone = projectDataLayout(options.dataDirectory, projectId).clone
-			const git = await gitOptions()
-			const unavailable = (detail: string) => {
-				log.warn(`specdesk: checking which merged change sets are in ${sourceCommits.join(', ')} of project ${projectId} for ${wording.purpose} failed: ${detail}`)
-				return wording.fail('source_unavailable', 'The source cannot be read right now; try again.')
-			}
-			try {
-				await options.gitLock.shared(projectId, () => withGitSession({ kind: 'none' }, async (session) => {
-					// git 只有乾淨地回答「沒有」（exit 1，沒有逾時）才算沒有；其他失敗不當成答案。
-					const saysNo = (result: Extract<GitResult, { ok: false }>) => result.exitCode === 1 && !result.timedOut
-					for (const [id, merged] of merges) {
-						if (!isCommitId(merged)) continue
-						const known = await session.run(['rev-parse', '--verify', '--quiet', '--end-of-options', `${merged}^{commit}`], { cwd: clone })
-						if (!known.ok) {
-							if (saysNo(known)) continue
-							throw unavailable(known.stderr.trim() || `git rev-parse exited with ${known.exitCode}`)
-						}
-						for (const commit of sourceCommits) {
-							const result = await session.run(['merge-base', '--is-ancestor', merged, commit], { cwd: clone })
-							if (result.ok) {
-								contained.add(id)
-								break
-							}
-							if (!saysNo(result)) throw unavailable(result.stderr.trim() || `git merge-base exited with ${result.exitCode}`)
-						}
-					}
-				}, git))
-			}
-			catch (error) {
-				if (!(error instanceof ChangeSetGitError)) throw error
-				throw unavailable(error.message)
-			}
-		}
+		const contained = merges.size > 0 ? await mergesIn(projectId, [...merges.values()], sourceCommits) : new Set<string>()
 		return threads.map((thread) => {
 			const state = thread.changeSetId === null ? undefined : states.get(thread.changeSetId)
 			if (state === undefined) return thread
-			return state === 'merged' ? { ...thread, changeSetState: state, mergeInSource: contained.has(thread.changeSetId!) } : { ...thread, changeSetState: state }
+			return state === 'merged' ? { ...thread, changeSetState: state, mergeInSource: contained.has(merges.get(thread.changeSetId!) ?? '') } : { ...thread, changeSetState: state }
 		})
 	}
 

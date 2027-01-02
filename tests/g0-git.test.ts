@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 
 import { porcelainRejections } from '../src/platform/git/branch-merge'
-import { ChangeSetGitError, containsCommit, isAncestor, isSymbolicRef, objectSize, resolveCommit } from '../src/platform/git/change-sets'
+import { ChangeSetGitError, containedCommits, containsCommit, isAncestor, isSymbolicRef, objectSize, resolveCommit } from '../src/platform/git/change-sets'
 import { absoluteSearchPath, classifyGitFailure, gitTemporaryDirectory, haltGit, inspectPrivateKey, isDubiousOwnership, isLocalConfigurationFailure, redactGitOutput, resumeGit, withGitSession, type GitSession } from '../src/platform/git/isolated-git'
 import { removeStartupLeftovers, transitionalLeftovers } from '../src/server/projects/leftovers'
 import { inspectClone, inspectWorkspaceInTree, listRemoteRefs, parseLsRemote } from '../src/platform/git/operations'
@@ -316,7 +316,7 @@ describe('git timeouts', () => {
 	it('never reads "git did not answer" as "it is not there" (D183, D215, D244)', async () => {
 		const stopped = { run: async () => ({ ok: false, stdout: '', stderr: 'git timed out after 120 seconds', exitCode: null, timedOut: true }) } as unknown as GitSession
 		const commit = 'a'.repeat(40)
-		for (const asked of [resolveCommit(stopped, '/x', commit), isAncestor(stopped, '/x', commit, commit), isSymbolicRef(stopped, '/x', 'refs/heads/a'), objectSize(stopped, '/x', commit), containsCommit(stopped, '/x', commit, [commit])])
+		for (const asked of [resolveCommit(stopped, '/x', commit), isAncestor(stopped, '/x', commit, commit), isSymbolicRef(stopped, '/x', 'refs/heads/a'), objectSize(stopped, '/x', commit), containsCommit(stopped, '/x', commit, [commit]), containedCommits(stopped, '/x', [commit], [commit])])
 			await expect(asked).rejects.toBeInstanceOf(ChangeSetGitError)
 		// 不當成壞掉的 clone：那會刪掉它重新 clone。
 		expect(await inspectClone(stopped, '/x')).toMatchObject({ ok: false, failure: 'network' })
