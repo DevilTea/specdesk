@@ -10,7 +10,7 @@ import { getServerRuntime } from './runtime'
  * cookie 或那個專案的 Bearer token；看的是操作的人（token 的擁有者）自己的收件匣，不是成員的人得到 404。MCP 的 `list_inbox` 呼叫同一個
  * 服務、用這裡同一份 schema；標成已讀只在這裡，Agent token 不行。
  *
- * - `GET /api/projects/:slug/inbox[?unread=true&cursor=…&limit=…]`：`{ items, unreadCount, nextCursor? }`，由新到舊。每一項帶留言串、
+ * - `GET /api/projects/:slug/inbox[?unread=true&cursor=…&limit=…]`：`{ items, unreadCount, nextCursor? }`，由新到舊。每一項帶留言串（不含影響確認串的 `impact`）、
  *   訊息（含 `mentions`）、`read` 和收到的原因（`reasons.direct`、`reasons.roleIds`）。
  * - `GET /api/projects/:slug/inbox/unread-count`：`{ unreadCount }`。
  * - `POST /api/projects/:slug/inbox/mark`：`{ ids } | { threadId } | { all: true }`，加上 `read`（預設 true，false 是標回未讀），

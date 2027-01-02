@@ -141,6 +141,8 @@ async function readEach<Kind extends SemanticResourceKind>(source: SemanticSourc
 
 export const DEFAULT_OUTLINE_LIMIT = 100
 export const MAX_OUTLINE_LIMIT = 500
+/** Workbench 的大綱一次讀完整份時的上限；Agent 的工具照 {@link MAX_OUTLINE_LIMIT}，一次的內容才不會太長。 */
+export const MAX_OUTLINE_VIEW_LIMIT = 5000
 export const DEFAULT_SEARCH_LIMIT = 50
 export const MAX_SEARCH_LIMIT = 200
 
@@ -673,7 +675,8 @@ export type OutlineChapters = Readonly<{ revision?: ResourceRevision; list: read
 /** `diagnostics`：讀不懂、所以略過的檔案。 */
 export type SemanticOutline = Readonly<{ entries: readonly OutlineEntry[]; chapters: OutlineChapters; nextCursor?: string; diagnostics: readonly Diagnostic[] }>
 
-export type OutlineOptions = Readonly<{ kinds?: readonly OutlineKind[]; includeDeleted?: boolean; cursor?: string; limit?: number }>
+/** `maxLimit`：`limit` 最多可以是多少，預設 {@link MAX_OUTLINE_LIMIT}。 */
+export type OutlineOptions = Readonly<{ kinds?: readonly OutlineKind[]; includeDeleted?: boolean; cursor?: string; limit?: number; maxLimit?: number }>
 
 /**
  * 大綱：依種類（Story、Feature、Scenario、名詞、Lifecycle）再依 ID 排列，Rule 列在所屬的 Feature 底下（`rules`，依 `rank` 再依 ID）。Feature 照章的順序
@@ -683,7 +686,7 @@ export type OutlineOptions = Readonly<{ kinds?: readonly OutlineKind[]; includeD
  */
 export async function semanticOutline(source: SemanticSource, options: OutlineOptions = {}): Promise<SemanticOutline> {
 	const kinds = OUTLINE_KINDS.filter(kind => !options.kinds || options.kinds.includes(kind))
-	const limit = Math.min(Math.max(options.limit ?? DEFAULT_OUTLINE_LIMIT, 1), MAX_OUTLINE_LIMIT)
+	const limit = Math.min(Math.max(options.limit ?? DEFAULT_OUTLINE_LIMIT, 1), options.maxLimit ?? MAX_OUTLINE_LIMIT)
 	const after = parseCursor(options.cursor)
 	const includeDeleted = options.includeDeleted === true
 	const entries: OutlineEntry[] = []

@@ -25,7 +25,7 @@ import { waiverEvaluator } from '../../platform/handoff/waivers'
 import { claimGate, claimsAbout, onlyClaims, type ClaimGate } from '../../platform/semantic/claim-plan'
 import { sourceOwner } from './claim-owners'
 import { isCurrent, requestOpen } from './claim-wait'
-import { completeNodeRead, readNodeContentById, readSemanticNodeById, semanticOutline, SemanticReadError, type OutlineEntry, type OutlineOptions, type RuleSummary, type SemanticNodeReadOptions, type SemanticNodeView } from '../../platform/semantic/reads'
+import { completeNodeRead, MAX_OUTLINE_VIEW_LIMIT, readNodeContentById, readSemanticNodeById, semanticOutline, SemanticReadError, type OutlineEntry, type OutlineOptions, type RuleSummary, type SemanticNodeReadOptions, type SemanticNodeView } from '../../platform/semantic/reads'
 import { coverageFindingView, ruleExampleValues, specMutationView, type RuleExamplesView } from '../../platform/semantic/rule-examples-view'
 import { LIFECYCLE_RESOURCE_KIND } from '../../platform/semantic/schema'
 import { ruleSpecMutationOrReason } from '../../platform/semantic/spec-mutation'
@@ -162,7 +162,7 @@ export type RelationNodeView = RelationNode & Readonly<{ title: string }>
 export type SemanticRelationsView = Sourced & Omit<LocalRelations, 'nodes'> & Readonly<{ nodes: readonly RelationNodeView[] }>
 
 export type SemanticViewService = Readonly<{
-	outline(idOrSlug: string, actor: ProjectActor, at: SemanticViewAt, options?: OutlineOptions): Promise<SemanticOutlineView>
+	outline(idOrSlug: string, actor: ProjectActor, at: SemanticViewAt, options?: Omit<OutlineOptions, 'maxLimit'>): Promise<SemanticOutlineView>
 	node(idOrSlug: string, actor: ProjectActor, at: SemanticViewAt, id: string, options?: SemanticNodeReadOptions): Promise<SemanticNodeSourceView>
 	traceability(idOrSlug: string, actor: ProjectActor, at: SemanticViewAt, options?: TraceabilityOptions): Promise<SemanticTraceabilityView>
 	relations(idOrSlug: string, actor: ProjectActor, at: SemanticViewAt, id: string, options?: RelationOptions): Promise<SemanticRelationsView>
@@ -329,7 +329,7 @@ export function createSemanticViewService(options: SemanticViewServiceOptions): 
 	return Object.freeze({
 		outline(idOrSlug, actor, at, outlineOptions = {}) {
 			return reading(idOrSlug, actor, at, 'outline', async (index) => {
-				const outline = await semanticOutline(indexSemanticSource(index), outlineOptions)
+				const outline = await semanticOutline(indexSemanticSource(index), { ...outlineOptions, maxLimit: MAX_OUTLINE_VIEW_LIMIT })
 				return {
 					entries: outline.entries.map(entry => ({ ...withoutRevision(entry), ...(entry.rules ? { rules: entry.rules.map(withoutRevision) } : {}) })),
 					chapters: outline.chapters.list,

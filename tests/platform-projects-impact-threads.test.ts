@@ -451,7 +451,11 @@ describe.each(TEST_DATABASE_KINDS)('impact confirmation threads on %s (P1-14)', 
 		expect(opened.message.mentions).toEqual([expect.objectContaining({ roleId: pmRole })])
 		// 擁有那個職責的人都收到通知（Agent 寫的訊息也通知它的擁有者，D295）。
 		expect(opened.notified).toEqual([pm.accountId, reviewer.accountId].sort())
-		expect((await h.inbox.list(h.projectId, reviewer)).items.map(item => item.threadId)).toContain(opened.thread.id)
+		const listed = (await h.inbox.list(h.projectId, reviewer)).items.find(item => item.threadId === opened.thread.id)
+		// 列表不帶受影響的節點和確認（可能有幾百 KB，#427）；讀那一個留言串時才有。
+		const { impact, ...withoutImpact } = opened.thread
+		expect(impact?.affected.length).toBeGreaterThan(0)
+		expect(listed?.thread).toEqual(withoutImpact)
 		// 開著的影響確認串擋 merge（阻擋性）。
 		const pending = await refusal(h.merges.merge(h.projectId, changeSet.id, h.admin))
 		expect(pending.diagnostics?.map(item => item.path)).toEqual([`/reviewThreads/${opened.thread.id}`])

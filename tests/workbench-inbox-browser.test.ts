@@ -73,6 +73,43 @@ const inboxOf = async (account: TestAccount) => await (await api(account, 'GET',
 const badge = (page: Page) => page.locator('[data-project-tab="inbox"][data-inbox-unread-count]')
 
 describe('the inbox in the Workbench (P1-27; 27 §5, D150)', () => {
+	it('loads more by reading only the next page, and reads every shown page again after a mark (#427)', async () => {
+		const reader: TestAccount = { ...await createPasswordAccount({ home: server.home }), nickname: 'reader' }
+		expect((await api(server.account, 'POST', `${base()}/members`, { account: reader.username, roleIds: [memberRole] })).status).toBe(201)
+		const id = await openChangeSet('A long inbox')
+		const opened = await api(server.account, 'POST', `${base()}/review-threads`, { anchor: { changeSetId: id }, at: { changeSetId: id }, body: 'Message 1', blocking: false, mentions: [{ accountId: reader.id }] })
+		expect(opened.status, await opened.clone().text()).toBe(201)
+		const threadId = (await opened.json() as { thread: { id: string } }).thread.id
+		for (let n = 2; n <= 53; n += 1) expect((await api(server.account, 'POST', `${base()}/review-threads/${threadId}/messages`, { body: `Message ${n}`, mentions: [{ accountId: reader.id }] })).status).toBe(201)
+
+		const { context, page } = await signedIn(reader)
+		try {
+			const reads: (string | null)[] = []
+			page.on('request', (request) => {
+				const url = new URL(request.url())
+				if (url.pathname === `${base()}/inbox`) reads.push(url.searchParams.get('cursor'))
+			})
+			const items = page.locator('[data-inbox-item]')
+			await go(page, `/projects/${server.project.slug}/inbox`)
+			await expect.poll(() => items.count(), { timeout: 15_000 }).toBe(50)
+			expect(reads).toEqual([null])
+			const last = await items.last().getAttribute('data-inbox-item')
+
+			await page.locator('[data-inbox-more]').click()
+			await expect.poll(() => items.count(), { timeout: 15_000 }).toBe(53)
+			expect(reads).toEqual([null, last])
+			expect(await page.locator('[data-inbox-body]').allInnerTexts()).toEqual(Array.from({ length: 53 }, (_, index) => `Message ${53 - index}`))
+			expect(await page.locator('[data-inbox-more]').count()).toBe(0)
+
+			await items.last().locator('[data-inbox-mark]').click()
+			await expect.poll(() => items.count(), { timeout: 15_000 }).toBe(52)
+			expect(reads).toEqual([null, last, null, last])
+		}
+		finally {
+			await close(context, page)
+		}
+	}, 120_000)
+
 	it('shows mentions with why they arrived, keeps them unread until marked, and links to the change set', async () => {
 		const id = await openChangeSet('Inbox in the Workbench')
 		// 直接 mention 成員；另一則經由成員擁有的職責。

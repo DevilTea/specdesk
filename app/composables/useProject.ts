@@ -1,9 +1,13 @@
-import { computed, inject, provide, type ComputedRef, type InjectionKey } from 'vue'
+import { computed, inject, provide, shallowRef, type ComputedRef, type InjectionKey, type ShallowRef } from 'vue'
 import type { Membership, ProjectView } from '../../src/platform/projects/service'
 import type { ReadableRepositoryView } from '../../src/platform/repositories/store'
 import { PROJECT_ADMIN_KEY, type ProjectPermissionKey } from '../../src/platform/projects/permissions'
 import { projectRefusal, type ProjectOperation, type ProjectStateRefusal } from '../../src/platform/projects/state'
+import type { SemanticOutlineView } from '../../src/server/projects/semantic-views'
 import { useResource, type Resource } from './useResource'
+
+/** 語意規格分頁最近讀到的大綱；`key` 是哪個專案的哪一個來源。 */
+export type ReadOutline = Readonly<{ key: string } & Pick<SemanticOutlineView, 'entries' | 'chapters' | 'gitCommit' | 'diagnostics'> & { truncated: boolean }>
 
 /** `GET /api/projects/:slug/repository` 的回應：G0 設定（沒有機密；認證的公開資訊只給專案管理）和最近一次 fetch 的結果。 */
 export type RepositoryRead = Readonly<{ project: ProjectView; repository: ReadableRepositoryView | null; fetch: Readonly<{ at: string; ok: boolean; failure?: string }> | null }>
@@ -30,6 +34,8 @@ export type ProjectContext = Readonly<{
 	isProjectAdmin: ComputedRef<boolean>
 	can: (key: ProjectPermissionKey) => boolean
 	refusal: (operation: ProjectOperation) => ProjectStateRefusal | undefined
+	/** 切到別的分頁再回來時先顯示這一份，同時重新讀（`pages/projects/[slug]/spec.vue`）。 */
+	outline: ShallowRef<ReadOutline | undefined>
 	/** 專案 API 的路徑：`/api/projects/<slug>` 加上 `rest`（例如 `/members`）。 */
 	api: (rest?: string) => string
 	refresh: () => Promise<void>
@@ -63,6 +69,7 @@ export function provideProject(slug: ComputedRef<string>, loadError: string, rep
 			if (!view) return undefined
 			return projectRefusal({ phase: view.phase, archived: view.archived, credentialsFailed: view.credentialsFailed, deleted: view.states.includes('deleted') }, operation)
 		},
+		outline: shallowRef(),
 		api: rest => projectApiPath(slug.value, rest),
 		refresh: resource.refresh,
 	}

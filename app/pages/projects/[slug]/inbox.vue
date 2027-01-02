@@ -32,11 +32,15 @@ const filterItems = computed(() => (['unread', 'all'] as const).map(value => ({ 
 const PAGE = 50
 /** 已經讀了幾頁：重新讀時讀回同樣多頁。 */
 const pages = shallowRef(1)
+/** 「載入更多」：接在這一份後面，只讀下一頁。 */
+let extending: InboxPage | undefined
 const listing = useResource(async (): Promise<InboxPage> => {
-	const items: InboxItemView[] = []
-	let cursor: string | undefined
+	const shown = extending
+	extending = undefined
+	const items: InboxItemView[] = [...shown?.items ?? []]
+	let cursor = shown?.nextCursor
 	let unreadCount = 0
-	for (let read = 0; read < pages.value; read++) {
+	for (let read = shown ? pages.value - 1 : 0; read < pages.value; read++) {
 		const page = await $fetch<InboxPage>(context.api('/inbox'), { query: { limit: PAGE, ...(filter.value === 'unread' ? { unread: 'true' } : {}), ...(cursor === undefined ? {} : { cursor }) }, cache: 'no-store' })
 		items.push(...page.items)
 		unreadCount = page.unreadCount
@@ -50,6 +54,7 @@ watch([() => context.slug.value, filter], () => { pages.value = 1; void listing.
 const items = computed(() => listing.data.value?.items)
 function more(): void {
 	pages.value += 1
+	extending = listing.data.value
 	void listing.refresh()
 }
 

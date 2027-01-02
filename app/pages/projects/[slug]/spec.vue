@@ -4,7 +4,7 @@ import type { RouteLocationRaw } from 'vue-router'
 import { definePageMeta, navigateTo, useI18n, useRoute } from '#imports'
 import type { RoleView } from '../../../../src/platform/projects/service'
 import type { BranchOverview } from '../../../../src/server/projects/branch-merges'
-import type { OutlineEntryView, SemanticOutlineView } from '../../../../src/server/projects/semantic-views'
+import type { SemanticOutlineView } from '../../../../src/server/projects/semantic-views'
 import ReviewThreadsPanel from '../../../components/change-sets/ReviewThreadsPanel.vue'
 import SpecNodeView from '../../../components/spec/SpecNodeView.vue'
 import SpecOutlineTree from '../../../components/spec/SpecOutlineTree.vue'
@@ -13,7 +13,7 @@ import SpecTraceabilityMatrix from '../../../components/spec/SpecTraceabilityMat
 import WbLoadError from '../../../components/workbench/WbLoadError.vue'
 import { useAccess } from '../../../composables/useAccess'
 import { useMentionCandidates } from '../../../composables/useMentionCandidates'
-import { useProject } from '../../../composables/useProject'
+import { useProject, type ReadOutline } from '../../../composables/useProject'
 import { useResource } from '../../../composables/useResource'
 import { useSpecSectionOpen } from '../../../composables/useSpecSections'
 import { useSpecMode } from '../../../composables/useSpecMode'
@@ -84,46 +84,26 @@ const changeSetTitle = computed(() => changeSet.data.value?.id === changeSetId.v
 const threadsOpenable = computed(() => !changeSetId.value || (changeSet.data.value?.id === changeSetId.value && changeSet.data.value.state === 'open'))
 
 // ---- 大綱 ----
-/** 一頁 500 筆，最多讀這麼多頁；還有更多時畫面寫出來，不假裝是全部。 */
-const OUTLINE_PAGES = 10
-/** 讀到一半來源往前走了，最多重讀幾次。 */
-const OUTLINE_RETRIES = 2
-type Outline = Readonly<{ key: string; entries: readonly OutlineEntryView[]; chapters: SemanticOutlineView['chapters']; gitCommit: string; diagnostics: SemanticOutlineView['diagnostics']; truncated: boolean }>
-const outline = useResource(async (): Promise<Outline | undefined> => {
+/** 一次讀完的筆數上限（伺服器的上限）；還有更多時畫面寫出來，不假裝是全部。 */
+const OUTLINE_LIMIT = 5000
+const outlineKey = computed(() => `${context.slug.value}/${sourceKey.value}`)
+const outline = useResource(async (): Promise<ReadOutline | undefined> => {
 	const at = source.value
-	const key = sourceKey.value
+	const key = outlineKey.value
 	if (!at) return undefined
-	// 每一頁都是重新讀一次來源：來源在兩頁之間往前走了就整份重讀，不把兩個 commit 的內容接在一起。
-	for (let attempt = 0; ; attempt += 1) {
-		const entries: OutlineEntryView[] = []
-		const diagnostics: SemanticOutlineView['diagnostics'][number][] = []
-		let gitCommit: string | undefined
-		let chapters: SemanticOutlineView['chapters'] = []
-		let cursor: string | undefined
-		let moved = false
-		for (let page = 0; page < OUTLINE_PAGES; page += 1) {
-			const part = await $fetch<SemanticOutlineView>(context.api('/semantic'), { query: { ...at, limit: 500, ...(cursor ? { cursor } : {}) }, cache: 'no-store' })
-			if (gitCommit !== undefined && part.gitCommit !== gitCommit) {
-				moved = true
-				break
-			}
-			entries.push(...part.entries)
-			diagnostics.push(...part.diagnostics)
-			gitCommit = part.gitCommit
-			// 每一頁的章清單相同（同一個 commit）。
-			chapters = part.chapters ?? []
-			cursor = part.nextCursor
-			if (!cursor) break
-		}
-		if (!moved) return { key, entries, chapters, gitCommit: gitCommit ?? '', diagnostics, truncated: cursor !== undefined }
-		// 一直讀不到同一個 commit 的完整一份：當成這次讀取失敗（畫面有「重試」），不拿半份出來顯示。
-		if (attempt >= OUTLINE_RETRIES) throw new Error('The source kept moving while the outline was read.')
-	}
+	const read = await $fetch<SemanticOutlineView>(context.api('/semantic'), { query: { ...at, limit: OUTLINE_LIMIT }, cache: 'no-store' })
+	// 同一個 commit 的內容相同：沿用上次那一份，整棵樹不用重畫。
+	const last = context.outline.value
+	if (last?.key === key && last.gitCommit === read.gitCommit) return last
+	return { key, entries: read.entries, chapters: read.chapters, gitCommit: read.gitCommit, diagnostics: read.diagnostics, truncated: read.nextCursor !== undefined }
 }, t('spec.outline.loadError'))
 watch(sourceKey, () => { void outline.refresh() }, { immediate: true })
+watch(outline.data, (read) => { if (read) context.outline.value = read }, { flush: 'sync' })
+/** 進到這一頁之後還沒有讀成功過就失敗：不拿上次的內容出來顯示，只寫錯誤。 */
+watch(outline.error, (error) => { if (error && !outline.data.value) context.outline.value = undefined }, { flush: 'sync' })
 
-/** 換來源時 `useResource` 會留著上一份：只顯示現在這個來源的大綱。 */
-const current = computed(() => outline.data.value?.key === sourceKey.value ? outline.data.value : undefined)
+/** 只顯示現在這個來源的大綱。 */
+const current = computed(() => context.outline.value?.key === outlineKey.value ? context.outline.value : undefined)
 const entries = computed(() => current.value?.entries ?? [])
 const tree = computed(() => buildOutlineTree(entries.value, current.value?.chapters ?? []))
 /** 讀取失敗，而且沒有正在重讀。 */

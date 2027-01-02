@@ -595,6 +595,7 @@ describe('focused reads (P1-03; 24 §1, D58)', () => {
 		expect(first.entries).toHaveLength(1)
 		const second = await semanticOutline(engine, { limit: 1, includeDeleted: true, cursor: first.nextCursor! })
 		expect(second).toEqual({ entries: [expect.objectContaining({ id: g.b.id })], chapters: { list: [] }, diagnostics: [] })
+		expect(await semanticOutline(engine, { limit: 2, maxLimit: 1, includeDeleted: true })).toEqual(first)
 		expect(await searchSemanticNodes(engine, { query: 'a2' })).toEqual({ matches: [], truncated: false, diagnostics: [] })
 		// B 已軟刪除：B1 實際上也算已刪除，不列出（11 §2〔推得：D58、D321〕）。
 		expect((await searchSemanticNodes(engine, { query: 'b1' })).matches).toEqual([])

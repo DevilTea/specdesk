@@ -3,7 +3,7 @@ import { z } from 'zod'
 
 import { LIFECYCLE_VIEW_NAMES } from '../platform/semantic/lifecycle-lint'
 import { DEFAULT_RELATION_DEPTH, DEFAULT_RELATION_LIMIT, MAX_RELATION_DEPTH, MAX_RELATION_LIMIT } from '../platform/semantic/local-relations'
-import { MAX_OUTLINE_LIMIT, OUTLINE_KINDS } from '../platform/semantic/reads'
+import { MAX_OUTLINE_VIEW_LIMIT, OUTLINE_KINDS } from '../platform/semantic/reads'
 import { DEFAULT_TRACEABILITY_LIMIT, MAX_TRACEABILITY_LIMIT } from '../platform/semantic/traceability-view'
 import { handoffAtSchema } from './handoff-http'
 import { projectQuery, routeParam, runProjectRoute } from './projects-http'
@@ -18,7 +18,7 @@ import { getServerRuntime } from './runtime'
  * `malformed_payload`，不是長期分支或沒有這個開啟中的變更集回 404 `semantic.source_not_found`，暫時讀不到回 409
  * `semantic.source_unavailable`。每個回應帶 `source` 和 `gitCommit`（讀的是哪個 commit）。
  *
- * - `GET /api/projects/:slug/semantic[?kinds=story,feature&includeDeleted=true&cursor=…&limit=…]`：大綱樹，`{ entries, nextCursor? }`；
+ * - `GET /api/projects/:slug/semantic[?kinds=story,feature&includeDeleted=true&cursor=…&limit=…]`：大綱樹，`{ entries, nextCursor? }`，`limit` 最多 5000；
  *   Feature 帶它的 Rule，Story 帶 `motivates`，Scenario 帶 `demonstrates`，名詞帶 `key`。
  * - `GET /api/projects/:slug/semantic/nodes/:nodeId[?includeDeletedRules=true&lifecycleViews=diagrams,…]`：一個節點；Rule 的錨點帶顯示字串，
  *   決策表是 key 檢視，另外帶 `decisionTableColumns`（每個輸入欄在 key 檢視的 `when` 裡用的鍵和顯示名稱，照 `inputs` 的順序）和
@@ -45,7 +45,7 @@ const outlineSchema = z.object({
 	kinds: z.array(z.enum(OUTLINE_KINDS)).min(1).max(OUTLINE_KINDS.length).optional(),
 	includeDeleted: z.boolean().optional(),
 	cursor: z.string().min(1).max(200).optional(),
-	limit: z.number().int().min(1).max(MAX_OUTLINE_LIMIT).optional(),
+	limit: z.number().int().min(1).max(MAX_OUTLINE_VIEW_LIMIT).optional(),
 }).strict()
 
 const nodeSchema = z.object({

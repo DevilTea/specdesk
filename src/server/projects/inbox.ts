@@ -33,6 +33,9 @@ export const MAX_INBOX_LIMIT = 100
 /** 一次標成已讀或未讀的通知數上限。 */
 export const MAX_INBOX_MARK_IDS = 100
 
+/** 列表上的留言串：不帶影響確認串的資料（`impact`，一串可能有幾百 KB），要看時讀那一個留言串。 */
+export type InboxThreadView = Omit<ReviewThreadView, 'impact'>
+
 export type InboxItemView = Readonly<{
 	id: string
 	read: boolean
@@ -45,7 +48,7 @@ export type InboxItemView = Readonly<{
 	position: number
 	/** `available`：帶留言串和訊息；`unavailable`：訊息現在讀不到（例如歸檔分支暫時讀不到），`thread`、`message` 是 null。 */
 	content: 'available' | 'unavailable'
-	thread: ReviewThreadView | null
+	thread: InboxThreadView | null
 	message: ReviewMessageView | null
 }>
 
@@ -74,6 +77,12 @@ export type InboxServiceOptions = Readonly<{
 }>
 
 type Reader = Readonly<{ projectId: string; accountId: string; agent: boolean; token: boolean; permissions: readonly string[] }>
+
+function withoutImpact(thread: ReviewThreadView): InboxThreadView {
+	const rest: { -readonly [K in keyof ReviewThreadView]: ReviewThreadView[K] } = { ...thread }
+	delete rest.impact
+	return rest
+}
 
 const iso = (value: number): string => new Date(value).toISOString()
 
@@ -122,7 +131,7 @@ export function createInboxService(options: InboxServiceOptions): InboxService {
 				threadId: item.threadId,
 				position: item.position,
 				content: at ? 'available' as const : 'unavailable' as const,
-				thread: at?.thread ?? null,
+				thread: at ? withoutImpact(at.thread) : null,
 				message: at?.message ?? null,
 			})
 		})
