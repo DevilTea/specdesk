@@ -23,6 +23,8 @@ services:
       # 機密用檔案提供（29 §4 的 _FILE 寫法），不放進環境變數。
       SPECDESK_SECRET_KEY_FILE: /run/secrets/specdesk_secret_key
       SPECDESK_LOG_LEVEL: ${SPECDESK_LOG_LEVEL:-info}
+      # 附的 Caddyfile 沒有壓縮，所以由 specdesk 壓縮；改由 proxy 壓縮時在 .env 設成 false。
+      SPECDESK_COMPRESS_RESPONSES: ${SPECDESK_COMPRESS_RESPONSES:-true}
       # 企業網路的 proxy 會交給 git（23 §2）；需要時在 .env 設定。
       HTTPS_PROXY: ${HTTPS_PROXY:-}
       NO_PROXY: ${NO_PROXY:-}

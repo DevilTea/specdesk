@@ -353,7 +353,7 @@ async function smokeLoopbackOnlyCli() {
 // needs openssl. Every wait polls with a deadline; nothing sleeps for a fixed time.
 async function smokeConfiguredOrigins() {
 	originsHome = await mkdtemp(join(tmpdir(), 'specdesk-smoke-origins-home-'))
-	const cliEnv = { ...process.env, SPECDESK_HOME: originsHome, PORT: String(port) }
+	const cliEnv = { ...process.env, SPECDESK_HOME: originsHome, SPECDESK_COMPRESS_RESPONSES: 'false', PORT: String(port) }
 	for (const name of ['HOST', 'NITRO_HOST', 'NITRO_PORT', 'NITRO_UNIX_SOCKET', 'NITRO_SSL_CERT', 'NITRO_SSL_KEY']) delete cliEnv[name]
 	const specdeskCli = (...args) => execFileSync(process.execPath, ['bin/specdesk.mjs', ...args], { encoding: 'utf8', env: cliEnv })
 
@@ -440,7 +440,7 @@ async function smokeConfiguredOrigins() {
 		// The loopback default still holds.
 		if ((await request('GET', '/api/health', {})).status !== 200) throw new Error('The loopback URL stopped answering with configured origins.')
 		// 這個資料目錄的專案：同一個 bare repo，在這個平台上走一次 G0（綁定只在同一個平台裡檢查）。
-		await bootstrapProject(specdeskCli, { username: 'origins-admin', slug: 'smoke', remote: remoteRepository, home: originsHome })
+		await bootstrapProject(specdeskCli, { username: 'origins-admin', slug: 'smoke', remote: remoteRepository, home: originsHome, compressed: false })
 		// The administrator the CLI created voids the printed link (D433).
 		const voided = await request('POST', '/api/auth/first-admin-link', { 'content-type': 'application/json', origin: loopbackOrigin }, JSON.stringify({ token: firstAdminToken[2] }))
 		if (voided.status !== 410 || codeOf(voided.body) !== 'account.platform_initialized') throw new Error(`The link for the first platform administrator still answered after the CLI created an account (HTTP ${voided.status}): ${voided.body}`)
@@ -545,7 +545,7 @@ async function smokeConfiguredOrigins() {
  * G0（P0-09）：設定遠端 → 本機 repo 不需要認證 → 驗證（讀寫、預設分支、Workspace）→ clone，專案進入「正常」。
  * 回傳 clone 裡的 Workspace 根目錄和這位管理員的 JSON 請求函式。
  */
-async function bootstrapProject(specdeskCli, { username, slug, remote, home }) {
+async function bootstrapProject(specdeskCli, { username, slug, remote, home, compressed = true }) {
 	const origin = `http://${host}:${port}`
 	const link = specdeskCli('account', 'create', username, '--admin').match(/specdesk_setup_[a-z2-7]{52}/u)?.[0]
 	if (!link) throw new Error('specdesk account create printed no setup link.')
@@ -580,7 +580,21 @@ async function bootstrapProject(specdeskCli, { username, slug, remote, home }) {
 		throw new Error(`The verification reported ${JSON.stringify(verified)}.`)
 	const cloned = expect(await json('POST', `/api/projects/${slug}/repository/clone`), 200, 'Cloning the repository')
 	if (cloned.project.phase !== 'ready') throw new Error(`G0 left the project ${cloned.project.phase}, expected ready (the repository has a Workspace).`)
+	await smokeCompression({ cookie, slug, compressed })
 	return { json, expect, projectId: created.project.id, workspaceRoot: join(home, 'projects', created.project.id, 'clone', '.specdesk') }
+}
+
+/** 壓縮（25 §2、D597）：靜態檔一律送建置時壓好的；專案的 JSON 依 SPECDESK_COMPRESS_RESPONSES。 */
+async function smokeCompression({ cookie, slug, compressed }) {
+	const script = (await request('GET', '/', {})).body.match(/\/_nuxt\/[^"]+\.js/u)?.[0]
+	for (const [path, expected] of [[script, 'br'], [`/api/projects/${slug}/roles`, compressed ? 'br' : undefined]]) {
+		const plain = await fetch(`http://${host}:${port}${path}`, { headers: { cookie, 'accept-encoding': 'identity' } })
+		const encoded = await fetch(`http://${host}:${port}${path}`, { headers: { cookie, 'accept-encoding': 'gzip, br' } })
+		const encoding = encoded.headers.get('content-encoding') ?? undefined
+		if (plain.status !== 200 || plain.headers.has('content-encoding') || encoded.status !== 200 || encoding !== expected)
+			throw new Error(`GET ${path} returned HTTP ${encoded.status} with Content-Encoding ${encoding}, expected 200 with ${expected}.`)
+		if (await encoded.text() !== await plain.text()) throw new Error(`GET ${path} decompressed to different content.`)
+	}
 }
 
 /** G0 拒絕的情境：已經被綁定的 repo（D136）、空的 repo（D175），以及服務產生的 SSH 金鑰只回傳公鑰（23 §7）。 */

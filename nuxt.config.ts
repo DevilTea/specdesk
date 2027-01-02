@@ -68,6 +68,8 @@ export default defineNuxtConfig({
 	},
 	nitro: {
 		preset: 'node-server',
+		// 靜態檔在建置時先壓好（25 §2）：執行時直接送壓好的檔案，不支援的用戶端照舊拿到原檔。
+		compressPublicAssets: true,
 		// 平台資料庫的 SQLite 用 Node.js 內建的 node:sqlite（P0-04）。unenv 的內建模組清單沒有它，不列出來的話
 		// 建置會警告「could not be resolved」；它本來就是執行時由 Node.js 提供，不打包。
 		unenv: { external: ['node:sqlite'] },

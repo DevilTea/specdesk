@@ -318,11 +318,12 @@
 | `workspace.json` 有 `partitions` | `workspace.unknown_field`，整份設定不合法：核准規則改用最後一份有效設定，沒有的話不能核准和 merge | 最好在升級前處理：在每個長期分支改一次設定就會清掉。升級後用變更集的 `replace`（只有 MCP 和 HTTP 有，Workbench 沒有）；沒有可用的最後一份有效設定時，變更集不能核准（`approval.rules_unavailable`）也不能 merge（`merge.target_unreadable`），只能直接在那個分支上改檔案、push |
 | 讀取工具帶頂層的 `changeSetId` | `malformed_payload`，訊息說改用 `at: { changeSetId }` | 改用 `at`，並重裝 skill。寫入、validate 這些以變更集為對象的工具照舊用 `changeSetId` |
 
-**變快的地方**（#427 第 1–3 項；沒有 migration，API 的格式和判斷都不變）
+**變快的地方**（#427 第 1–3、5 項；沒有 migration，API 的格式和判斷都不變）
 
 - 打開 Feature、追溯矩陣和 Rule 的例子：判斷留言串的 merge 在不在這個版本裡，不管有幾個變更集都只問 git 一次，同一個版本之後不再問。以前每個變更集各問兩次，伺服器記憶體用得越多越慢。
 - 打開 Feature：同一個版本的公式和名詞只整理一次，不再每個情境各整理一次。
 - 在大綱點節點：不再重畫整份詞彙表，畫面外的名詞不排版。
+- 靜態檔和 `GET /api/projects/…` 的 JSON 會壓縮（D597）。新的環境變數 `SPECDESK_COMPRESS_RESPONSES` 預設 `true`，不用設定；前面的 proxy 會壓縮 API 的回應時可以設成 `false`，交給它做。
 
 **修好的錯**
 
