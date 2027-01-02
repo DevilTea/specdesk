@@ -102,10 +102,12 @@ watch(outline.data, (read) => { if (read) context.outline.value = read }, { flus
 /** 進到這一頁之後還沒有讀成功過就失敗：不拿上次的內容出來顯示，只寫錯誤。 */
 watch(outline.error, (error) => { if (error && !outline.data.value) context.outline.value = undefined }, { flush: 'sync' })
 
-/** 只顯示現在這個來源的大綱。 */
-const current = computed(() => context.outline.value?.key === outlineKey.value ? context.outline.value : undefined)
+/** 換來源時 `useResource` 會留著上一份：只顯示現在這個來源的大綱。 */
+const current = computed(() => outline.data.value?.key === outlineKey.value ? outline.data.value : undefined)
+/** 大綱樹可以先畫上次的那一份；畫面上寫的 commit、節點和關聯圖等這次讀到（`current`），才不會寫著舊的 commit 卻顯示新的內容。 */
+const shown = computed(() => current.value ?? (context.outline.value?.key === outlineKey.value ? context.outline.value : undefined))
 const entries = computed(() => current.value?.entries ?? [])
-const tree = computed(() => buildOutlineTree(entries.value, current.value?.chapters ?? []))
+const tree = computed(() => buildOutlineTree(shown.value?.entries ?? [], shown.value?.chapters ?? []))
 /** 讀取失敗，而且沒有正在重讀。 */
 const outlineFailed = computed(() => outline.error.value !== undefined && !outline.loading.value)
 const names = computed(() => outlineNames(entries.value))
@@ -388,7 +390,7 @@ const outlineBodyId = 'spec-outline-body'
 
       <template v-else>
         <p
-          v-if="!current && !outlineFailed"
+          v-if="!shown && !outlineFailed"
           class="text-sm text-muted"
           role="status"
         >
@@ -396,7 +398,7 @@ const outlineBodyId = 'spec-outline-body'
         </p>
 
         <div
-          v-if="current"
+          v-if="shown"
           class="grid gap-6"
           :class="outlineOpen ? 'lg:grid-cols-[minmax(16rem,24rem)_minmax(0,1fr)]' : 'lg:grid-cols-[auto_minmax(0,1fr)]'"
         >
@@ -437,25 +439,25 @@ const outlineBodyId = 'spec-outline-body'
               class="space-y-3"
             >
               <UAlert
-                v-if="current.truncated"
+                v-if="shown.truncated"
                 color="warning"
                 variant="subtle"
                 icon="i-lucide-triangle-alert"
-                :title="t('spec.outline.truncated', { n: current.entries.length }, current.entries.length)"
+                :title="t('spec.outline.truncated', { n: shown.entries.length }, shown.entries.length)"
                 data-spec-outline-truncated
               />
               <UAlert
-                v-if="current.diagnostics.length"
+                v-if="shown.diagnostics.length"
                 color="warning"
                 variant="subtle"
                 icon="i-lucide-triangle-alert"
-                :title="t('spec.outline.skipped', { n: current.diagnostics.length }, current.diagnostics.length)"
+                :title="t('spec.outline.skipped', { n: shown.diagnostics.length }, shown.diagnostics.length)"
                 data-spec-outline-skipped
               >
                 <template #description>
                   <ul class="list-disc space-y-1 ps-4">
                     <li
-                      v-for="(diagnostic, index) in current.diagnostics"
+                      v-for="(diagnostic, index) in shown.diagnostics"
                       :key="index"
                     >
                       {{ diagnosticText(diagnostic) }}
@@ -471,8 +473,15 @@ const outlineBodyId = 'spec-outline-body'
             </div>
           </div>
 
+          <p
+            v-if="nodeId && !current"
+            class="text-sm text-muted"
+            role="status"
+          >
+            {{ t('common.loading') }}
+          </p>
           <div
-            v-if="nodeId"
+            v-else-if="nodeId"
             :key="sourceKey"
             class="min-w-0 space-y-8"
           >

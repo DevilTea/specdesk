@@ -104,6 +104,18 @@ describe('the inbox in the Workbench (P1-27; 27 §5, D150)', () => {
 			await items.last().locator('[data-inbox-mark]').click()
 			await expect.poll(() => items.count(), { timeout: 15_000 }).toBe(52)
 			expect(reads).toEqual([null, last, null, last])
+
+			// 換篩選後讀不到：留著的是「未讀」的清單，「載入更多」整份重讀，「全部」才不會漏掉已讀的。
+			await go(page, `/projects/${server.project.slug}/inbox`)
+			await expect.poll(() => items.count(), { timeout: 15_000 }).toBe(50)
+			await items.first().locator('[data-inbox-mark]').click()
+			await expect.poll(() => page.locator('[data-inbox-body]').first().innerText(), { timeout: 15_000 }).toBe('Message 52')
+			await page.route(url => url.pathname === `${base()}/inbox`, route => route.fulfill({ status: 503, json: { code: 'unavailable', message: 'Not now.' } }))
+			await page.locator('[data-inbox-filter] [data-choice="all"]').click()
+			await expect.poll(() => items.count(), { timeout: 15_000 }).toBe(0)
+			await page.unrouteAll()
+			await page.locator('[data-inbox-more]').click()
+			await expect.poll(() => items.count(), { timeout: 15_000 }).toBe(53)
 		}
 		finally {
 			await close(context, page)

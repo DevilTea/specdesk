@@ -54,7 +54,8 @@ watch([() => context.slug.value, filter], () => { pages.value = 1; void listing.
 const items = computed(() => listing.data.value?.items)
 function more(): void {
 	pages.value += 1
-	extending = listing.data.value
+	// 上次讀取失敗時，留著的那一份可能是別的篩選或標記之前的：整份重讀。
+	extending = listing.error.value ? undefined : listing.data.value
 	void listing.refresh()
 }
 

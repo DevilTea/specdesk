@@ -703,6 +703,33 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			await page.waitForLoadState('networkidle')
 			expect(await node.getAttribute('data-same-element')).toBe('true')
 
+			// 帶著節點回來、來源已經往前走：大綱讀到之前只有上次的樹，不寫舊的 commit，也不先顯示新的節點內容。
+			const MOVED = 'f'.repeat(40)
+			await node.click()
+			const content = page.locator(`[data-spec-node][data-spec-node-id="${ids.r1}"]`)
+			await content.waitFor({ timeout: 15_000 })
+			await leave()
+			let nodeReads = 0
+			const moving = (url: URL) => url.pathname.startsWith(`/api/projects/${slug}/semantic`)
+			await page.route(moving, async (route) => {
+				if (new URL(route.request().url()).pathname === `/api/projects/${slug}/semantic`) await held
+				else if (route.request().url().includes(`/nodes/${ids.r1}`)) nodeReads += 1
+				const response = await route.fetch()
+				await route.fulfill({ response, json: { ...await response.json() as Record<string, unknown>, gitCommit: MOVED } })
+			})
+			held = new Promise<void>((resolve) => { release = resolve })
+			await page.goBack()
+			await node.waitFor({ timeout: 15_000 })
+			expect(await page.locator('[data-spec-source-commit]').count()).toBe(0)
+			expect(await content.count()).toBe(0)
+			expect(nodeReads).toBe(0)
+			release()
+			await content.locator('[data-spec-node-heading]').waitFor({ timeout: 15_000 })
+			expect((await page.locator('[data-spec-source-commit]').innerText()).trim()).toBe(MOVED.slice(0, 8))
+			await page.waitForLoadState('networkidle')
+			expect(nodeReads).toBe(1)
+			await page.unroute(moving)
+
 			// 回來時讀不到：寫出錯誤，不拿上次的內容頂替。
 			await leave()
 			held = undefined

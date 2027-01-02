@@ -323,7 +323,7 @@
 - 打開 Feature、追溯矩陣和 Rule 的例子：判斷留言串的 merge 在不在這個版本裡，不管有幾個變更集都只問 git 一次，同一個版本之後不再問。以前每個變更集各問兩次，伺服器記憶體用得越多越慢。
 - 打開 Feature：同一個版本的公式和名詞只整理一次，不再每個情境各整理一次。
 - 在大綱點節點：不再重畫整份詞彙表，畫面外的名詞不排版。
-- 進 Spec 分頁：大綱一次讀完，不再分 7 次。切到別的分頁再回來，先顯示上次的大綱，同時重新讀。`GET …/semantic` 的 `limit` 上限從 500 改成 5000，MCP 照舊是 500。
+- 進 Spec 分頁：大綱一次讀完，不再分 7 次。切到別的分頁再回來，先顯示上次的大綱，同時重新讀。`GET /api/projects/:slug/semantic` 的 `limit` 上限從 500 改成 5000；變更集底下的 `…/change-sets/:id/semantic` 和 MCP 照舊是 500。
 - 收件匣：「載入更多」只讀下一頁。列表的 `thread` 不再帶 `impact`（影響確認串的節點和確認，一串可能有幾百 KB），`GET …/inbox` 和 MCP 的 `list_inbox` 都一樣；要看時讀那一個留言串（`get_review_thread`）。
 - 靜態檔和 `GET /api/projects/…` 的 JSON 會壓縮（D597）。新的環境變數 `SPECDESK_COMPRESS_RESPONSES` 預設 `true`，不用設定；前面的 proxy 會壓縮 API 的回應時可以設成 `false`，交給它做；沿用舊的 `compose.yaml` 時，要自己把這個變數加進 `environment`。
 
