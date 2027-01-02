@@ -201,7 +201,7 @@ W-03i1（2026-12-14 merge）做了：
 W-03i1 自己定的判讀（RFC 沒有逐字寫的地方〔推得〕，還沒有經 owner 確認，見 §3）：
 
 - 來源：長期分支（服務最近一次從遠端更新時的位置）或開啟中變更集的預覽；沒指定時是新變更集的預設目標分支（D83），沒有就是第一條長期分支。
-- 畫面寫的 commit 是畫面顯示的那一個：大綱、節點、關聯圖、矩陣各自讀取，讀到不同的 commit 時互相對齊（各重讀一次，`app/composables/useSpecCommit.ts`）。大綱一次讀完；切走再回來時先畫上次的大綱樹，commit、節點和矩陣等這次讀到才顯示。
+- 畫面寫的 commit 是畫面顯示的那一個：大綱、節點、關聯圖、矩陣各自讀取，讀到不同的 commit 時互相對齊（各重讀一次，`app/composables/useSpecCommit.ts`）。大綱一次讀完；切走再回來時先畫上次的大綱樹，commit、節點和關聯圖等這次讀到才顯示；矩陣自己讀，這段時間不寫 commit。
 - 矩陣在 Rule 旁邊有一欄「依據（種類和層級）」：11 §6 要每一列寫出依據；D46 管的是模組的欄，這一欄不是模組的欄。
 - 矩陣只有 Feature 篩選：第 1 階段的語意節點沒有 Partition 欄位。篩選清單只列有 Rule 的 Feature；篩選的 Feature 不在這個來源裡時伺服器回 404 `semantic.node_not_found`。
 - 節點讀取多帶 `decisionTableColumns`（每個輸入欄在 key 檢視的 `when` 裡用的鍵和顯示名稱）：只有 Workbench 的路由要，MCP 的 `get_semantic_node` 輸出不變。畫面照它排欄，不自己猜。
