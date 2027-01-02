@@ -504,7 +504,7 @@
 
 | 畫面 | 內容 | 用途 |
 | --- | --- | --- |
-| 大綱樹 | ~~Story → Feature → Rule；Contract → Clause（D336 拿掉）；Scenario 列在它 `demonstrates` 的節點底下~~ 2026-12-18 由 D457 修訂：使用者目標 → 章 → Feature → Rule，加上附錄；Scenario 改從 Feature 頁看（下面「規格大綱」） | 瀏覽和撰寫時掌握整體結構 |
+| 大綱樹 | ~~Story → Feature → Rule；Contract → Clause（D336 拿掉）；Scenario 列在它 `demonstrates` 的節點底下~~ 2026-12-18 由 D457 修訂：使用者目標 → 章 → Feature → Rule，加上附錄；Scenario 改從 Feature 頁看（下面「規格大綱」）。2027-01-02 由 D598 修訂：一次只列一類 | 瀏覽和撰寫時掌握整體結構 |
 | 追溯矩陣 | 每條 Rule~~（和 Clause）~~一列，欄位是 `demonstrates` 它的 Scenario、`realizes` 它的 View 或 Flow、~~`governedBy` 的 API operation~~（2026-12-18 由 D463 修訂：錨定的語意操作和實現它的 API operation）、`verifies` 它的測試案例；空格就是缺口，和 D84 的需求覆蓋、測試依據覆蓋用同一份計算；UI 的缺口只看正式 View，只有 Flow 實現的照樣列出，但是算缺口（D549） | 審查和 G2 前找缺口；可以用 Feature~~、Partition~~ 篩選（2026-12-19 由 D475 修訂：語意節點不分前後台；啟用 UI 模組之後要不要能用應用篩選，第 2 階段設計時定〔時機已定：D116〕） |
 | 局部關聯圖 | 以一個節點為中心，畫出一到兩層的關聯和結構性引用 | 看某條 Rule 或某個 View 牽動哪些資源；和 Impact（[21](../cross-cutting/21-relations.md) §5）共用衍生索引 |
 
@@ -512,12 +512,15 @@
 - 沒啟用的模組，追溯矩陣不顯示對應的欄位（D46）。
 - 第 1 階段 Workbench 的這三種畫面（W-03i1）〔推得：D46、D84、D142〕：都要明確指定來源（長期分支，或開啟中變更集的預覽），畫面寫出讀的 commit。追溯矩陣只能用 Feature 篩選：~~第 1 階段的語意節點沒有 Partition 欄位~~ 語意節點不分前後台（2026-12-19 由 D475 修訂）。局部關聯圖列出索引裡所有的關係和有索引的資源，畫面一次最多列 30 個節點（讀取本身預設 80、上限 200），超過時寫明；語意規格以外的資源和不存在的目標只列出來。細節見 [plan/handoff](../../plan/handoff.md) §1.2。
 - 第 1 階段 Workbench 節點檢視的結構化內文（W-03i2）〔推得：D306、D328、D360〕：公式和 Predicate「在例子上的值」是把這條 Rule 自己的定義，用求值走到它的每一列例子的輸入算一次，最多 100 列；spec mutation 是畫面上按了才算的讀取，不放進 validate；決策表的區域最多列 20 個方塊、每一類最多 50 組，都帶實際的總數；狀態圖是輔助，同樣的內容另外用表格完整列出。細節見 [plan/handoff](../../plan/handoff.md) §1.2。
-- **規格大綱**〔共識：D457〕：修訂上表的大綱樹。
-  - 最前面是「使用者目標」區，列出 Story，每個 Story 連到它推動（`motivates`）的 Feature。
-  - 正文是章 → Feature → Rule，Rule 照 `rank` 排。Scenario 不在大綱樹裡，改從 Feature 頁看（下面「Feature 頁」）。沒有分章的 Feature 放在正文最後的「未分章」組。
-  - 附錄 A 是詞彙表：全部的名詞，照名稱排序，可以篩選。附錄 B 是狀態模型：Lifecycle。UI、API、文案的附錄以後再加。
+- **規格大綱**〔共識：D457、D598〕：修訂上表的大綱樹。
+  - 一次只列一類〔共識：D598〕：上方的按鈕切換功能、使用者目標、詞彙表、狀態模型、操作，按鈕寫出數量，預設是功能；沒選到的類別不畫出來。取代 D457 把它們依序排在同一頁的排法；各類的內容和順序照下面各點。
+  - 收合〔共識：D598〕：功能底下先列章名和功能數，章（包括「未分章」）一開始全部收合，展開才列 Feature。Story 推動的 Feature 也一開始收合。
+  - 篩選〔共識：D598〕：一個框同時比對 Feature、Rule、名詞（`title` 和 `key`）、Story、Lifecycle 和操作，結果照種類分組，寫出數量；還沒畫出來的節點也找得到。取代只篩詞彙表的框。
+  - ~~最前面是~~「使用者目標」~~區~~，列出 Story，每個 Story 連到它推動（`motivates`）的 Feature。
+  - ~~正文~~功能是章 → Feature → Rule，Rule 照 `rank` 排。Scenario 不在大綱樹裡，改從 Feature 頁看（下面「Feature 頁」）。沒有分章的 Feature 放在~~正文~~最後的「未分章」組。
+  - ~~附錄 A 是~~詞彙表：全部的名詞，照名稱排序，可以篩選。~~附錄 B 是~~狀態模型：Lifecycle。UI、API、文案的~~附錄~~類別以後再加。
     - 詞彙表的排序〔共識：D460〕：照名詞的 `title` 排，用 zh-TW 的排序規則，同值照 `key`；篩選同時比對 `title` 和 `key`。
-  - 現況〔實作：#283〕：Workbench 的大綱照上面排：使用者目標區（Story 連到它推動的 Feature）、各章（照章的清單）、未分章（包括 `chapter` 指到清單裡沒有的章的 Feature），Rule 照 `rank`，沒有 Scenario；附錄 A 詞彙表照 zh-TW 的排序規則、同值照 `key`，篩選不分大小寫比對 `title` 和 `key`；附錄 B 列 Lifecycle。還沒有任何章時，全部 Feature 在一組，標題是「功能」，不寫「未分章」。
+  - 現況〔實作：#283〕（D598 還沒實作）：Workbench 的大綱照 D457 排在同一頁：使用者目標區（Story 連到它推動的 Feature）、各章（照章的清單）、未分章（包括 `chapter` 指到清單裡沒有的章的 Feature），Rule 照 `rank`，沒有 Scenario；附錄 A 詞彙表照 zh-TW 的排序規則、同值照 `key`，篩選不分大小寫比對 `title` 和 `key`；附錄 B 列 Lifecycle。還沒有任何章時，全部 Feature 在一組，標題是「功能」，不寫「未分章」。
 - **章**〔共識：D457〕：新的選填分組，只有一層，照產品流程排序。Feature 帶自己的所屬章和由工具配發的 rank，做法比照 Rule（§2「每個 Rule、Clause 一個檔案」）；章本身的順序存成一份有順序的清單。~~欄位名稱和放在哪個檔案設計時定。~~
   - 存法〔共識：D460〕：章的清單存在 `semantic/chapters.json`，內容是 `{ chapters: [{ id, title }] }`，陣列的順序就是章的順序。章的 ID 由工具配發（D57），改標題不影響 Feature。兩個變更集同時改這個檔案，照 D176 是衝突。
   - Feature 的欄位和順序〔共識：D460〕：選填的 `chapter`（章的 ID）和工具配發的 `rank`。`rank` 比照 Rule：只在同一章裡比，沒有分章的 Feature 在「未分章」組裡比，同值照 ID。`chapter`、`rank` 都不算進 digest；只改 `chapter` 也不讓引用這個 Feature 的節點在 Impact 裡受影響，比照只改順序（D254）和 `notes`（D271）。`chapter` 指到清單裡沒有的章時，validate 給 warning、不擋 merge，這個 Feature 排進「未分章」。
