@@ -1273,6 +1273,11 @@ export function indexSemanticSource(index: DerivedIndex, revisionOf?: (file: str
 			collections.set(kind, collection)
 			return collection
 		},
+		world: (build) => {
+			let world = sourceWorlds.get(index)
+			if (!world) sourceWorlds.set(index, world = build())
+			return world
+		},
 		// 章的清單（D460）：索引裡讀得懂的那一份。
 		chapters: async () => {
 			const document = index.documents.get(CHAPTERS_RESOURCE_KIND)
@@ -1280,6 +1285,8 @@ export function indexSemanticSource(index: DerivedIndex, revisionOf?: (file: str
 		},
 	})
 }
+
+const sourceWorlds = new WeakMap<DerivedIndex, Promise<ExpressionWorld>>()
 
 /**
  * 決策表條件引用 Lifecycle 時的 domain，從衍生索引裡的 Lifecycle 解析（P1-17 的 `lifecycleDomainResolver`：兩層解析、D256 的

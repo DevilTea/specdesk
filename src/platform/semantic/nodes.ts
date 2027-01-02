@@ -5,6 +5,7 @@ import type { FileNativePersistence, ResourceWriteResult, StoredDocument, Stored
 import { normalizeDecisionTable, type StoredDecisionTable } from './decision-table'
 import { normalizeExamples, type ExampleNumericLookup, type StoredExamples } from './examples'
 import { normalizeRuleExpression, type StoredRuleExpression } from './expression-format'
+import type { ExpressionWorld } from './expression-world'
 import { normalizeFragments, stripOutputFields, type Fragment } from './fragments'
 import { INITIAL_FIELD, normalizeInitial } from './noun-state'
 import { normalizeStoredNounType, type StoredNounType } from './noun-type'
@@ -108,6 +109,8 @@ export type SemanticSource = Readonly<{
 		/** 每個資源檔的內容戳記（選用；名稱空間依它快取，`names.ts`）。 */
 		stamps?(): Promise<ReadonlyMap<string, string>>
 	}>
+	/** 內容不會變、沒有讀不懂的檔案的來源（選用；衍生索引）：第一次用 `build` 建，之後給同一份。 */
+	world?(build: () => Promise<ExpressionWorld>): Promise<ExpressionWorld>
 	/** 章的清單（選用；`semantic/chapters.json`，D460）：檔案不存在或讀不懂時是 `undefined`。 */
 	chapters?(): Promise<StoredDocument | undefined>
 	/** Asset 的 ID 和中繼資料（選用；片段陣列的顯示用來認出指向 Asset 的引用，F-03，`fragment-display.ts`）。 */

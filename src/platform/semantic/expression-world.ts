@@ -385,11 +385,18 @@ export class ExpressionWorld {
 	}
 }
 
+/** {@link worldFromSource} 用到的部分。 */
+export type WorldSource = Pick<SemanticSource, 'world'> & Readonly<{ collection(kind: string): Pick<ReturnType<SemanticSource['collection']>, 'read' | 'ids'> }>
+
 /**
  * 從讀取來源建一份 Workspace（MCP 的讀取和試算）：讀全部的名詞、Rule 和 Feature；讀不懂的檔案略過，記進 `skipped`（Workspace 裡的
  * 路徑），由 validate 報（D110）。
  */
-export async function worldFromSource(source: SemanticSource, skipped: string[] = []): Promise<ExpressionWorld> {
+export async function worldFromSource(source: WorldSource, skipped: string[] = []): Promise<ExpressionWorld> {
+	return source.world ? source.world(() => buildWorld(source, [])) : buildWorld(source, skipped)
+}
+
+async function buildWorld(source: WorldSource, skipped: string[]): Promise<ExpressionWorld> {
 	const resources: WorldResource[] = []
 	const directories: Readonly<Record<string, string>> = { noun: 'semantic/nouns', rule: 'semantic/rules', feature: 'semantic/features', lifecycle: 'semantic/lifecycles', operation: 'semantic/operations' }
 	// Lifecycle：`{ state, in }`（D463 (2)）讀它的狀態。操作：決策表的操作欄和結果的輸出（D489 (2)）。

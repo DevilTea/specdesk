@@ -7,8 +7,10 @@ import { clearFocusedCache } from '../src/platform/derived-index/focused'
 import { clearDerivedIndexCache, type DerivedIndex } from '../src/platform/derived-index/index'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { clearEventPathReplayCache } from '../src/platform/semantic/event-path'
+import { worldFromSource } from '../src/platform/semantic/expression-world'
 import { indexSemanticSource } from '../src/platform/semantic/index-contributors'
 import { clearNameCache } from '../src/platform/semantic/names'
+import { readSemanticNodeById } from '../src/platform/semantic/reads'
 import { lifecycleScenarios, scenarioReading } from '../src/platform/semantic/scenario-reading'
 import { expressionWorkspace, indexOf, ORDER_NOUNS, ORDER_RULES, write } from './support/expressions'
 import { keyViewOf } from './support/lifecycle-elements'
@@ -54,6 +56,19 @@ describe('a Scenario in reading mode (D435 (5))', () => {
 		expect(found.firstRow?.row.title).toBe('剛好免運')
 		expect(found.firstRow?.steps).toEqual({ given: ['折價券 0 元'], when: ['顧客結帳'], then: ['運費是 0 元'] })
 		expect(found).not.toHaveProperty('path')
+	})
+
+	it('reads the same with the world one index shares as with a world built for every read', async () => {
+		const { index, ids } = await workspace()
+		const shared = indexSemanticSource(index)
+		const separate = { collection: shared.collection }
+		expect(await worldFromSource(indexSemanticSource(index))).toBe(await worldFromSource(shared))
+		expect(await worldFromSource(separate)).not.toBe(await worldFromSource(separate))
+		for (const id of [ids.fees!, ids.walks!])
+			expect(await scenarioReading(shared, id, stored(index, id))).toEqual(await scenarioReading(separate, id, stored(index, id)))
+		const options = { decisionTableCheck: true, decisionTableColumns: true, examplesColumns: true } as const
+		for (const id of Object.values(ids))
+			expect((await readSemanticNodeById(shared, id, options)).view).toEqual((await readSemanticNodeById(separate, id, options)).view)
 	})
 
 	it('walks the event path on the state diagram and gives the diagram of each member', async () => {
