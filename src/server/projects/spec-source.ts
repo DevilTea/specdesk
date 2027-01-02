@@ -116,7 +116,7 @@ const CONTAINMENT_SOURCES = 32
 
 export function createSpecSourceReader(options: SpecSourceOptions, wording: SpecSourceWording): SpecSourceReader {
 	const config = options.workspaceIndex
-	/** clone 和來源的 commit → 已 merge 的 commit 在不在它的歷史裡。commit 的歷史不會變，所以不會過期；不在 clone 裡的不記。 */
+	/** clone 和來源的 commit → 已 merge 的 commit 在不在它的歷史裡。commit 的歷史不會變，所以不會過期。 */
 	const containment = new Map<string, Map<string, boolean>>()
 	const notFound = () => new ProjectError('project.not_found', 'No such project, or you are not a member of it.')
 
@@ -228,8 +228,8 @@ export function createSpecSourceReader(options: SpecSourceOptions, wording: Spec
 		const open = commits.filter(commit => isCommitId(commit) && !answers.has(commit))
 		if (open.length > 0) {
 			try {
-				const { known, contained } = await options.gitLock.shared(projectId, async () => withGitSession({ kind: 'none' }, session => containedCommits(session, clone, open, sourceCommits), await gitOptions()))
-				for (const commit of known) answers.set(commit, contained.has(commit))
+				const contained = await options.gitLock.shared(projectId, async () => withGitSession({ kind: 'none' }, session => containedCommits(session, clone, open, sourceCommits), await gitOptions()))
+				for (const commit of open) answers.set(commit, contained.has(commit))
 			}
 			catch (error) {
 				if (!(error instanceof ChangeSetGitError)) throw error

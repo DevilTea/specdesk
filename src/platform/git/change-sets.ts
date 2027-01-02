@@ -525,16 +525,14 @@ export async function containsCommit(session: GitSession, cwd: string, commit: s
 }
 
 /**
- * `commits` 裡哪些在這個 clone 裡（`known`），其中哪些是 `tips` 其中一個的歷史（`contained`）。不論有幾個 commit 都只問 git 兩次。
- * 不是 commit ID、不在 clone 裡的兩邊都沒有。git 沒有回答（包括 `tips` 讀不到）時丟出錯誤，不當成沒有包含。
+ * `commits` 裡哪些是 `tips` 其中一個的歷史；不論有幾個 commit 都只問 git 一次。不是 commit ID、不在 clone 裡的當成沒有包含。git 沒有回答
+ * （包括 `tips` 或中間的 commit 讀不到）時丟出錯誤，不當成沒有包含。
+ *
+ * 列出 `tips` 的整段歷史再比對。不用 `rev-list <commits> ^<tips>`：commit 的時間倒退時，git 會提早停止，把祖先也列成沒有包含。
  */
-export async function containedCommits(session: GitSession, cwd: string, commits: readonly string[], tips: readonly string[]): Promise<Readonly<{ known: ReadonlySet<string>; contained: ReadonlySet<string> }>> {
-	const ids = [...new Set(commits.filter(isCommitId))]
-	if (ids.length === 0) return { known: new Set(), contained: new Set() }
-	const objects = check('look up commits', await session.run(['cat-file', '--batch-check=%(objectname)'], { cwd, input: ids.map(id => `${id}^{commit}\n`).join('') })).trimEnd().split('\n')
-	if (objects.length !== ids.length) throw new ChangeSetGitError('look up commits', { ok: false, failure: 'other', detail: `git answered ${objects.length} of ${ids.length}` })
-	const known = new Set(ids.filter((id, index) => objects[index] === id))
-	if (known.size === 0) return { known, contained: new Set() }
-	const outside = new Set(check('compare commits', await session.run(['rev-list', '--stdin'], { cwd, input: [...known, ...tips.map(tip => `^${tip}`)].map(line => `${line}\n`).join('') })).split('\n'))
-	return { known, contained: new Set([...known].filter(id => !outside.has(id))) }
+export async function containedCommits(session: GitSession, cwd: string, commits: readonly string[], tips: readonly string[]): Promise<ReadonlySet<string>> {
+	const ids = new Set(commits.filter(isCommitId))
+	if (ids.size === 0) return ids
+	const history = new Set(check('list the history', await session.run(['rev-list', '--stdin'], { cwd, input: tips.map(tip => `${tip}\n`).join('') })).split('\n'))
+	return new Set([...ids].filter(id => history.has(id)))
 }

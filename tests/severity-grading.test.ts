@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { rm } from 'node:fs/promises'
 
 import { afterEach, describe, expect, it } from 'vitest'
@@ -267,7 +268,7 @@ describe('which merged change sets count for the waivers of a merge (D394, D482 
 		expect(await contains('0'.repeat(40), [main])).toBe(false)
 		expect(await contains('main', [main])).toBe(false)
 
-		// 一次問一批（讀規格時判斷留言串的 merge）：答案和逐個問相同，不管有幾個都只跑兩次 git。
+		// 一次問一批（讀規格時判斷留言串的 merge）：答案和逐個問相同，不管有幾個都只跑一次 git。
 		const missing = '0'.repeat(40)
 		const all = [root, merged, main, dev, missing, 'main', merged]
 		for (const tips of [[main], [dev], [root], [dev, main]]) {
@@ -281,11 +282,23 @@ describe('which merged change sets count for the waivers of a merge (D394, D482 
 			})
 			const expected = new Set<string>()
 			for (const commit of all) if (await contains(commit, tips)) expected.add(commit)
-			expect(answer).toEqual({ known: new Set([root, merged, main, dev]), contained: expected })
-			expect(runs).toBe(2)
+			expect(answer).toEqual(expected)
+			expect(runs).toBe(1)
 		}
 		// 來源讀不到：丟出錯誤，不當成沒有包含（D394）。
 		await expect(withGitSession({ kind: 'none' }, session => containedCommits(session, repo, [merged], [missing]))).rejects.toBeInstanceOf(ChangeSetGitError)
+
+		// 伺服器的時鐘快了一小時又校正回來：之後的 commit 時間比較早，照樣算有包含。
+		const at = (time: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: repo, env: { ...process.env, GIT_AUTHOR_DATE: time, GIT_COMMITTER_DATE: time } })
+		git(repo, 'checkout', '-q', '-b', 'skewed', root)
+		at('2030-01-01T13:00:00Z', 'commit', '-q', '--allow-empty', '-m', 'merged while the clock was fast')
+		const fast = git(repo, 'rev-parse', 'HEAD').trim()
+		for (let minute = 10; minute < 20; minute++) at(`2030-01-01T12:${minute}:00Z`, 'commit', '-q', '--allow-empty', '-m', `later ${minute}`)
+		git(repo, 'checkout', '-q', 'main')
+		at('2030-01-01T12:30:00Z', 'merge', '-q', '--no-ff', '-m', 'dev into main', 'skewed')
+		const tip = git(repo, 'rev-parse', 'HEAD').trim()
+		expect(await contains(fast, [tip])).toBe(true)
+		expect(await withGitSession({ kind: 'none' }, session => containedCommits(session, repo, [fast], [tip]))).toEqual(new Set([fast]))
 	})
 })
 
