@@ -355,8 +355,17 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			await body.locator(`[data-spec-outline-toggle="${ids.f}"]`).click()
 			await body.locator(`[data-spec-outline-rule="${ids.r1}"]`).waitFor()
 
+			// 大綱的一列是真的連結：帶著 Ctrl 點開新分頁，這一頁不動。
+			const r1Link = page.locator(`[data-spec-outline-node="${ids.r1}"]`).first()
+			expect(new URL(await r1Link.getAttribute('href') ?? '', server.origin).searchParams.get('node')).toBe(ids.r1)
+			const [opened] = await Promise.all([context.waitForEvent('page'), r1Link.click({ modifiers: ['ControlOrMeta'] })])
+			await expect.poll(() => search(opened).get('node')).toBe(ids.r1)
+			await opened.close()
+			expect(search(page).get('node')).not.toBe(ids.r1)
+
 			// 打開 r1：錨點（種類、Lifecycle、顯示字串）。
-			await page.locator(`[data-spec-outline-node="${ids.r1}"]`).first().click()
+			await r1Link.focus()
+			await page.keyboard.press('Enter')
 			const node = page.locator(`[data-spec-node][data-spec-node-id="${ids.r1}"]`)
 			await node.waitFor({ timeout: 15_000 })
 			expect(search(page).get('node')).toBe(ids.r1)

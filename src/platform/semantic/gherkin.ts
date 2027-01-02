@@ -9,7 +9,7 @@ import { DERIVED_COVERAGES, deriveLifecyclePaths, type DerivedCoverage, type Der
 import { eventPathOf } from './event-path'
 import type { StoredExamples } from './examples'
 import { exampleColumnInfo, storedToSchemaValue, type ExampleColumnInfo, type ExampleLifecycleLookup } from './examples-columns'
-import { ExpressionWorld } from './expression-world'
+import { ExpressionWorld, worldFromSource, type WorldSource } from './expression-world'
 import { operationUnderTest } from './operation-under-test'
 import { DEFAULT_GHERKIN_LANGUAGE, GHERKIN_KEYWORDS, isGherkinLanguage, type GherkinKeywords } from './gherkin-keywords'
 import { lifecycleElementIdOfName, validateLifecycleElements } from './lifecycle-elements'
@@ -77,12 +77,7 @@ import { fragmentSlots, LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD, SCENARIO_SEC
 
 
 /** 匯出要讀的內容：變更集的唯讀檢視（`ChangeSetReader`）或儲存引擎都符合。 */
-export type GherkinSource = Readonly<{
-	collection(kind: string): Readonly<{
-		read(id: string): Promise<StoredResource | undefined>
-		ids(): Promise<readonly string[]>
-	}>
-}>
+export type GherkinSource = WorldSource
 
 /** 模型衍生的 Scenario 的檔案是從哪個 Lifecycle、用什麼覆蓋方式算的（P1-22）。 */
 export type DerivedFileSource = Readonly<{
@@ -211,7 +206,7 @@ export async function exportGherkin(source: GherkinSource, input: GherkinExportI
 		else scenarios.push({ id: stored.id, ...(stored.data as unknown as ScenarioData) })
 	}
 	if (broken.length > 0) throw invalidSource(broken)
-	const rendered = await renderScenarioSteps(source, scenarios, skipped, await exampleValues(source, scenarios, rules, skipped))
+	const rendered = await renderScenarioSteps(source, scenarios, skipped, await exampleValues(source, scenarios, async () => rules, skipped))
 	const keywords = GHERKIN_KEYWORDS[language]!
 	const ambiguous = rendered.flatMap(scenario => ambiguousSteps(scenario.steps, keywords).map(index => ({ code: 'gherkin.ambiguous_step', path: scenario.steps[index]!.path, message: `scenario ${scenario.id}: written in ${language}, this step reads back as a different keyword; reword its start or export in another language.` })))
 	if (ambiguous.length > 0)
@@ -241,17 +236,16 @@ type ExampleValueText = (scenario: string, column: string, value: unknown) => st
  * 例子表的值寫成文字要讀的內容（W-03f）：名詞、Rule、Feature（欄的型別）、Lifecycle（狀態的 `key`）和範例資料（值）。讀不懂的檔案記進 `skipped`
  * （`gherkin.unreadable_source`），那些欄的值照存放的寫法（ID）。
  */
-async function exampleValues(source: GherkinSource, scenarios: readonly (ScenarioData & Readonly<{ id: string }>)[], rules: readonly StoredResource[], skipped: Diagnostic[]): Promise<ExampleValueText> {
+async function exampleValues(source: GherkinSource, scenarios: readonly (ScenarioData & Readonly<{ id: string }>)[], readRules: () => Promise<readonly StoredResource[]>, skipped: Diagnostic[]): Promise<ExampleValueText> {
 	const withExamples = scenarios.filter(scenario => scenario.examples !== undefined)
 	if (withExamples.length === 0) return (_scenario, _column, value) => String(value)
-	const resources = [
+	const world = source.world ? await worldFromSource(source) : new ExpressionWorld([
 		...(await readEach(source, 'noun', skipped)).map(item => ({ kind: 'noun', id: item.id, deleted: item.deleted, data: item.data })),
-		...rules.map(item => ({ kind: 'rule', id: item.id, deleted: item.deleted, data: item.data })),
+		...(await readRules()).map(item => ({ kind: 'rule', id: item.id, deleted: item.deleted, data: item.data })),
 		...(await readEach(source, 'feature', skipped)).map(item => ({ kind: 'feature', id: item.id, deleted: item.deleted, data: item.data })),
 		// 受測的操作（D464）：結果欄的值寫結果的 `code`（比照 enum 寫傳輸值），after 欄的型別是名詞的型別。
 		...(await readEach(source, 'operation', skipped)).map(item => ({ kind: 'operation', id: item.id, deleted: item.deleted, data: item.data })),
-	]
-	const world = new ExpressionWorld(resources)
+	])
 	const lifecycles = new Map<string, Readonly<{ deleted: boolean; model?: LifecycleModel }>>()
 	const fixtures = new Map<string, unknown>()
 	for (const scenario of withExamples) {
@@ -320,7 +314,7 @@ export async function firstExampleRowSteps(source: GherkinSource, scenario: Read
 	const data = { ...stored, id: scenario.id, examples: { ...stored.examples, rows: [first] } }
 	const skipped: Diagnostic[] = []
 	let rendered: readonly RenderedScenario[]
-	const exampleText = await exampleValues(source, [data], await readEach(source, 'rule', skipped), skipped)
+	const exampleText = await exampleValues(source, [data], () => readEach(source, 'rule', skipped), skipped)
 	try {
 		rendered = await renderScenarioSteps(source, [data], skipped, exampleText)
 	}

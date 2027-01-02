@@ -1,18 +1,19 @@
 <script setup lang="ts">
-import type { RouteLocationRaw } from 'vue-router'
 import { useI18n } from '#imports'
 import { SPEC_KIND_ICONS, type SpecNodeKind } from '../../utils/spec-view'
 
 /**
  * 大綱樹的一列（P1-26）：展開或收合的按鈕（有下一層時）和打開節點的連結。名稱是資料，只用插值顯示（`<bdi>`）。
  * 種類用圖示加上給讀屏的文字；目前打開的節點用 `aria-current` 標出來。
+ *
+ * 連結是普通的 `<a>`，不用 `ULink`：`ULink` 每次換網址都重算，詞彙表有上千列時點一個節點就會卡住。
  */
 // `open` 預設是 `undefined`：Vue 會把沒給的 boolean prop 轉成 `false`，沒有下一層的列就會多出一個沒有作用的展開按鈕。
 withDefaults(defineProps<{
 	kind: SpecNodeKind
 	nodeId: string
 	title: string
-	to: RouteLocationRaw
+	href: string
 	current: boolean
 	/** 有下一層時：目前是不是展開的；沒有下一層時不給。 */
 	open?: boolean
@@ -20,8 +21,15 @@ withDefaults(defineProps<{
 	/** 名詞的 key 之類的補充（等寬字）。 */
 	detail?: string
 }>(), { open: undefined, detail: undefined })
-const emit = defineEmits<{ toggle: [] }>()
+const emit = defineEmits<{ toggle: [], open: [] }>()
 const { t } = useI18n()
+
+/** 一般的點擊在頁面裡換節點；開新分頁之類的點法交給瀏覽器（和 Vue Router 的連結相同）。 */
+function onClick(event: MouseEvent): void {
+	if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) return
+	event.preventDefault()
+	emit('open')
+}
 </script>
 
 <template>
@@ -46,13 +54,14 @@ const { t } = useI18n()
       class="size-(--wb-target) shrink-0"
       aria-hidden="true"
     />
-    <ULink
-      :to="to"
-      class="flex min-h-(--wb-target) min-w-0 flex-1 items-start gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-elevated/50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+    <a
+      :href="href"
+      class="flex min-h-(--wb-target) min-w-0 flex-1 items-start gap-2 rounded-md px-2 py-1.5 text-sm outline-primary/25 transition-colors hover:bg-elevated/50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
       :class="current ? 'bg-primary/10 font-medium text-highlighted' : 'text-default'"
       :aria-current="current ? 'true' : undefined"
       :data-spec-outline-node="nodeId"
       :data-spec-outline-kind="kind"
+      @click="onClick"
     >
       <UIcon
         :name="SPEC_KIND_ICONS[kind]"
@@ -85,6 +94,6 @@ const { t } = useI18n()
         icon="i-lucide-trash-2"
         :label="t('spec.deleted')"
       />
-    </ULink>
+    </a>
   </div>
 </template>
