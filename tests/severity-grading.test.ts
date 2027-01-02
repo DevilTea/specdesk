@@ -294,7 +294,9 @@ describe('which merged change sets count for the waivers of a merge (D394, D482 
 		at('2030-01-01T13:00:00Z', 'commit', '-q', '--allow-empty', '-m', 'merged while the clock was fast')
 		const fast = git(repo, 'rev-parse', 'HEAD').trim()
 		for (let minute = 10; minute < 20; minute++) at(`2030-01-01T12:${minute}:00Z`, 'commit', '-q', '--allow-empty', '-m', `later ${minute}`)
-		git(repo, 'checkout', '-q', 'main')
+		// 目標分支要直接接在 root 後面：離共同祖先遠一點，排除式的 `rev-list` 不會提早停，這一段就抓不到它的錯。
+		git(repo, 'checkout', '-q', '-b', 'target', root)
+		at('2030-01-01T12:01:00Z', 'commit', '-q', '--allow-empty', '-m', 'target')
 		at('2030-01-01T12:30:00Z', 'merge', '-q', '--no-ff', '-m', 'dev into main', 'skewed')
 		const tip = git(repo, 'rev-parse', 'HEAD').trim()
 		expect(await contains(fast, [tip])).toBe(true)
