@@ -232,7 +232,7 @@ const empty = computed(() => props.tree.goals.length + features.value.length + p
           <li
             v-for="noun in glossary"
             :key="noun.id"
-            class="pointer-events-none -m-1 p-1 [contain-intrinsic-block-size:auto_3rem] [content-visibility:auto]"
+            class="pointer-events-none -m-1 p-1 [contain-intrinsic-block-size:auto_3.25rem] [content-visibility:auto]"
           >
             <SpecOutlineRow
               class="pointer-events-auto"

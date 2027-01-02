@@ -269,6 +269,9 @@ describe.each(TEST_DATABASE_KINDS)('reading the specification screens over HTTP 
 		expect(entry(ids.door!)).toMatchObject({ kind: 'lifecycle', title: '門' })
 		// 唯讀的畫面不帶 revision：這裡讀的是 Git 物件，不是能寫的工作目錄。
 		expect(JSON.stringify(outline)).not.toContain('"revision"')
+		// Workbench 一次讀完整份（#427）。
+		expect(await onMain('', { limit: '5000' })).toEqual(outline)
+		expect(await call('GET', `/api/projects/${spec.slug}/semantic?branch=main&limit=5001`, adminHeaders)).toMatchObject({ status: 400, body: { code: 'malformed_payload' } })
 		// 種類篩選和分頁照既有的大綱讀取。
 		const features = await onMain('', { kinds: 'feature', limit: '1' })
 		expect(features.entries.map((item: Json) => item.id)).toEqual([ids.f])

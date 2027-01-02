@@ -358,9 +358,8 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			// 大綱的一列是真的連結：帶著 Ctrl 點開新分頁，這一頁不動。
 			const r1Link = page.locator(`[data-spec-outline-node="${ids.r1}"]`).first()
 			expect(new URL(await r1Link.getAttribute('href') ?? '', server.origin).searchParams.get('node')).toBe(ids.r1)
-			const [opened] = await Promise.all([context.waitForEvent('page'), r1Link.click({ modifiers: ['ControlOrMeta'] })])
-			await expect.poll(() => search(opened).get('node')).toBe(ids.r1)
-			await opened.close()
+			const newTabRequest = context.waitForEvent('request', request => request.isNavigationRequest() && new URL(request.url()).searchParams.get('node') === ids.r1)
+			await Promise.all([newTabRequest, r1Link.click({ modifiers: ['ControlOrMeta'] })])
 			expect(search(page).get('node')).not.toBe(ids.r1)
 
 			// 打開 r1：錨點（種類、Lifecycle、顯示字串）。
@@ -666,6 +665,80 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 		}
 		finally { await close(context, page) }
 	}, 180_000)
+
+	it('reads the outline once, shows the last one right away on coming back, and keeps it only until the new read says otherwise (#427)', async () => {
+		const { context, page } = await signedIn()
+		try {
+			let reads = 0
+			let held: Promise<void> | undefined
+			let fails = false
+			await page.route(url => url.pathname === `/api/projects/${slug}/semantic`, async (route) => {
+				reads += 1
+				await held
+				if (fails) await route.fulfill({ status: 409, json: { code: 'semantic.source_unavailable', message: 'The source cannot be read right now.' } })
+				else await route.fallback()
+			})
+			const node = page.locator(`[data-spec-outline-node="${ids.r1}"]`).first()
+			const leave = async () => {
+				await page.locator('[data-project-tab="inbox"]').click()
+				await page.locator('[data-inbox]').waitFor({ timeout: 15_000 })
+			}
+			const back = () => page.locator('[data-project-tab="spec"]').click()
+			await go(page, `/projects/${slug}/spec`)
+			await node.waitFor({ timeout: 15_000 })
+			expect(reads).toBe(1)
+
+			// 回來時新的讀取還沒有結果，上次的大綱已經在畫面上；commit 相同，讀完之後列不重畫。
+			await leave()
+			let release = () => {}
+			held = new Promise<void>((resolve) => { release = resolve })
+			await back()
+			await node.waitFor({ timeout: 15_000 })
+			await expect.poll(() => reads, { timeout: 15_000 }).toBe(2)
+			await node.evaluate((element) => { element.setAttribute('data-same-element', 'true') })
+			const answered = page.waitForResponse(response => new URL(response.url()).pathname === `/api/projects/${slug}/semantic`)
+			release()
+			await answered
+			await page.waitForLoadState('networkidle')
+			expect(await node.getAttribute('data-same-element')).toBe('true')
+
+			// 帶著節點回來、來源已經往前走：大綱讀到之前只有上次的樹，不寫舊的 commit，也不先顯示新的節點內容。
+			const MOVED = 'f'.repeat(40)
+			await node.click()
+			const content = page.locator(`[data-spec-node][data-spec-node-id="${ids.r1}"]`)
+			await content.waitFor({ timeout: 15_000 })
+			await leave()
+			let nodeReads = 0
+			const moving = (url: URL) => url.pathname.startsWith(`/api/projects/${slug}/semantic`)
+			await page.route(moving, async (route) => {
+				if (new URL(route.request().url()).pathname === `/api/projects/${slug}/semantic`) await held
+				else if (route.request().url().includes(`/nodes/${ids.r1}`)) nodeReads += 1
+				const response = await route.fetch()
+				await route.fulfill({ response, json: { ...await response.json() as Record<string, unknown>, gitCommit: MOVED } })
+			})
+			held = new Promise<void>((resolve) => { release = resolve })
+			await page.goBack()
+			await node.waitFor({ timeout: 15_000 })
+			expect(await page.locator('[data-spec-source-commit]').count()).toBe(0)
+			expect(await content.count()).toBe(0)
+			expect(nodeReads).toBe(0)
+			release()
+			await content.locator('[data-spec-node-heading]').waitFor({ timeout: 15_000 })
+			expect((await page.locator('[data-spec-source-commit]').innerText()).trim()).toBe(MOVED.slice(0, 8))
+			await page.waitForLoadState('networkidle')
+			expect(nodeReads).toBe(1)
+			await page.unroute(moving)
+
+			// 回來時讀不到：寫出錯誤，不拿上次的內容頂替。
+			await leave()
+			held = undefined
+			fails = true
+			await back()
+			await page.locator('[data-spec-outline-error]').waitFor({ timeout: 15_000 })
+			expect(await page.locator('[data-spec-outline]').count()).toBe(0)
+		}
+		finally { await close(context, page) }
+	}, 120_000)
 
 	it('writes the commit that is on screen: when a panel reads a newer commit than the outline, the outline is read again', async () => {
 		const { context, page } = await signedIn()

@@ -299,7 +299,7 @@ describe('pins on the nodes under “What changed” on the change set page (D44
 			const discussion = page.locator('aside [data-review-threads-panel]')
 			await discussion.locator('[data-review-thread]').first().waitFor({ timeout: 15_000 })
 			expect(await discussion.locator('[data-review-thread]').count()).toBe(1)
-			expect(await discussion.locator('[data-review-thread]').innerText()).toContain('Ready for review?')
+			await expect.poll(() => discussion.locator('[data-review-thread]').innerText(), { timeout: 15_000 }).toContain('Ready for review?')
 			expect((await discussion.locator('[data-threads-elsewhere]').innerText()).trim()).toBe('1 more open thread is on a node under “What changed”; use the number next to the node.')
 
 			// 點 pin：側邊只列這個節點在這個變更集的串，附上到語意 Spec 頁的連結。
@@ -309,7 +309,7 @@ describe('pins on the nodes under “What changed” on the change set page (D44
 			await panel.locator('[data-review-thread]').first().waitFor({ timeout: 15_000 })
 			expect((await panel.locator('[data-threads-heading]').innerText()).trim()).toBe('Review threads on this node in this change set')
 			expect(await panel.locator('[data-review-thread]').count()).toBe(1)
-			expect(await panel.locator('[data-review-thread]').innerText()).toContain('Do tenants count as residents?')
+			await expect.poll(() => panel.locator('[data-review-thread]').innerText(), { timeout: 15_000 }).toContain('Do tenants count as residents?')
 			const href = new URL(await sheet.locator('[data-change-node-threads-spec]').getAttribute('href') ?? '', server.origin)
 			expect(href.pathname).toBe(`/projects/${slug}/spec`)
 			expect(href.searchParams.get('node')).toBe(ids.r1)

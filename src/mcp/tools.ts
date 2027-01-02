@@ -861,7 +861,7 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 	tool({
 		name: 'list_inbox',
 		title: 'Read the inbox',
-		description: 'Lists the inbox of the person who owns this token in this project (27 §5, D150): every message that mentioned them, directly or through a role they held when it was sent, newest first, with its thread, whether it is read, and the unread count. Paged by cursor; unread: true lists only unread items. Reading does not mark anything read: the person marks items read in the Workbench.',
+		description: 'Lists the inbox of the person who owns this token in this project (27 §5, D150): every message that mentioned them, directly or through a role they held when it was sent, newest first, with its thread, whether it is read, and the unread count. An impact thread comes without its impact data (the affected nodes and the confirmation): read it with get_review_thread. Paged by cursor; unread: true lists only unread items. Reading does not mark anything read: the person marks items read in the Workbench.',
 		module: CORE_MODULE,
 		operation: 'content.read',
 		listing: 'everyone',
