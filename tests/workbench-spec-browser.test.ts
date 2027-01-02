@@ -364,7 +364,8 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			expect(search(page).get('node')).not.toBe(ids.r1)
 
 			// 打開 r1：錨點（種類、Lifecycle、顯示字串）。
-			await r1Link.click()
+			await r1Link.focus()
+			await page.keyboard.press('Enter')
 			const node = page.locator(`[data-spec-node][data-spec-node-id="${ids.r1}"]`)
 			await node.waitFor({ timeout: 15_000 })
 			expect(search(page).get('node')).toBe(ids.r1)

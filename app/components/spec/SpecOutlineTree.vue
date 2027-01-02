@@ -227,14 +227,15 @@ const empty = computed(() => props.tree.goals.length + features.value.length + p
           :aria-label="t('spec.outline.glossaryFilter')"
           data-spec-outline-glossary-filter
         />
-        <!-- 畫面外的列不排版，頁內搜尋和讀屏照樣找得到；外擴 4px 是為了不切掉 focus 的外框 -->
+        <!-- 畫面外的列不排版，頁內搜尋和讀屏照樣找得到；外擴 4px 是為了不切掉 focus 的外框，外擴的部分不接點擊 -->
         <ul class="flex flex-col gap-0.5">
           <li
             v-for="noun in glossary"
             :key="noun.id"
-            class="-m-1 p-1 [contain-intrinsic-block-size:auto_3rem] [content-visibility:auto]"
+            class="pointer-events-none -m-1 p-1 [contain-intrinsic-block-size:auto_3rem] [content-visibility:auto]"
           >
             <SpecOutlineRow
+              class="pointer-events-auto"
               kind="noun"
               :node-id="noun.id"
               :title="noun.title"
