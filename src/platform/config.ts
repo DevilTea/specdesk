@@ -121,6 +121,8 @@ export type PlatformConfig = Readonly<{
 	database: DatabaseConfig
 	network: PlatformNetworkConfig
 	logLevel: LogLevel
+	/** `SPECDESK_COMPRESS_RESPONSES`：要不要壓縮 API 的 JSON 回應（25 §2）；前面的 proxy 會壓縮時可以關掉。 */
+	compressResponses: boolean
 	/** `SPECDESK_SECRET_KEY` 和 `SPECDESK_SECRET_KEY_PREVIOUS` 組成的金鑰組。 */
 	secretKey: SecretKeyring
 	auth: Readonly<{ providers: readonly AuthProvider[] }>
@@ -165,6 +167,7 @@ export const CONFIG_VARIABLES: readonly Readonly<{ name: string; category: Confi
 	{ name: 'SPECDESK_PUBLIC_URL', category: 'infrastructure', secret: false },
 	{ name: 'SPECDESK_ALLOWED_ORIGINS', category: 'infrastructure', secret: false },
 	{ name: 'SPECDESK_TRUST_PROXY', category: 'infrastructure', secret: false },
+	{ name: 'SPECDESK_COMPRESS_RESPONSES', category: 'infrastructure', secret: false },
 	{ name: 'SPECDESK_LOG_LEVEL', category: 'infrastructure', secret: false },
 	{ name: 'SPECDESK_ALLOW_LOCAL_REMOTES', category: 'infrastructure', secret: false },
 	{ name: 'SPECDESK_SECRET_KEY', category: 'secrets', secret: true },
@@ -529,6 +532,7 @@ export function loadPlatformConfig(env: Env = process.env, options: LoadOptions 
 	const database = readDatabase(reader, home)
 	const network = readNetwork(reader, env)
 	const logLevel = reader.choice('SPECDESK_LOG_LEVEL', LOG_LEVELS, 'info')
+	const compressResponses = reader.boolean('SPECDESK_COMPRESS_RESPONSES', true)
 	const secretKey = readSecretKeyring(reader)
 	const providers = readAuthProviders(reader)
 	const allowLocalRemotes = reader.boolean('SPECDESK_ALLOW_LOCAL_REMOTES', false)
@@ -561,6 +565,7 @@ export function loadPlatformConfig(env: Env = process.env, options: LoadOptions 
 		database,
 		network,
 		logLevel,
+		compressResponses,
 		secretKey,
 		auth: Object.freeze({ providers }),
 		policy,
@@ -584,6 +589,7 @@ function displayValue(config: PlatformConfig, name: string): string {
 		case 'SPECDESK_PUBLIC_URL': return config.network.publicUrl ?? ''
 		case 'SPECDESK_ALLOWED_ORIGINS': return config.network.allowedOrigins.join(', ')
 		case 'SPECDESK_TRUST_PROXY': return typeof config.network.trustProxy === 'boolean' ? String(config.network.trustProxy) : config.network.trustProxy.join(', ')
+		case 'SPECDESK_COMPRESS_RESPONSES': return String(config.compressResponses)
 		case 'SPECDESK_LOG_LEVEL': return config.logLevel
 		case 'SPECDESK_ALLOW_LOCAL_REMOTES': return String(config.git.allowLocalRemotes)
 		case 'SPECDESK_SECRET_KEY': return 'set'

@@ -102,6 +102,7 @@ describe('defaults', () => {
 	it('treats a variable set to an empty string as unset', () => {
 		const config = loadPlatformConfig(base({ SPECDESK_HOME: '', SPECDESK_LOG_LEVEL: '', SPECDESK_DATABASE_URL: '', SPECDESK_SECRET_KEY_PREVIOUS: '', SPECDESK_SECRET_KEY_FILE: '' }))
 		expect(config.logLevel).toBe('info')
+		expect(config.compressResponses).toBe(true)
 		expect(config.database.kind).toBe('sqlite')
 		expect(config.secretKey.previousKeyIds).toEqual([])
 	})
@@ -110,6 +111,7 @@ describe('defaults', () => {
 		const config = loadPlatformConfig(base({
 			SPECDESK_HOME: join(home, 'data'),
 			SPECDESK_LOG_LEVEL: 'WARN',
+			SPECDESK_COMPRESS_RESPONSES: 'false',
 			SPECDESK_AUTH_PROVIDERS: 'local',
 			SPECDESK_PROJECT_CREATORS: 'everyone',
 			SPECDESK_TOKEN_MAX_LIFETIME_DAYS: '90',
@@ -131,6 +133,7 @@ describe('defaults', () => {
 		expect(config.home).toBe(join(home, 'data'))
 		expect(config.database).toEqual({ kind: 'sqlite', path: join(home, 'data', 'specdesk.sqlite') })
 		expect(config.logLevel).toBe('warn')
+		expect(config.compressResponses).toBe(false)
 		expect(config.network).toMatchObject({ port: 4000, trustProxy: true })
 		expect(config.policy).toEqual({
 			projectCreators: 'everyone',
